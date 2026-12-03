@@ -150,10 +150,9 @@ function sub(R, h, rng, ev) {
     if (c.lockT > 0) { brk *= 0.45; c.lockT = Math.max(0, c.lockT - h); }
     c.v += Math.max(-brk * h, Math.min(acc * h, vd - c.v));
     const decel = (vPrev - c.v) / Math.max(1e-6, h * R.k), kIn = Math.min(1, h * 16);
-    const tBrk = decel > 0.12 ? Math.min(1, decel / 1.4) : 0;
-    const tThr = tBrk > 0.05 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (c.v > vPrev ? Math.min(1, (c.v - vPrev) / (h * R.k * .25)) : 0)));
-    c.in.brk += (tBrk - c.in.brk) * kIn;
-    c.in.thr += (tThr - c.in.thr) * kIn;
+    const tPed = decel > 0.12 ? -Math.min(1, decel / 1.4) : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (c.v > vPrev ? Math.min(1, (c.v - vPrev) / (h * R.k * .25)) : 0)));
+    const curPed = c.in.thr - c.in.brk, ped = curPed + (tPed - curPed) * Math.min(1, h * 10);
+    c.in.thr = Math.max(0, ped); c.in.brk = Math.max(0, -ped);
     c.braking = c.in.brk > 0.25;
     const rawStr = Math.max(-1, Math.min(1, (c.tgt - c.d) / (G.hw * .7)));
     const cs = Math.abs(c.yaw) > 0.16 ? -Math.sign(c.yaw) * Math.min(1, Math.abs(c.yaw) * 1.8) * c.drv.skill : 0;
