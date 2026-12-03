@@ -97,6 +97,26 @@ export const RULES = {
   fuel: 'Fuel: each tank lasts a set number of laps, so stops are mandatory. Fuel efficiency stretches the stint.',
 };
 
+export const ARCHETYPES = {
+  'Late Braker': { skill: .05, braking: -.12, aggression: .14, composure: -.04 },
+  Smooth:        { skill: .08, braking: .1,   aggression: -.1, composure: .1 },
+  Aggressive:    { skill: 0,   braking: -.08, aggression: .18, composure: -.08 },
+  Rookie:        { skill: -.14, braking: -.1, aggression: .04, composure: -.14 },
+  Balanced:      { skill: 0,   braking: 0,    aggression: 0,   composure: 0 },
+};
+const clamp01 = v => Math.max(.2, Math.min(1, v));
+export function driverTraits(tier, st, arch = 'Balanced', rng = Math.random) {
+  const a = ARCHETYPES[arch] || ARCHETYPES.Balanced, d = (tier?.depth || 0) * .06;
+  return {
+    arch,
+    skill: clamp01(.45 + d + (st.craft || .5) * .35 + a.skill),
+    braking: clamp01(.5 + d + (1 - (st.safe || 1) * .35) * .25 + a.braking),
+    aggression: clamp01(.45 + (st.craft || .5) * .25 + a.aggression),
+    composure: clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure),
+    lineBias: (rng() - .5) * .24,
+  };
+}
+
 // Promotion: a series' garage must be fully built before stepping up.
 export function treeProgress(tierId, lv = {}) {
   let have = 0, total = 0;

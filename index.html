@@ -51,6 +51,9 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
 .dash{display:grid;gap:12px;margin-top:14px}
 .tyre{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
+.telem{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:center;font-size:13px;color:var(--mute)}
+.telem .trow{display:grid;grid-template-columns:30px minmax(0,1fr);gap:6px;align-items:center}
+.telem .bar{height:8px}.telem #t-brk{background:var(--red)}.telem .strb{position:relative;height:8px;background:#2a2e35;border-radius:4px;overflow:hidden}.telem #t-str{position:absolute;top:0;bottom:0;width:8px;left:50%;transform:translateX(-50%);background:#fff;border-radius:2px}
 .bar{display:block;height:12px;background:#2a2e35;border-radius:6px;overflow:hidden}
 .bar i{display:block;height:100%;width:100%;background:var(--green);transition:width .2s,background .3s}
 .ctl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
@@ -157,6 +160,11 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       </div>
       <div class="dash">
         <div class="tyre"><span>Tire life</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
+        <div class="telem" aria-label="Live driver inputs">
+          <div class="trow"><span>THR</span><span class="bar"><i id="t-thr" style="width:0%"></i></span></div>
+          <div class="trow"><span>BRK</span><span class="bar"><i id="t-brk" style="width:0%"></i></span></div>
+          <div class="trow"><span>STR</span><span class="strb"><i id="t-str"></i></span></div>
+        </div>
         <div class="ctl">
           <div class="seg" role="group" aria-label="Driving mode">
             <button class="btn" data-mode="conserve">Conserve</button><button class="btn" data-mode="normal">Normal</button><button class="btn" data-mode="push">Push</button>

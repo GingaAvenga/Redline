@@ -51,7 +51,10 @@ for (let s0 = 1; s0 <= 12; s0++) {
       if (e.type === 'truckDispatch') sawDispatch = true;
       if (e.type === 'truckClear') sawClear = true;
     }
-    for (const c of R.cars) assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw));
+    for (const c of R.cars) {
+      assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw));
+      assert.ok(c.in.thr >= 0 && c.in.thr <= 1 && c.in.brk >= 0 && c.in.brk <= 1 && c.in.str >= -1 && c.in.str <= 1);
+    }
   }
   assert.equal(R.state, 'done', 'race should finish without infinite safety car');
   for (const c of R.cars) if (c.out) assert.equal(c.v, 0, 'retired car should decelerate to rest');

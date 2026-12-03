@@ -28,7 +28,9 @@ function mkCar(o, me, id, st) {
     pitT: 0, pitDur: 0, pitReq: false, stops: 0, damage: 0, spinT: 0, spinDur: 0, cool: 0,
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null,
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
-    vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none' };
+    vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
+    drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, lineBias: 0 },
+    in: { thr: 0, brk: 0, str: 0 }, slip: 0, errBrk: 0 };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
@@ -106,7 +108,7 @@ function sub(R, h, rng, ev) {
     if (c.pitT > 0) { pitTick(R, c, h, act, ev); continue; }
     if (c.ghost) { c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2); continue; }
     if (c.spinT > 0) c.spinT -= h;
-    if ((c.think -= h) <= 0) { c.think = .1 + rng() * .06; think(R, c, act, rng, lim); }
+    if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     // target speed: corner profile × car pace × tires × line penalty × boosts
     const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
@@ -143,11 +145,26 @@ function sub(R, h, rng, ev) {
     let bg = 1e9, blk = null;
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-    c.braking = vd - c.v < -0.12 * R.k;
-    if (cn > 0.28 && c.braking && c.lockT <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.45 || c.mode === 'push') && rng() < (c.mode === 'push' ? 0.18 : 0.09) * (1 + c.wear) * h * 10) {
+    const dv = vd - c.v;
+    c.in.thr = dv > 0 ? Math.min(1, dv / (R.k * .12)) : 0;
+    c.in.brk = dv < 0 ? Math.min(1, -dv / (R.k * .18)) : 0;
+    c.braking = c.in.brk > 0.25;
+    const rawStr = Math.max(-1, Math.min(1, (c.tgt - c.d) / (G.hw * .7)));
+    const cs = Math.abs(c.yaw) > 0.16 ? -Math.sign(c.yaw) * Math.min(1, Math.abs(c.yaw) * 1.8) * c.drv.skill : 0;
+    c.in.str = Math.max(-1, Math.min(1, rawStr + cs * 0.5));
+    const mu = Math.max(.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? .65 : 1));
+    if (cn > 0.25 && c.in.brk > 0.72 && c.lockT <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.45 || c.mode === 'push') && rng() < (0.12 + (1 - c.drv.braking) * 0.2 + (c.mode === 'push' ? 0.1 : 0)) * (1 + c.wear) * h * 8 / mu) {
       c.lockT = 0.45 + rng() * 0.45; c.wear = Math.min(1, c.wear + 0.008);
       c.vd += -Math.sign(lineAt(G, c.s) || c.d || 1) * G.hw * 0.9;
       ev.push({ type: 'lockup', c, s: c.s, d: c.d });
+    }
+    if (cn > 0.3 && c.in.thr > 0.85 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.65 || c.mode === 'push') && rng() < (0.03 + (1 - c.drv.composure) * 0.07 + (c.mode === 'push' ? 0.04 : 0)) * h * 4 / mu) {
+      c.yawV += -Math.sign(lineAt(G, c.s) || 1) * (2.2 + (1 - c.drv.composure) * 2.5);
+      if (Math.abs(c.yaw) > 0.55 && rng() > c.drv.skill * c.drv.composure) {
+        c.spinT = c.spinDur = 1 + rng() * 1.5; c.cool = 6;
+        c.vd = -Math.sign(lineAt(G, c.s) || 1) * G.hw * 1.1;
+        ev.push({ type: 'spin', c });
+      }
     }
     const acc = R.k * .35 * c.st.launch;
     let brk = R.k * 2.2;
@@ -185,8 +202,8 @@ function sub(R, h, rng, ev) {
 function think(R, c, act, rng, lim) {
   const G = R.G;
   if (c.spinT > 0) { c.tgt = Math.sign(c.d || 1) * lim; return; }
-  const look = c.s + R.L * 3;
-  let tgt = lineAt(G, look);
+  const look = c.s + R.L * (2.6 + c.drv.skill * 1.2);
+  let tgt = lineAt(G, look) + (G.cn[idx(G, look)] > 0.2 ? c.drv.lineBias * G.hw : 0);
   let A = null, ag = 1e9, lapper = false; c.threat = false;
   for (const o of act) {
     if (o === c) continue;

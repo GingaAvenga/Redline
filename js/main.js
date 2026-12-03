@@ -3,7 +3,7 @@ import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
-import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress } from './skills.js';
+import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress, driverTraits, ARCHETYPES } from './skills.js';
 import { nodeCost, lapMoney, finishMoney } from './economy.js';
 import { flavor } from './flavor.js';
 
@@ -69,15 +69,16 @@ let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0,
 
 function aiField() {
   const t = tier(), pool = [...LIV[t.liv]].sort(() => Math.random() - .5).slice(0, 9), names = [...DRIVERS].sort(() => Math.random() - .5), used = new Set([+S.team.num]);
-  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st: aiStats(t, Math.random, i) }; });
+  const archs = Object.keys(ARCHETYPES);
+  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); const st = aiStats(t, Math.random, i), arch = archs[Math.floor(Math.random() * archs.length)]; return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st, drv: driverTraits(t, st, arch, Math.random) }; });
 }
 function syncPlayer() {
   const me = R.cars[0], p = team();
   Object.assign(me, { name: p.name, num: p.num, c1: p.c1, c2: p.c2, team: p.team, mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires });
 }
 function setupRace() {
-  const t = tier(), tr = track();
-  R = newRace(t, tr, { ...team(), st: stats(), mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
+  const t = tier(), tr = track(), st = stats();
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
   phase = 'grid'; playerDnfT = 0; feed = []; floaters = [];
   view.setTrack(tr); view.resetFx();
@@ -329,6 +330,9 @@ function hud() {
   const life = 1 - me.wear;
   $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
   $('tpct').textContent = Math.round(life * 100) + '%';
+  $('t-thr').style.width = Math.round((me.in?.thr || 0) * 100) + '%';
+  $('t-brk').style.width = Math.round((me.in?.brk || 0) * 100) + '%';
+  $('t-str').style.left = (50 + (me.in?.str || 0) * 44) + '%';
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
   const box = $('box');
   box.disabled = !t.pits || !racing || me.pitT > 0 || me.done;
