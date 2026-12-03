@@ -20,6 +20,5 @@ function unit(tier) {
   for (const n of treeFor(tier.id)) for (let l = 0; l < n.max; l++) sum += n.c * LEVEL_GROWTH ** l;
   return unitCache[tier.id] = tier.budget / sum;
 }
-const nice = x => { const p = 10 ** Math.max(0, Math.floor(Math.log10(x)) - 1); return Math.round(x / p) * p; };
+export const nice = x => { const p = 10 ** Math.max(0, Math.floor(Math.log10(x)) - 1); return Math.round(x / p) * p; };
 export const nodeCost = (tier, node, lvl) => nice(unit(tier) * node.c * LEVEL_GROWTH ** lvl);
-export const garageBudget = tier => tier.budget;

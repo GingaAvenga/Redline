@@ -9,6 +9,7 @@
     "physics": "node tools/physics.mjs",
     "underdog": "node tools/underdog.mjs",
     "career": "node tools/progression.mjs",
-    "calibrate": "node tools/calibrate.mjs"
+    "calibrate": "node tools/calibrate.mjs",
+    "check": "node tools/check.mjs"
   }
 }
