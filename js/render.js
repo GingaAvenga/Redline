@@ -88,6 +88,8 @@ export function makeView(cv) {
   let G = null, T = null, k = 1, ox = 0, oy = 0, tw = 20, W = 1, H = 1, dpr = 1, bg = null, skids = null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 }, drag = null;
+  // honour the OS "reduce motion" setting: no screen shake or red flash
+  let calm = false; try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
 
   function clampCam() {
     cam.zoom = Math.max(1, Math.min(5, cam.zoom));
@@ -226,6 +228,7 @@ export function makeView(cv) {
   }
   function draw(R, kind, floaters, dt = .016) {
     fxT += dt;
+    if (calm) { shake = 0; flashT = 0; }
     if (shake > 0) shake = Math.max(0, shake - dt * 22);
     if (flashT > 0) flashT = Math.max(0, flashT - dt);
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);

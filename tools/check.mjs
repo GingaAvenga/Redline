@@ -54,6 +54,7 @@ for (let s0 = 1; s0 <= 12; s0++) {
     }
   }
   assert.equal(R.state, 'done', 'race should finish without infinite safety car');
+  for (const c of R.cars) if (c.out && c.why === 'Crash') assert.notEqual(c.rec, 'wait', 'crashed cars must be cleared off the track even without a safety car');
   for (const c of R.cars) if (c.out) assert.equal(c.v, 0, 'retired car should decelerate to rest');
 }
 assert.ok(sawLockup, 'should observe lockup under push');

@@ -103,6 +103,16 @@ function sub(R, h, rng, ev) {
         }
         if (c.v <= 0.01 && Math.abs(c.vd) <= 0.01 && Math.abs(c.yawV) <= 0.01) { c.v = 0; c.vd = 0; c.yawV = 0; }
       }
+      // No safety car to send a truck (none called, or the race has used its two): marshals push
+      // the wreck off the racing surface after a few seconds instead of leaving it there all race.
+      if (c.rec === 'wait' && R.sc <= 0 && c.v <= 0.01) {
+        c.recT = (c.recT || 0) + h;
+        if (c.recT > 4) {
+          const off = Math.sign(c.d || 1) * R.wall * 1.12;
+          c.d += (off - c.d) * Math.min(1, h * 1.5);
+          if (Math.abs(off - c.d) < R.G.hw * .05) { c.d = off; c.fire = Math.min(c.fire, 0.12); c.rec = 'done'; ev.push({ type: 'truckClear', c }); }
+        }
+      }
       continue;
     }
     if (c.pitT > 0) { pitTick(R, c, h, act, ev); continue; }
