@@ -258,7 +258,11 @@ export function makeView(cv) {
     for (const c of cars) {
       const q = c.pitT > 0 ? pitXY(c.id) : P(c.s, c.d);
       const wq = c.pitT > 0 ? null : pose(G, c.s, c.d);
-      const ang = q.a + (c.pitT <= 0 ? c.yaw : 0);
+      let ang = q.a;
+      if (c.pitT <= 0) {
+        const ra = P(c.s - R.L * .35, c.d), fa = P(c.s + R.L * .35, c.d + (c.in?.str || 0) * G.hw * .12);
+        ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + c.yaw;
+      }
       if (c.pitT <= 0 && !c.out && wq) {
         if (c.spinT > 0 && Math.random() < .5) { skidMark(c.s, c.d, ang, R.L * .18, 'rgba(15,15,15,.32)', R.L * .16); emit(wq.x, wq.y, (Math.random() - .5) * u * 1.2, (Math.random() - .5) * u * 1.2, u * .25, 'rgba(230,230,230,.45)', .5); }
         if (c.offTrack && Math.random() < .45) emit(wq.x, wq.y, (Math.random() - .5) * u * 1.5, (Math.random() - .5) * u * 1.5, u * .22, 'rgba(166,138,98,.55)', .45);

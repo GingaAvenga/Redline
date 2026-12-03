@@ -189,9 +189,9 @@ function sub(R, h, rng, ev) {
       let ok = true;
       for (const o of act) if (o !== c && Math.abs(gapOf(R, o, c)) < R.L && Math.abs(o.d - nd) < R.W * 1.02 && Math.abs(o.d - nd) < Math.abs(o.d - c.d)) { ok = false; break; }
       if (ok) c.d = nd;
-      const slip = Math.max(-0.35, Math.min(0.35, stepD / Math.max(1e-6, h * R.L * 2.2)))
+      const slip = Math.max(-0.18, Math.min(0.18, stepD / Math.max(1e-6, h * R.L * 2.5)))
         + cn * (c.wear * 0.22 + (c.mode === 'push' ? 0.1 : 0)) * Math.sign(lineAt(G, c.s) || 1);
-      c.yaw += (slip - c.yaw) * Math.min(1, h * 10);
+      c.yaw += (slip - c.yaw) * Math.min(1, h * 5);
     }
     if (Math.floor(c.p) > Math.floor(prev)) cross(R, c, ev, rng);
   }
