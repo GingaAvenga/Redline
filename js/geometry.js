@@ -48,24 +48,37 @@ export function geo(t) {
   const head = new Float64Array(N), kap = new Float64Array(N), v = new Float64Array(N);
   for (let i = 0; i < N; i++) head[i] = Math.atan2(py(i + 1) - py(i - 1), px(i + 1) - px(i - 1));
   for (let i = 0; i < N; i++) kap[i] = Math.abs(wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N])) / (2 * ds);
-  const R0 = hw * (CORNER_REF[t.type] || 14);
-  for (let i = 0; i < N; i++) {
-    let k = 0; for (let j = -2; j <= 2; j++) k += kap[(i + j + N) % N]; k /= 5;
-    v[i] = Math.min(1, Math.sqrt(1 / (Math.max(1e-9, k) * R0)));
+  const ks = new Float64Array(N);
+  for (let i = 0; i < N; i++) { let k = 0; for (let j = -2; j <= 2; j++) k += kap[(i + j + N) % N]; ks[i] = k / 5; }
+  const cn = new Float64Array(N);
+  let T = 0, Tc = 0;
+  const profile = R0 => {
+    for (let i = 0; i < N; i++) v[i] = Math.min(1, Math.sqrt(1 / (Math.max(1e-9, ks[i]) * R0)));
+    const Bd = .06 / hw, Ad = Bd * .5;
+    const back = () => { for (let k = 2 * N - 1; k >= 0; k--) { const i = k % N, n = (i + 1) % N; v[i] = Math.min(v[i], Math.sqrt(v[n] * v[n] + 2 * Bd * ds)); } };
+    back();
+    for (let k = 0; k < 2 * N; k++) { const i = k % N, p = (i - 1 + N) % N; v[i] = Math.min(v[i], Math.sqrt(v[p] * v[p] + 2 * Ad * ds)); }
+    back();
+    T = 0; Tc = 0;
+    for (let i = 0; i < N; i++) { cn[i] = Math.min(1, (1 - v[i]) / .5); T += ds / v[i]; Tc += ds / v[i] * cn[i]; }
+    return Tc / T;
+  };
+  // Hand-traced layouts are scaled to fit the screen, which distorts how tight corners look, so the
+  // corner-speed reference is tuned until the circuit's corner share matches its real character.
+  let R0 = hw * (CORNER_REF[t.type] || 14);
+  if (t.corner != null) {
+    let lo = Math.log(R0 / 50), hi = Math.log(R0 * 200);
+    for (let it = 0; it < 32; it++) { const mid = (lo + hi) / 2; if (profile(Math.exp(mid)) < t.corner) lo = mid; else hi = mid; }
+    R0 = Math.exp((lo + hi) / 2);
   }
-  const Bd = .06 / hw, Ad = Bd * .5;
-  const back = () => { for (let k = 2 * N - 1; k >= 0; k--) { const i = k % N, n = (i + 1) % N; v[i] = Math.min(v[i], Math.sqrt(v[n] * v[n] + 2 * Bd * ds)); } };
-  back();
-  for (let k = 0; k < 2 * N; k++) { const i = k % N, p = (i - 1 + N) % N; v[i] = Math.min(v[i], Math.sqrt(v[p] * v[p] + 2 * Ad * ds)); }
-  back();
-  const cn = new Float64Array(N); let T = 0;
-  for (let i = 0; i < N; i++) { cn[i] = Math.min(1, (1 - v[i]) / .5); T += ds / v[i]; }
+  profile(R0);
 
   // pit lane side: outside for road courses, infield for ovals
   let mx = 0, my = 0; for (let i = 0; i < N; i++) { mx += cx[i]; my += cy[i]; } mx /= N; my /= N;
   const out = Math.hypot(cx[0] + nx[0] * hw - mx, cy[0] + ny[0] * hw - my) > Math.hypot(cx[0] - nx[0] * hw - mx, cy[0] - ny[0] * hw - my) ? 1 : -1;
 
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, line, v, cn, T, pitSide: t.type === 'oval' ? -out : out, bounds: [x0, y0, x1, y1] };
+  // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, line, v, cn, T, cornerShare: Tc / T, pitSide: t.type === 'oval' ? -out : out, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };

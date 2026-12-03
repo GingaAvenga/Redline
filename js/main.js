@@ -3,6 +3,7 @@ import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
+import { geo } from './geometry.js';
 import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress, driverTraits, ARCHETYPES } from './skills.js';
 import { nodeCost, lapMoney, finishMoney } from './economy.js';
 import { flavor } from './flavor.js';
@@ -154,6 +155,12 @@ function away(sec) {
 }
 
 /* ---------- overlays ---------- */
+// How a circuit splits between corner speed (Corner/grip upgrades) and straight speed (top-speed upgrades)
+function character(tr) {
+  const c = geo(tr).cornerShare, pc = Math.round(c * 100);
+  const what = c > .56 ? 'a cornering track: grip upgrades pay off most' : c < .44 ? 'a power track: straight-line speed pays off most' : 'a balanced track';
+  return `Circuit character: ${pc}% corners, ${100 - pc}% straights. ${what[0].toUpperCase() + what.slice(1)}.`;
+}
 function renderGrid() {
   const t = tier(), tr = track(), laps = raceLaps(t, tr), st = stats(), wl = t.wear * tr.wear / laps * st.wear;
   const cliff = m => Math.max(1, Math.round(.65 / (wl * m)));
@@ -165,6 +172,7 @@ function renderGrid() {
   <p>${esc(tr.loc)} · ${laps} laps · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
   <label class="sel">Circuit <select id="trk">${t.tracks.map(id => `<option value="${id}"${id === tr.id ? ' selected' : ''}>${esc(TRACKS[id].n)}</option>`).join('')}</select></label>
   <p class="hint">Purse: ${usd(racePrize(1, false))} to win, ${usd(racePrize(3, false))} for P3, ${usd(racePrize(6, false))} for P6, ${usd(racePrize(10, false))} for P10, plus ${usd(lapPrize(laps))} a lap.</p>
+  <p class="hint">${character(tr)}</p>
   <p class="hint">${tires}</p>${rules.length ? `<ul class="rules">${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
   <button class="btn go" id="go">Start race</button><small class="kh">or press Space</small></div>`;
 }
