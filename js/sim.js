@@ -146,8 +146,8 @@ function sub(R, h, rng, ev) {
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
     const dv = vd - c.v;
-    c.in.thr = dv > 0 ? Math.min(1, dv / (R.k * .12)) : 0;
-    c.in.brk = dv < 0 ? Math.min(1, -dv / (R.k * .18)) : 0;
+    c.in.brk = dv < -R.k * .015 ? Math.min(1, -dv / (R.k * .18)) : 0;
+    c.in.thr = c.in.brk > 0 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (dv > 0 ? Math.min(1, dv / (R.k * .08)) : 0)));
     c.braking = c.in.brk > 0.25;
     const rawStr = Math.max(-1, Math.min(1, (c.tgt - c.d) / (G.hw * .7)));
     const cs = Math.abs(c.yaw) > 0.16 ? -Math.sign(c.yaw) * Math.min(1, Math.abs(c.yaw) * 1.8) * c.drv.skill : 0;

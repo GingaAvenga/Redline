@@ -386,6 +386,12 @@ function loop(now) {
   if (phase === 'done' && S.autoStart) { doneT -= dt; if (doneT <= 0) { setupRace(); startRace(); } }
   for (const f of floaters) f.t += dt / speed; floaters = floaters.filter(f => f.t < 1.4);
   view.draw(R, tier().car, floaters, rawDt);
+  if (R) {
+    const me = R.cars[0];
+    $('t-thr').style.width = Math.round((me.in?.thr || 0) * 100) + '%';
+    $('t-brk').style.width = Math.round((me.in?.brk || 0) * 100) + '%';
+    $('t-str').style.left = (50 + (me.in?.str || 0) * 44) + '%';
+  }
   acc += dt / speed; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);
