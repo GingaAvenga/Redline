@@ -48,13 +48,14 @@ export function newRace(tier, track, player, ai, rng) {
     c.baseMode = c.mode = tier.pits && !feat.fuel ? s.mode : 'normal';
     R.cars.push(c);
   });
-  for (const c of R.cars) { c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (.015 + c.st.noise * .6); }
+  for (const c of R.cars) { c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (.026 + c.st.noise * .5);
+    const day = rng(); if (day < .1) c.form *= .965; else if (day > .93) c.form *= 1.025; } // off weekends and hero weekends
   return R;
 }
 
 // Grid from a short qualifying run: pace plus a little luck. Two columns, staggered.
 export function grid(R, rng) {
-  const q = c => c.st.pace * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + (rng() - .5) * .04);
+  const q = c => c.st.pace * c.form * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + gauss(rng) * .02);
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.v = 0; c.lapStart = 0;
   });
@@ -74,8 +75,8 @@ export function step(R, dt, rng) {
 function sub(R, h, rng, ev) {
   const G = R.G, lim = G.hw - R.W * .55;
   R.t += h;
-  if (R.sc > 0 && (R.sc -= h) <= 0) { R.sc = 0; ev.push({ type: 'scEnd' }); }
   const act = R.cars.filter(onTrack);
+  if (R.sc > 0) scTick(R, act, h, ev);
   for (const c of act) c.s = (((c.p % 1) + 1) % 1) * G.L;
 
   for (const c of R.cars) {
@@ -108,7 +109,11 @@ function sub(R, h, rng, ev) {
     if (R.sc > 0) { b = 0; c.boost = ''; }
     let vd = G.v[i] * R.k * f * (1 + b);
     c.vFree = vd;
-    if (R.sc > 0) vd = Math.min(vd, R.k * (c === R.scLead ? .45 : .62)); // field queues up behind the safety car
+    if (R.sc > 0) {
+      // the leader is held behind the safety car; everyone else closes up at racing speed and queues
+      if (c === R.scLead) vd = Math.min(vd, R.k * .5);
+      else { const q = c.scAhead; if (q) vd = Math.min(vd, Math.max(0, q.v + (gapOf(R, q, c) - R.L * 2) * 1.5)); }
+    }
     if (c.spinT > 0) vd = 0;
     if (c.back > 0) { c.back -= h; vd *= .9; }
     // hitbox: never drive into the car directly ahead
@@ -121,7 +126,7 @@ function sub(R, h, rng, ev) {
     const prev = c.p;
     c.p += c.v * h / G.L;
     c.s = (((c.p % 1) + 1) % 1) * G.L;
-    if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + c.v * h / G.L * R.wearLap * m.wear * c.st.wear);
+    if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + c.v * h / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
     const lat = G.hw * 1.6 * Math.max(.3, Math.min(1, c.v / R.k)) * h;
     const nd = c.d + Math.max(-lat, Math.min(lat, c.tgt - c.d));
     let ok = true;
@@ -132,7 +137,6 @@ function sub(R, h, rng, ev) {
   const live = R.cars.filter(onTrack);
   resolve(R, live, rng, ev);
   if (R.sc <= 0) incidents(R, live, h, rng, ev);
-  else R.scLead = live.filter(c => !c.done).sort((a, b) => b.p - a.p)[0] || null;
 }
 
 // Decide where on the track to be: racing line, a passing lane, or making room.
@@ -211,16 +215,32 @@ function contact(R, a, b, rng, ev) {
 export function retire(R, c, why, rng, ev) {
   if (c.out || c.done) return;
   c.out = true; c.why = why; c.v = 0; c.boost = ''; c.pitT = 0; c.pitReq = false;
-  c.d = Math.sign(c.d || 1) * R.G.hw * 1.45;
+  c.d = Math.sign(c.d || 1) * R.G.hw * (1.35 + .3 * rng()); c.p -= rng() * R.L * 1.5 / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L;
   ev.push({ type: 'dnf', c, why });
   maybeCaution(R, why === 'Crash' ? 1 : .35, rng, ev);
   checkEnd(R, ev);
+}
+// Safety car: gather the field into a queue behind the leader, then release it about a lap later.
+function scTick(R, act, h, ev) {
+  const G = R.G, train = act.filter(c => !c.done).sort((a, b) => b.p - a.p), lead = train[0];
+  R.scT += h; R.scLead = lead || null;
+  for (const c of act) { // nearest car physically ahead, whoever it is
+    let best = null, bg = R.L * 10;
+    for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < bg) { bg = g; best = o; } }
+    c.scAhead = best;
+  }
+  if (!lead) return;
+  if (R.scPhase === 'gather') {
+    const same = train.filter(c => c.p > lead.p - 1);
+    const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 5);
+    if (bunched || R.scT > R.base * 4) { R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' }); }
+  } else if (lead.p >= R.scEnd) { R.sc = 0; R.scLead = null; ev.push({ type: 'scEnd' }); }
 }
 function maybeCaution(R, k, rng, ev) {
   if (R.sc > 0 || R.leaderDone || R.scUsed >= 2 || rng() > R.scProb * k) return;
   const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
   if (!lead || R.laps - lead.p < 1.5) return;
-  R.sc = R.base * 1.4; R.scUsed++;
+  R.sc = 1; R.scT = 0; R.scPhase = 'gather'; R.scUsed++;
   ev.push({ type: 'sc', name: R.scName });
 }
 function checkEnd(R, ev) {

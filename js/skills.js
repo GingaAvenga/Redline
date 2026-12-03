@@ -6,9 +6,9 @@ const pct = x => (x >= 1 ? '+' : '') + ((x - 1) * 100).toFixed(1) + '%';
 
 // apply(stats, level) mutates stats; txt(level) describes the effect at that level
 export const NODE = {
-  power:   { max: 6, c: 10, g: 1.45, apply: (s, l) => { s.pace *= 1.012 ** l; },   txt: l => 'Pace ' + pct(1.012 ** l) },
-  grip:    { max: 6, c: 12, g: 1.45, apply: (s, l) => { s.grip *= 1.0145 ** l; },  txt: l => 'Corner speed ' + pct(1.0145 ** l) },
-  top:     { max: 5, c: 14, g: 1.48, apply: (s, l) => { s.top *= 1.013 ** l; },    txt: l => 'Straight speed ' + pct(1.013 ** l) },
+  power:   { max: 6, c: 10, g: 1.45, apply: (s, l) => { s.pace *= 1.01 ** l; },    txt: l => 'Pace ' + pct(1.01 ** l) },
+  grip:    { max: 6, c: 12, g: 1.45, apply: (s, l) => { s.grip *= 1.012 ** l; },   txt: l => 'Corner speed ' + pct(1.012 ** l) },
+  top:     { max: 5, c: 14, g: 1.48, apply: (s, l) => { s.top *= 1.011 ** l; },    txt: l => 'Straight speed ' + pct(1.011 ** l) },
   aa:      { max: 5, c: 18, g: 1.48, apply: (s, l) => { s.top *= 1.0095 ** l; },   txt: l => 'Straight Mode speed ' + pct(1.0095 ** l) },
   ers:     { max: 5, c: 18, g: 1.48, apply: (s, l) => { s.ers = 1 + .18 * l; },     txt: l => 'Battery ×' + (1 + .18 * l).toFixed(2) },
   drs:     { max: 4, c: 16, g: 1.5,  apply: (s, l) => { s.drs = .035 * (1 + .15 * l); }, txt: l => 'DRS gain +' + (3.5 * (1 + .15 * l)).toFixed(1) + '%' },
@@ -19,12 +19,12 @@ export const NODE = {
   tc:      { max: 4, c: 16, g: 1.5,  apply: (s, l) => { s.safe *= .9 ** l; s.grip *= 1.005 ** l; }, txt: l => 'Spin risk ×' + (.9 ** l).toFixed(2) },
   abs:     { max: 4, c: 16, g: 1.5,  apply: (s, l) => { s.safe *= .925 ** l; s.grip *= 1.006 ** l; }, txt: l => 'Braking ' + pct(1.006 ** l) },
   craft:   { max: 6, c: 10, g: 1.45, apply: (s, l) => { s.safe *= .87 ** l; s.craft = .4 + .1 * l; }, txt: l => 'Incident risk ×' + (.87 ** l).toFixed(2) },
-  consist: { max: 5, c: 12, g: 1.48, apply: (s, l) => { s.pace *= 1.0036 ** l; s.noise *= .82 ** l; }, txt: l => 'Lap-to-lap spread ×' + (.82 ** l).toFixed(2) },
+  consist: { max: 5, c: 12, g: 1.48, apply: (s, l) => { s.pace *= 1.003 ** l; s.noise *= .82 ** l; }, txt: l => 'Lap-to-lap spread ×' + (.82 ** l).toFixed(2) },
   tyre:    { max: 5, c: 12, g: 1.48, apply: (s, l) => { s.wear *= .916 ** l; },    txt: l => 'Tire wear ×' + (.916 ** l).toFixed(2) },
   launch:  { max: 4, c: 10, g: 1.5,  apply: (s, l) => { s.launch *= 1.05 ** l; },   txt: l => 'Acceleration ' + pct(1.05 ** l) },
   crew:    { max: 6, c: 12, g: 1.45, apply: (s, l) => { s.stop = Math.max(1.6, 6 * .8 ** l); }, txt: l => 'Stop ' + Math.max(1.6, 6 * .8 ** l).toFixed(1) + 's' },
   spons:   { max: 6, c: 15, g: 1.45, apply: (s, l) => { s.prize *= 1 + .42 * l; }, txt: l => 'Prize ×' + (1 + .42 * l).toFixed(2) },
-  eng:     { max: 5, c: 20, g: 1.5,  apply: (s, l) => { s.pace *= 1.0048 ** l; s.rel *= .8 ** l; }, txt: l => 'Breakdown risk ×' + (.8 ** l).toFixed(2) },
+  eng:     { max: 5, c: 20, g: 1.5,  apply: (s, l) => { s.pace *= 1.004 ** l; s.rel *= .8 ** l; }, txt: l => 'Breakdown risk ×' + (.8 ** l).toFixed(2) },
   twotire: { max: 1, c: 60, g: 1,    apply: (s, l) => { s.twoTire = l > 0; },       txt: l => 'Two-tire stops ' + (l ? 'On' : 'Off') },
   fuel:    { max: 5, c: 18, g: 1.48, apply: (s, l) => { s.fuel *= 1 + .13 * l; },  txt: l => 'Stint length ×' + (1 + .13 * l).toFixed(2) },
 };
@@ -65,20 +65,21 @@ export function treeFor(tierId) {
   for (const b of ['car', 'driver', 'ops']) t[b].forEach(([type, n, d], i) => out.push({ key: b + ':' + type, type, n, d, b, i, req: i ? b + ':' + t[b][i - 1][0] : null, reqLv: i ? Math.min(2, NODE[t[b][i - 1][0]].max) : 0, ...NODE[type] }));
   return out;
 }
-export const nodeCost = (tier, node, lvl) => Math.ceil(node.c * (tier.prize / 2) * (1 + .45 * tier.depth) * node.g ** lvl);
 export const reqMet = (node, lv) => !node.req || (lv[node.req] || 0) >= node.reqLv;
 
 const BASE = () => ({ pace: 1, grip: 1, top: 1, wear: 1, safe: 1, craft: .5, launch: 1, noise: .012, rel: .06, stop: 3, prize: 1, drs: .035, om: .035, ers: 1, p2p: 10, hybrid: .015, draft: 1, fuel: 1, twoTire: false });
 
 // The rookie team starts well off the pace of an established field.
 export function playerStats(tier, lv = {}) {
-  const s = BASE(); s.pace = .86; s.craft = .4; s.stop = 6; s.rel = .08;
+  const s = BASE(); s.pace = .885; s.craft = .4; s.stop = 6; s.rel = .08;
   for (const n of treeFor(tier.id)) n.apply(s, lv[n.key] || 0);
   return s;
 }
-export function aiStats(tier, rng) {
-  const s = BASE();
-  s.pace = .955 + rng() * .11; s.craft = .35 + rng() * .5; s.safe = .85 + rng() * .3;
+// AI teams form a graded field, front-runners to backmarkers (rank 0 = fastest of 10),
+// so every upgrade moves you past a car or so rather than flipping you from last to first.
+export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
+  const s = BASE(), q = rank / 9;
+  s.pace = 1.06 - .155 * q + (rng() - .5) * .01; s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
   s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .008; s.rel = .04 + rng() * .05;
   s.twoTire = true;
   return s;

@@ -8,22 +8,23 @@ export const CAR = { kart: { l: .72, w: .62 }, formula: { l: .95, w: .42 }, gp: 
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 // feat: series-specific systems (see skills.js)
+// budget: total cost of the series garage in dollars (real-world scale); purse: prize fund per race
 // dur: target race length in game seconds; laps derive from each circuit's lap time
 // wear: total tire wear over a race on Normal (1 = fully worn)
 export const TIERS = [
-  { id: 'kart',  n: 'Kart Club',      car: 'kart',    depth: 0, parent: null,    unlock: 0,     ai: 1,  prize: 2,    dur: 80,  pits: false, wear: .45, vmax: 100, liv: 'kart',   tracks: ['riverside', 'hillcrest'], feat: {} },
-  { id: 'f4',    n: 'Formula 4',      car: 'formula', depth: 1, parent: 'kart',  unlock: 200,    ai: 3,  prize: 14,   dur: 110, pits: true,  wear: 1.3, vmax: 235, liv: 'open',   tracks: ['monza', 'silverstone', 'spa'], feat: {} },
-  { id: 'f2',    n: 'Formula 2',      car: 'formula', depth: 2, parent: 'f4',    unlock: 600,   ai: 9,  prize: 100,  dur: 140, pits: true,  wear: 1.3, vmax: 290, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'monaco'], feat: { drs: 1 } },
-  { id: 'gp',    n: 'Grand Prix',     car: 'gp',      depth: 3, parent: 'f2',    unlock: 1800,  ai: 27, prize: 700,  dur: 170, pits: true,  wear: 1.3, vmax: 345, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'suzuka', 'monaco'], feat: { om: 1, aa: 1 } },
-  { id: 'nxt',   n: 'Indy NXT',       car: 'indy',    depth: 2, parent: 'f4',    unlock: 600,   ai: 9,  prize: 95,   dur: 140, pits: true,  wear: 1.3, vmax: 300, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1 } },
-  { id: 'indy',  n: 'IndyCar',        car: 'indy',    depth: 3, parent: 'nxt',   unlock: 1800,  ai: 27, prize: 680,  dur: 170, pits: true,  wear: 1.3, vmax: 370, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1, hybrid: 1 } },
-  { id: 'late',  n: 'Late Models',    car: 'stock',   depth: 1, parent: 'kart',  unlock: 200,    ai: 3,  prize: 13,   dur: 110, pits: true,  wear: 1.3, vmax: 190, liv: 'stock',  tracks: ['bristol', 'martinsville', 'iowa'], feat: { draft: 1, twotire: 1 } },
-  { id: 'truck', n: 'Truck Series',   car: 'truck',   depth: 2, parent: 'late',  unlock: 600,   ai: 9,  prize: 95,   dur: 140, pits: true,  wear: 1.3, vmax: 280, liv: 'stock',  tracks: ['bristol', 'martinsville', 'daytona', 'iowa'], feat: { draft: 1, twotire: 1 } },
-  { id: 'cup',   n: 'Cup Series',     car: 'stock',   depth: 3, parent: 'truck', unlock: 1800,  ai: 27, prize: 680,  dur: 170, pits: true,  wear: 1.3, vmax: 320, liv: 'stock',  tracks: ['daytona', 'talladega', 'bristol', 'martinsville'], feat: { draft: 1, twotire: 1 } },
-  { id: 'gt4',   n: 'GT4',            car: 'gt',      depth: 1, parent: 'kart',  unlock: 200,    ai: 3,  prize: 13,   dur: 110, pits: true,  wear: 1.3, vmax: 240, liv: 'sports', tracks: ['silverstone', 'spa', 'sebring'], feat: { bop: 1 } },
-  { id: 'gt3',   n: 'GT3',            car: 'gt',      depth: 2, parent: 'gt4',   unlock: 600,   ai: 9,  prize: 95,   dur: 140, pits: true,  wear: 1.3, vmax: 285, liv: 'sports', tracks: ['spa', 'sebring', 'daytonarc', 'lemans'], feat: { bop: 1 } },
-  { id: 'lmp2',  n: 'LMP2',           car: 'proto',   depth: 3, parent: 'gt3',   unlock: 1800,  ai: 27, prize: 680,  dur: 170, pits: true,  wear: 1.3, vmax: 330, liv: 'sports', tracks: ['lemans', 'spa', 'sebring', 'daytonarc'], feat: { fuel: 1 } },
-  { id: 'hyper', n: 'Hypercar',       car: 'hyper',   depth: 4, parent: 'lmp2',  unlock: 5400, ai: 81, prize: 5200, dur: 200, pits: true,  wear: 1.3, vmax: 345, liv: 'sports', tracks: ['lemans', 'spa', 'sebring', 'daytonarc'], feat: { fuel: 1, hybrid: 1 } },
+  { id: 'kart',  n: 'Kart Club',      car: 'kart',    depth: 0, parent: null,    unlock: 0,     budget: 40000, purse: 940,    dur: 130,  pits: false, wear: .45, vmax: 100, liv: 'kart',   tracks: ['riverside', 'hillcrest'], feat: {} },
+  { id: 'f4',    n: 'Formula 4',      car: 'formula', depth: 1, parent: 'kart',  unlock: 200,    budget: 450000, purse: 9000,   dur: 170, pits: true,  wear: 1.3, vmax: 235, liv: 'open',   tracks: ['monza', 'silverstone', 'spa'], feat: {} },
+  { id: 'f2',    n: 'Formula 2',      car: 'formula', depth: 2, parent: 'f4',    unlock: 600,   budget: 2800000, purse: 52000,  dur: 210, pits: true,  wear: 1.3, vmax: 290, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'monaco'], feat: { drs: 1 } },
+  { id: 'gp',    n: 'Grand Prix',     car: 'gp',      depth: 3, parent: 'f2',    unlock: 1800, budget: 140000000, purse: 2100000,  dur: 250, pits: true,  wear: 1.3, vmax: 345, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'suzuka', 'monaco'], feat: { om: 1, aa: 1 } },
+  { id: 'nxt',   n: 'Indy NXT',       car: 'indy',    depth: 2, parent: 'f4',    unlock: 600,   budget: 1100000, purse: 21000,   dur: 210, pits: true,  wear: 1.3, vmax: 300, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1 } },
+  { id: 'indy',  n: 'IndyCar',        car: 'indy',    depth: 3, parent: 'nxt',   unlock: 1800, budget: 7500000, purse: 120000,  dur: 250, pits: true,  wear: 1.3, vmax: 370, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1, hybrid: 1 } },
+  { id: 'late',  n: 'Late Models',    car: 'stock',   depth: 1, parent: 'kart',  unlock: 200,    budget: 120000, purse: 3100,   dur: 170, pits: true,  wear: 1.3, vmax: 190, liv: 'stock',  tracks: ['bristol', 'martinsville', 'iowa'], feat: { draft: 1, twotire: 1 } },
+  { id: 'truck', n: 'Truck Series',   car: 'truck',   depth: 2, parent: 'late',  unlock: 600,   budget: 3500000, purse: 83000,   dur: 210, pits: true,  wear: 1.3, vmax: 280, liv: 'stock',  tracks: ['bristol', 'martinsville', 'daytona', 'iowa'], feat: { draft: 1, twotire: 1 } },
+  { id: 'cup',   n: 'Cup Series',     car: 'stock',   depth: 3, parent: 'truck', unlock: 1800, budget: 20000000, purse: 430000,  dur: 250, pits: true,  wear: 1.3, vmax: 320, liv: 'stock',  tracks: ['daytona', 'talladega', 'bristol', 'martinsville'], feat: { draft: 1, twotire: 1 } },
+  { id: 'gt4',   n: 'GT4',            car: 'gt',      depth: 1, parent: 'kart',  unlock: 200,    budget: 450000, purse: 8700,   dur: 170, pits: true,  wear: 1.3, vmax: 240, liv: 'sports', tracks: ['silverstone', 'spa', 'sebring'], feat: { bop: 1 } },
+  { id: 'gt3',   n: 'GT3',            car: 'gt',      depth: 2, parent: 'gt4',   unlock: 600,   budget: 1800000, purse: 34000,   dur: 210, pits: true,  wear: 1.3, vmax: 285, liv: 'sports', tracks: ['spa', 'sebring', 'daytonarc', 'lemans'], feat: { bop: 1 } },
+  { id: 'lmp2',  n: 'LMP2',           car: 'proto',   depth: 3, parent: 'gt3',   unlock: 1800, budget: 4500000, purse: 76000,  dur: 250, pits: true,  wear: 1.3, vmax: 330, liv: 'sports', tracks: ['lemans', 'spa', 'sebring', 'daytonarc'], feat: { fuel: 1 } },
+  { id: 'hyper', n: 'Hypercar',       car: 'hyper',   depth: 4, parent: 'lmp2',  unlock: 5400,budget: 90000000, purse: 1200000, dur: 290, pits: true,  wear: 1.3, vmax: 345, liv: 'sports', tracks: ['lemans', 'spa', 'sebring', 'daytonarc'], feat: { fuel: 1, hybrid: 1 } },
 ];
 export const TIER = Object.fromEntries(TIERS.map(t => [t.id, t]));
 

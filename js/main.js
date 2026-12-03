@@ -3,7 +3,8 @@ import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
-import { treeFor, nodeCost, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress } from './skills.js';
+import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress } from './skills.js';
+import { nodeCost, lapMoney, finishMoney, POS_SHARE } from './economy.js';
 import { flavor } from './flavor.js';
 
 const $ = id => document.getElementById(id);
@@ -12,7 +13,7 @@ const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v) ? v : d;
 function fmt(n) {
   if (n < 1000) return n < 100 && n % 1 ? n.toFixed(1) : Math.floor(n).toString();
   const u = ['K', 'M', 'B', 'T', 'Qa', 'Qi'], e = Math.min(u.length, Math.floor(Math.log10(n) / 3)), v = n / 1000 ** e;
-  return v.toFixed(v < 100 ? 2 : 1) + u[e - 1];
+  return (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v)) + u[e - 1];
 }
 const dur = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.max(1, Math.round(s / 60)) + 'm';
 const secs = t => t == null ? '–' : t >= 60 ? Math.floor(t / 60) + ':' + (t % 60).toFixed(2).padStart(5, '0') : t.toFixed(2) + 's';
@@ -47,8 +48,10 @@ const track = () => TRACKS[trackId()];
 const fame = () => Object.values(S.tf).reduce((a, b) => a + b, 0);
 const fanMult = () => 1 + Math.log10(1 + fame() / 50) * .35;
 const mult = () => stats().prize * fanMult();
-const lapPrize = () => tier().prize * track().base / 14 * mult();
-const racePrize = (laps, pts) => tier().prize * laps * track().base / 14 * 1.2 * (pts / 25 + .15) * mult();
+const lapPrize = laps => lapMoney(tier(), laps, mult());
+const racePrize = (pos, out) => finishMoney(tier(), pos, out, mult());
+// dollars: exact up to $100K, then $1.25M style
+const usd = n => n < 1e5 ? '$' + Math.round(n).toLocaleString('en-US') : '$' + fmt(n);
 const fameOk = id => { const t = TIER[id]; return !t.parent || (S.tf[t.parent] || 0) >= t.unlock; };
 const garageOk = id => { const t = TIER[id]; return !t.parent || treeProgress(t.parent, S.lv[t.parent] || {}).done; };
 // promotion needs both: enough fame in the feeder series and a fully built garage there
@@ -92,8 +95,8 @@ function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
     if (e.type === 'lap' && me) {
-      const g = lapPrize(); S.money += g;
-      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+$' + fmt(g), t: 0 });
+      const g = lapPrize(R.laps); S.money += g;
+      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+' + usd(g), t: 0 });
       const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt;
     } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
     else if (e.type === 'contact') {
@@ -116,7 +119,7 @@ function handle(evs) {
 }
 function endRace() {
   const order = standings(R), pos = order.findIndex(c => c.me) + 1, t = tier(), out = R.cars[0].out, pts = out ? 0 : PTS[pos - 1] || 0;
-  const fm = Math.round(pts * 3 ** t.depth), cash = racePrize(R.laps, pts);
+  const fm = Math.round(pts * 3 ** t.depth), cash = racePrize(pos, out);
   S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1) S.wins++;
   let bopNote = '';
   if (t.feat.bop) {
@@ -137,13 +140,13 @@ function checkUnlocks() {
 function away(sec) {
   if (!(sec >= 30)) return;
   sec = Math.min(sec, 8 * 3600);
-  const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) * .97;
-  let pos = 1; for (let k = 0; k < 9; k++) if (.95 + .1 * (k + .5) / 9 > eff) pos++;
+  const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
+  let pos = 1; for (let k = 0; k < 9; k++) if (1.06 - .155 * k / 9 > eff) pos++; // the graded AI field
   const races = sec / (laps * tr.base * 1.12 / Math.max(.6, eff) + 20), pts = PTS[pos - 1] || 0;
-  const cash = races * (laps * lapPrize() + racePrize(laps, pts)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
+  const cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
   S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += Math.floor(races);
   checkUnlocks(); renderCareer();
-  toast(`While you were away (${dur(sec)}): about ${Math.floor(races)} races at ${tr.n}, typically finishing P${pos}. +$${fmt(cash)} and +${fmt(fm)} fame.`);
+  toast(`While you were away (${dur(sec)}): about ${Math.floor(races)} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
 }
 
 /* ---------- overlays ---------- */
@@ -157,6 +160,7 @@ function renderGrid() {
   $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Round ${(S.round[t.id] || 0) + 1}</small><h3>${esc(tr.n)}</h3>
   <p>${esc(tr.loc)} · ${laps} laps · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
   <label class="sel">Circuit <select id="trk">${t.tracks.map(id => `<option value="${id}"${id === tr.id ? ' selected' : ''}>${esc(TRACKS[id].n)}</option>`).join('')}</select></label>
+  <p class="hint">Purse: ${usd(racePrize(1, false))} to win, ${usd(racePrize(3, false))} for P3, ${usd(racePrize(6, false))} for P6, ${usd(racePrize(10, false))} for P10, plus ${usd(lapPrize(laps))} a lap.</p>
   <p class="hint">${tires}</p>${rules.length ? `<ul class="rules">${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
   <button class="btn go" id="go">Start race</button><small class="kh">or press Space</small></div>`;
 }
@@ -167,7 +171,7 @@ function renderResults(order, pos, cash, fm, note) {
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
   $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
-  <p class="num"><b class="up">+$${fmt(cash)}</b> prize money · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>
+  <p class="num"><b class="up">+${usd(cash)}</b> prize money · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button><span class="kh" id="cd"></span></div></div>`;
 }
@@ -195,7 +199,7 @@ function updateGarage() {
   for (const n of nodes) {
     const btn = document.querySelector(`[data-buy="${n.key}"]`); if (!btn) continue;
     const l = lv[n.key] || 0, mx = l >= n.max, ok = reqMet(n, lv), c = nodeCost(t, n, l);
-    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv ${n.reqLv}` : '$' + fmt(c);
+    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv ${n.reqLv}` : usd(c);
     btn.disabled = mx || !ok || S.money < c;
     btn.classList.toggle('lock', !ok && !mx);
   }
@@ -297,7 +301,7 @@ if (DEV) {
   $('dev').hidden = false;
   $('dev').addEventListener('click', e => {
     const a = e.target.dataset.dev; if (!a) return;
-    if (a === 'cash') S.money += 100 * tier().prize;
+    if (a === 'cash') S.money += tier().budget / 10;
     if (a === 'fame') { S.tf[S.tier] = (S.tf[S.tier] || 0) + 100 * 3 ** tier().depth; checkUnlocks(); renderCareer(); }
     if (a.startsWith('x')) speed = +a.slice(1);
     hud();
@@ -317,7 +321,7 @@ function sysStat(t, me) {
 function hud() {
   if (!R) return;
   const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
-  $('money').textContent = '$' + fmt(S.money); $('fame').textContent = fmt(fame()); $('fan').textContent = '×' + fanMult().toFixed(2);
+  $('money').textContent = usd(S.money); $('fame').textContent = fmt(fame()); $('fan').textContent = '×' + fanMult().toFixed(2);
   $('sname').textContent = `${t.n} · ${TRACKS[R.track].n}`;
   const life = 1 - me.wear;
   $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
