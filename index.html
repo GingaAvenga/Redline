@@ -73,8 +73,11 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .stat small{display:block;color:var(--mute);font-size:13px}.stat b{font-size:19px}
 .keys{color:var(--mute);font-size:13px;margin:0}
 ol,ul{list-style:none;margin:0;padding:0}
-#board li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 62px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:15px}
+#board li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 62px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:15px;cursor:pointer}
 #board li.me{background:rgba(227,38,27,.2);font-weight:700}
+#board li.sel{outline:1px solid var(--yel)}
+.camctl{position:absolute;right:8px;bottom:8px;z-index:2;display:flex;gap:4px;background:rgba(12,14,17,.85);border:1px solid #3a3f48;border-radius:8px;padding:4px}
+.camctl .btn{min-height:28px;padding:0 8px;font-size:13px}
 #board .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #board .g{color:var(--mute);text-align:right;min-width:62px}
 .ty{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--mute)}
@@ -154,6 +157,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       <div class="fig" id="fig">
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
+        <div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Reset</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>

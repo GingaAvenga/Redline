@@ -229,13 +229,30 @@ $('box').addEventListener('click', toggleBox);
 $('auto').addEventListener('change', e => { S.auto = e.target.checked; save(); });
 $('thr').addEventListener('input', e => { S.thr = +e.target.value; $('thrv').textContent = S.thr + '%'; });
 $('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; save(); });
-$('fig').addEventListener('click', e => { if (e.target.id === 'go') startRace(); if (e.target.id === 'next') setupRace(); });
+$('fig').addEventListener('click', e => {
+  if (e.target.id === 'go') startRace();
+  if (e.target.id === 'next') setupRace();
+  const cm = e.target.closest('[data-cam]');
+  if (cm) {
+    const a = cm.dataset.cam;
+    if (a === 'in') view.zoomBy(1.3);
+    else if (a === 'out') view.zoomBy(1 / 1.3);
+    else if (a === 'follow') view.setFollow(!view.getCam().follow);
+    else if (a === 'reset') view.resetCam();
+    hud();
+  }
+});
+$('board').addEventListener('click', e => {
+  const li = e.target.closest('li[data-car]'); if (!li) return;
+  view.setTarget(+li.dataset.car); view.setFollow(true); hud();
+});
 $('fig').addEventListener('change', e => { if (e.target.id === 'trk') { S.trackSel[tier().id] = e.target.value; setupRace(); } });
 document.addEventListener('keydown', e => {
   if (e.target.closest('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === '1') S.mode = 'conserve'; else if (k === '2') S.mode = 'normal'; else if (k === '3') S.mode = 'push';
   else if (k === 'b') toggleBox();
+  else if (k === 'f') view.setFollow(!view.getCam().follow);
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
   hud();
@@ -361,9 +378,11 @@ function hud() {
     else if (i === 0) g = 'Leader';
     else { const d = lead.done ? lead.laps - c.p : lead.p - c.p; g = d >= 1 ? `+${Math.floor(d)} lap` : '+' + (d * R.base).toFixed(1) + 's'; }
     const tag = c.out ? '<span class="tag out">OUT</span>' : c.pitT > 0 ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
-    const lf = Math.round((1 - c.wear) * 100);
-    return `<li class="${c.me ? 'me' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
+    const lf = Math.round((1 - c.wear) * 100), sel = c.id === view.getCam().targetId && !c.me;
+    return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
+  const fb = document.querySelector('[data-cam="follow"]');
+  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow);
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   $('feed').innerHTML = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   const cd = $('cd'); if (cd) cd.textContent = S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space';
@@ -387,10 +406,10 @@ function loop(now) {
   for (const f of floaters) f.t += dt / speed; floaters = floaters.filter(f => f.t < 1.4);
   view.draw(R, tier().car, floaters, rawDt);
   if (R) {
-    const me = R.cars[0];
-    $('t-thr').style.width = Math.round((me.in?.thr || 0) * 100) + '%';
-    $('t-brk').style.width = Math.round((me.in?.brk || 0) * 100) + '%';
-    $('t-str').style.left = (50 + (me.in?.str || 0) * 44) + '%';
+    const tgt = R.cars[view.getCam().targetId] || R.cars[0];
+    $('t-thr').style.width = Math.round((tgt.in?.thr || 0) * 100) + '%';
+    $('t-brk').style.width = Math.round((tgt.in?.brk || 0) * 100) + '%';
+    $('t-str').style.left = (50 + (tgt.in?.str || 0) * 44) + '%';
   }
   acc += dt / speed; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();
