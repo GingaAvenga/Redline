@@ -115,7 +115,6 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
 .br h3{font-size:15px;margin:0 0 8px;color:var(--mute);font-weight:600}
 .node{background:#171a1f;border:1px solid var(--line);border-radius:9px;padding:10px 11px;display:grid;gap:3px;margin-bottom:8px;position:relative}
 .node.has{border-color:#3d4450}
-.node+.node::before{content:"";position:absolute;left:18px;top:-9px;height:8px;border-left:2px solid #3a3f48}
 .nh{display:flex;justify-content:space-between;gap:8px;align-items:center}
 .nh b{font-size:15px;line-height:1.25}
 .pips{display:flex;gap:2px;flex:none}.pips i{width:6px;height:10px;border-radius:2px;background:#2f343c}.pips i.on{background:var(--red)}
@@ -184,7 +183,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
         <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
       </div>
     </section>
-    <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Each upgrade needs the one above it at level 2.</p><div id="garage" class="garage"></div></section>
+    <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>
   </div>
   <div class="col">
     <section class="card"><h2>Running order</h2><ol id="board"></ol><ul id="feed" aria-live="polite"></ul></section>

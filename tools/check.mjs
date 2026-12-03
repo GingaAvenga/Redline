@@ -5,8 +5,7 @@ import { reqMet, treeFor, treeProgress } from '../js/skills.js';
 
 const tier = TIER.kart;
 const tree = treeFor(tier.id);
-const root = tree.find(n => !n.req);
-const dep = tree.find(n => n.req);
+const root = tree[0];
 
 // nice rounding (2 sig figs via nodeCost) & nodeCost positive + strictly increasing
 let prev = 0;
@@ -22,10 +21,8 @@ assert.equal(finishMoney(tier, 1, false, 1), tier.purse);
 assert.equal(finishMoney(tier, 1, true, 1), tier.purse * DNF_SHARE);
 assert.ok(lapMoney(tier, 10, 1) > 0);
 
-// reqMet
-assert.equal(reqMet(root, {}), true);
-assert.equal(reqMet(dep, {}), false);
-assert.equal(reqMet(dep, { [dep.req]: dep.reqLv }), true);
+// reqMet: every upgrade in every series is open from the start
+for (const t of Object.values(TIER)) for (const n of treeFor(t.id)) assert.equal(reqMet(n, {}), true, `${t.id} ${n.key} should be open`);
 
 // treeProgress
 assert.equal(treeProgress(tier.id, {}).done, false);
