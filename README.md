@@ -2,7 +2,7 @@
 
 An idle motorsport management game. Run a team from the local kart club up through branching careers in open-wheel, IndyCar, stock car and sports car racing: tune the car, manage tires, call pit stops and climb the series ladder, with races that keep running while the game is closed.
 
-**Status:** early prototype (v0.2). Plain HTML, CSS and JavaScript modules, no build step.
+**Status:** early prototype (v0.3). Plain HTML, CSS and JavaScript modules, no build step.
 
 ## Running it
 
@@ -22,25 +22,29 @@ Any static file server works (`npx serve`, VS Code Live Server, …).
 | `index.html` | Page structure and styles |
 | `js/data.js` | Content: series tiers, career branches, upgrades, liveries, driver names |
 | `js/tracks.js` | Circuit layouts (hand-traced control points, generated ovals) |
-| `js/sim.js` | Race simulation: pace, tire wear, pit stops, AI strategy, incidents. Pure logic, no DOM |
+| `js/geometry.js` | Track geometry: evenly sampled centreline, minimum-curvature racing line, corner speed profile |
+| `js/skills.js` | Per-series skill trees (Car / Driver / Team operations) and series systems |
+| `js/sim.js` | Race physics: hitboxes, racing line, overtaking, side-by-side awareness, slipstream, DRS / Overtake Mode / push-to-pass / hybrid / fuel, tire wear, pit stops, incidents. Pure logic, no DOM |
 | `js/render.js` | Canvas drawing: circuits and top-down car art |
 | `js/main.js` | Game shell: economy, saving, offline progress, race lifecycle, UI |
-| `tools/simtest.mjs` | Headless balance test: runs hundreds of races per strategy |
+| `tools/physics.mjs` | Headless physics and balance check: overlaps, incidents, rookie vs maxed-out finishing positions |
 
 The simulation is kept separate from rendering and UI on purpose, so it can be balanced and tested headlessly, and so the presentation layer can change later (e.g. a desktop wrapper for Steam) without touching game rules.
 
 ## Balance testing
 
 ```sh
-node tools/simtest.mjs
+node tools/physics.mjs
 ```
 
-Prints average finishing position, pit stops and incident rates for several driving and pit strategies.
+Runs races across several series and prints average finishing position for a rookie, half-built and fully built car, lap times, incident rates and any frames where two cars overlapped (should be 0).
+
+Open the game with `#dev` on the URL for a developer panel (cash, fame, 4× and 16× sim speed).
 
 ## Roadmap
 
 - Rally discipline (stage-based, time-trial format)
-- Skill trees: drivers, team operations, car setup
+- Multi-class traffic in endurance races, cautions and restarts in stock cars
 - More accurate circuit layouts from real coordinate data
 - Save versioning and migration, big-number support
 - Settings, controller input, achievements

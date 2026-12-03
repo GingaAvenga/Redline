@@ -1,5 +1,5 @@
 // Drawing: circuit view and top-down car art. Reads race state, never changes it.
-import { trackPoints } from './tracks.js';
+import { geo, pose } from './geometry.js';
 
 const DARK = '#141518';
 const rr = (g, x, y, w, h, r) => { g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); };
@@ -11,12 +11,11 @@ function shade(hex, f) {
   return 'rgb(' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f)).join(',') + ')';
 }
 
-export const CAR_L = { kart: .72, formula: .95, gp: 1.05, indy: 1, gt: 1, proto: 1.08, hyper: 1.1, stock: 1.08, truck: 1.08 };
-const CAR_W = { kart: .62, formula: .42, gp: .4, indy: .42, gt: .47, proto: .46, hyper: .47, stock: .46, truck: .47 };
+import { CAR } from './data.js';
 
 // Car centred on the origin, nose pointing +x.
 export function drawCar(g, kind, L, c1, c2, num) {
-  const W = L * (CAR_W[kind] || .45);
+  const W = L * ((CAR[kind] || {}).w || .45);
   g.fillStyle = 'rgba(0,0,0,.35)'; rr(g, -L / 2 + 1.5, -W / 2 + 1.5, L, W, W * .3); g.fill();
   if (kind === 'kart') {
     g.fillStyle = DARK;
@@ -86,104 +85,92 @@ export function drawCar(g, kind, L, c1, c2, num) {
 
 export function makeView(cv) {
   const g = cv.getContext('2d');
-  let T = null, P = [], tot = 1, tw = 20, W = 1, H = 1, dpr = 1, bg = null, ps = 1, span = 6;
+  let G = null, T = null, k = 1, ox = 0, oy = 0, tw = 20, W = 1, H = 1, dpr = 1, bg = null;
 
-  function setTrack(t) { if (T !== t) { T = t; layout(); } }
+  function setTrack(t) { if (T !== t) { T = t; G = geo(t); layout(); } }
   function layout() {
-    if (!T) return;
+    if (!G) return;
     const fig = cv.parentElement;
     W = Math.max(1, fig.clientWidth); H = Math.max(1, fig.clientHeight); dpr = Math.min(2, window.devicePixelRatio || 1);
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    const raw = trackPoints(T);
-    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
-    for (const [x, y] of raw) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-    tw = Math.max(10, Math.min(28, Math.min(W, H) * .042)) * (T.type === 'oval' ? 1.35 : T.type === 'kart' ? 1.1 : 1);
-    const pad = tw * 2.3 + 8, k = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
-    const ox = (W - (x1 - x0) * k) / 2 - x0 * k, oy = (H - (y1 - y0) * k) / 2 - y0 * k;
-    P = raw.map(([x, y]) => ({ x: x * k + ox, y: y * k + oy })); tot = 0;
-    P.forEach((p, i) => { const q = P[(i + 1) % P.length]; p.a = Math.atan2(q.y - p.y, q.x - p.x); p.len = Math.hypot(q.x - p.x, q.y - p.y) || 1e-6; p.c = tot; tot += p.len; });
-    let cx = 0, cy = 0; P.forEach(p => { cx += p.x; cy += p.y; }); cx /= P.length; cy /= P.length;
-    const s = P[0], o = tw * 1.3;
-    const out = Math.hypot(s.x - Math.sin(s.a) * o - cx, s.y + Math.cos(s.a) * o - cy) > Math.hypot(s.x + Math.sin(s.a) * o - cx, s.y - Math.cos(s.a) * o - cy) ? 1 : -1;
-    ps = T.type === 'oval' ? -out : out; // ovals pit on the infield, road courses outside
-    span = Math.max(6, Math.round(P.length * .05));
+    const [x0, y0, x1, y1] = G.bounds, m = G.hw * 4.4;
+    k = Math.min((W - 16) / (x1 - x0 + 2 * m), (H - 16) / (y1 - y0 + 2 * m));
+    ox = (W - (x1 - x0) * k) / 2 - x0 * k; oy = (H - (y1 - y0) * k) / 2 - y0 * k;
+    tw = 2 * G.hw * k;
     bg = document.createElement('canvas'); bg.width = cv.width; bg.height = cv.height; paint(bg.getContext('2d'));
   }
-  const off = (p, o) => [p.x - Math.sin(p.a) * o, p.y + Math.cos(p.a) * o];
-  function at(p, lane) {
-    const s = (((p % 1) + 1) % 1) * tot;
-    let lo = 0, hi = P.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (P[m].c <= s) lo = m; else hi = m - 1; }
-    const a = P[lo], b = P[(lo + 1) % P.length], f = (s - a.c) / a.len, o = (lane || 0) * tw * .22;
-    return { x: a.x + (b.x - a.x) * f - Math.sin(a.a) * o, y: a.y + (b.y - a.y) * f + Math.cos(a.a) * o, a: a.a };
-  }
-  function pitXY(slot) {
-    const N = P.length, i = Math.round(-span * .7 + slot * (1.4 * span / 9)), p = P[(i + N) % N], [x, y] = off(p, ps * tw * 1.3);
-    return { x, y, a: p.a };
-  }
+  const P = (s, d) => { const q = pose(G, s, d); return { x: q.x * k + ox, y: q.y * k + oy, a: q.a }; };
+  const ptI = (i, d) => [(G.cx[i] - Math.sin(G.ang[i]) * d) * k + ox, (G.cy[i] + Math.cos(G.ang[i]) * d) * k + oy];
+  const pitD = () => G.pitSide * G.hw * 2.2;
+  function pitXY(slot) { const s = (-.5 + slot / 9) * G.hw * 22; return P(s, pitD()); }
   function paint(g) {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const street = T.type === 'street', oval = T.type === 'oval';
+    const street = T.type === 'street', oval = T.type === 'oval', N = G.N;
     g.fillStyle = street ? '#22252b' : '#16211a'; g.fillRect(0, 0, W, H);
     if (street) { g.fillStyle = 'rgba(255,255,255,.035)'; for (let x = 6; x < W; x += 54) for (let y = 6; y < H; y += 42) g.fillRect(x, y, 44, 32); }
     else { g.fillStyle = 'rgba(255,255,255,.022)'; for (let x = -H; x < W; x += 40) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 20, 0); g.lineTo(x + 20 + H, H); g.lineTo(x + H, H); g.fill(); } }
-    const N = P.length;
-    const path = o => { g.beginPath(); P.forEach((p, i) => { const [x, y] = off(p, o); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); };
+    const path = d => { g.beginPath(); for (let i = 0; i < N; i++) { const [x, y] = ptI(i, d); i ? g.lineTo(x, y) : g.moveTo(x, y); } g.closePath(); };
     g.lineCap = 'round'; g.lineJoin = 'round';
-    // pit lane and boxes
-    g.strokeStyle = '#2b2f36'; g.lineWidth = tw * .62; g.beginPath();
-    for (let i = -span; i <= span; i++) { const [x, y] = off(P[(i + N) % N], ps * tw * 1.3); i === -span ? g.moveTo(x, y) : g.lineTo(x, y); }
+    // pit lane
+    g.strokeStyle = '#2b2f36'; g.lineWidth = tw * .45; g.beginPath();
+    for (let j = -14; j <= 14; j++) { const q = P(j * G.hw, pitD()); j === -14 ? g.moveTo(q.x, q.y) : g.lineTo(q.x, q.y); }
     g.stroke();
-    g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 1;
-    for (let s = 0; s < 10; s++) { const q = pitXY(s); g.save(); g.translate(q.x, q.y); g.rotate(q.a); g.beginPath(); g.moveTo(-tw * .3, -tw * .32); g.lineTo(-tw * .3, tw * .32); g.stroke(); g.restore(); }
     g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = tw + 12; path(0); g.stroke();
     if (oval) {
       g.strokeStyle = '#3a3e46'; g.lineWidth = tw; path(0); g.stroke();
-      g.strokeStyle = '#555a63'; g.lineWidth = tw * .35; path(ps * tw * .68); g.stroke();
-      g.strokeStyle = '#e8e8e6'; g.lineWidth = 3; path(-ps * (tw / 2 + 1.5)); g.stroke();
-      g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1.2; path(ps * tw / 2); g.stroke();
+      g.strokeStyle = '#555a63'; g.lineWidth = tw * .3; path(G.pitSide * G.hw * 1.15); g.stroke();
+      g.strokeStyle = '#e8e8e6'; g.lineWidth = 3; path(-G.pitSide * (G.hw + 1.5 / k)); g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1.2; path(G.pitSide * G.hw); g.stroke();
     } else {
       g.strokeStyle = '#e9e9e4'; g.lineWidth = tw + 3; path(0); g.stroke();
       g.strokeStyle = street ? '#42464e' : '#3a3e46'; g.lineWidth = tw; path(0); g.stroke();
-      if (street) { g.strokeStyle = '#c9ccd1'; g.lineWidth = 2; path(tw / 2 + 4); g.stroke(); path(-tw / 2 - 4); g.stroke(); }
-      g.lineCap = 'butt'; g.lineWidth = 4;
+      if (street) { g.strokeStyle = '#c9ccd1'; g.lineWidth = 2; path(G.hw + 4 / k); g.stroke(); path(-G.hw - 4 / k); g.stroke(); }
+      g.lineCap = 'butt'; g.lineWidth = Math.max(3, tw * .14);
       for (let i = 0; i < N; i++) {
-        let d = Math.abs(P[(i + 2) % N].a - P[(i - 2 + N) % N].a); if (d > Math.PI) d = 2 * Math.PI - d;
-        if (d < .2) continue;
-        const p = P[i], q = P[(i + 1) % N]; g.strokeStyle = (i >> 1) % 2 ? '#e3261b' : '#f3f3f1';
-        for (const sg of [1, -1]) { const o = sg * (tw / 2 + 1), nx = -Math.sin(p.a) * o, ny = Math.cos(p.a) * o; g.beginPath(); g.moveTo(p.x + nx, p.y + ny); g.lineTo(q.x + nx, q.y + ny); g.stroke(); }
+        if (G.cn[i] < .62) continue;
+        const j = (i + 1) % N; g.strokeStyle = (i >> 1) % 2 ? '#e3261b' : '#f3f3f1';
+        for (const sg of [1, -1]) { const d = sg * (G.hw + .5 / k), [ax, ay] = ptI(i, d), [bx, by] = ptI(j, d); g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke(); }
       }
     }
-    const s = P[0], sq = tw / 6;
-    g.save(); g.translate(s.x, s.y); g.rotate(s.a);
-    for (let r = 0; r < 6; r++) for (let c = 0; c < 2; c++) { g.fillStyle = (r + c) % 2 ? '#111' : '#fff'; g.fillRect(c * sq - sq, -tw / 2 + r * sq, sq, sq); }
+    // racing line, faint
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = Math.max(1, tw * .12); g.lineCap = 'round';
+    g.beginPath(); for (let i = 0; i < N; i++) { const [x, y] = ptI(i, G.line[i]); i ? g.lineTo(x, y) : g.moveTo(x, y); } g.closePath(); g.stroke();
+    const s0 = P(0, 0), sq = tw / 8;
+    g.save(); g.translate(s0.x, s0.y); g.rotate(s0.a);
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 2; c++) { g.fillStyle = (r + c) % 2 ? '#111' : '#fff'; g.fillRect(c * sq - sq, -tw / 2 + r * sq, sq, sq); }
     g.restore();
-    const [lx, ly] = off(P[0], ps * tw * 2.2);
-    g.fillStyle = '#9aa1ab'; g.font = '600 12px "Titillium Web",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('PIT', lx, ly);
+    const lb = P(0, G.pitSide * G.hw * 3.4);
+    g.fillStyle = '#9aa1ab'; g.font = '600 12px "Titillium Web",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('PIT', lb.x, lb.y);
   }
+  const GLOW = { DRS: '#35c27a', OT: '#8b7bff', P2P: '#ff4f4f', HYB: '#f5c518', DRAFT: 'rgba(255,255,255,.5)' };
   function draw(R, kind, floaters) {
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
     if (bg) g.drawImage(bg, 0, 0);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (!R) return;
-    const L = tw * (CAR_L[kind] || 1);
-    const cars = [...R.cars].sort((a, b) => a.me - b.me);
+    if (!R || !G) return;
+    const L = R.L * k;
+    const cars = [...R.cars].sort((a, b) => (a.ghost - b.ghost) || (a.me - b.me));
     for (const c of cars) {
-      const q = c.pitT > 0 ? pitXY(c.id) : at(c.p, c.lane);
+      const q = c.pitT > 0 ? pitXY(c.id) : P(c.s, c.d);
       let ang = q.a;
+      if (c.pitT <= 0) ang += Math.max(-.35, Math.min(.35, (c.tgt - c.d) / (R.L * 2.2)));
       if (c.spinT > 0 && c.spinDur > 0) ang += (1 - c.spinT / c.spinDur) * Math.PI * 3;
       g.save(); g.translate(q.x, q.y);
-      if (c.me) { g.fillStyle = 'rgba(255,255,255,.16)'; ell(g, 0, 0, L * .72, L * .72); g.fill(); }
-      g.rotate(ang); drawCar(g, kind, L, c.c1, c.c2); g.restore();
-      if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - L * .62], [q.x - 6, q.y - L * .62 - 9], [q.x + 6, q.y - L * .62 - 9]]); g.fill(); }
+      if (c.ghost) g.globalAlpha = .45;
+      if (c.me) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, L * .85, L * .85); g.fill(); }
+      g.rotate(ang);
+      if (c.boost && c.pitT <= 0) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
+      drawCar(g, kind, L, c.c1, c.c2);
+      g.restore(); g.globalAlpha = 1;
+      if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - L * .8], [q.x - 6, q.y - L * .8 - 9], [q.x + 6, q.y - L * .8 - 9]]); g.fill(); }
       if (c.pitT > 0 && c.pitDur > 0) {
         g.strokeStyle = '#35c27a'; g.lineWidth = 2.5; g.beginPath();
-        g.arc(q.x, q.y, L * .62, -Math.PI / 2, -Math.PI / 2 + (1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
+        g.arc(q.x, q.y, L * .8, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
       }
     }
     g.textAlign = 'center'; g.font = '700 14px "Titillium Web",sans-serif';
     for (const f of floaters) { g.globalAlpha = Math.max(0, 1 - f.t / 1.4); g.fillStyle = '#35c27a'; g.fillText(f.txt, f.x, f.y - 16 - f.t * 28); }
     g.globalAlpha = 1;
   }
-  return { setTrack, layout, draw, at: p => at(p, 0) };
+  return { setTrack, layout, draw, at: (s, d) => P(s, d || 0) };
 }

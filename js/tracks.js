@@ -31,8 +31,8 @@ export const TRACKS = {
   iowa: { n: 'Iowa Speedway', loc: 'Iowa, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.3, pit: 2.5, gen: [.12, 0, .16, .03] },
   bristol: { n: 'Bristol', loc: 'Tennessee, USA', type: 'oval', base: 6, wear: 1.3, crash: 1.6, pit: 2.5, gen: [.12, 0, .13, 0] },
   martinsville: { n: 'Martinsville', loc: 'Virginia, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.5, pit: 2.5, gen: [.28, 0, .06, 0] },
-  daytona: { n: 'Daytona', loc: 'Florida, USA', type: 'oval', base: 10, wear: .9, crash: 1.8, pit: 2.5, gen: [.55, 0, .38, .07] },
-  talladega: { n: 'Talladega', loc: 'Alabama, USA', type: 'oval', base: 11, wear: .85, crash: 2.2, pit: 2.5, gen: [.65, 0, .4, .07] },
+  daytona: { n: 'Daytona', loc: 'Florida, USA', type: 'oval', draft: 2.2, base: 10, wear: .9, crash: 1.8, pit: 2.5, gen: [.55, 0, .38, .07] },
+  talladega: { n: 'Talladega', loc: 'Alabama, USA', type: 'oval', draft: 2.6, base: 11, wear: .85, crash: 2.2, pit: 2.5, gen: [.65, 0, .4, .07] },
 };
 for (const [id, t] of Object.entries(TRACKS)) t.id = id;
 

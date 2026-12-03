@@ -96,7 +96,7 @@ form.team input[type=color]{width:100%;height:42px;border:1px solid #3a3f48;bord
 #tree{display:grid;gap:14px}
 .branch h3{font-size:16px;margin:0 0 6px;font-weight:700}
 .from{display:inline;color:var(--mute);font-weight:400;font-size:13px;margin-left:8px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .tile{position:relative;text-align:left;min-height:118px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;cursor:pointer;display:grid;gap:1px;align-content:start}
 .tile b{font-size:17px}.tile small{color:var(--mute);font-size:13px}
 .tile.cur{border-color:var(--red);box-shadow:inset 0 0 0 1px var(--red)}
@@ -108,6 +108,24 @@ form.team input[type=color]{width:100%;height:42px;border:1px solid #3a3f48;bord
 footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;padding:0 max(4vw,16px) 28px;max-width:1440px;margin:auto;color:var(--mute);font-size:13px}
 #toasts{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:grid;gap:8px;z-index:5;width:min(92vw,460px)}
 .toast{background:#0c0e11;border:1px solid #3a3f48;border-left:4px solid var(--red);padding:10px 14px;border-radius:8px;font-size:15px;animation:in .25s}
+
+.gsub{color:var(--mute);font-size:14px;margin:-4px 0 12px}
+.garage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:720px){.garage{grid-template-columns:minmax(0,1fr)}}
+.br h3{font-size:15px;margin:0 0 8px;color:var(--mute);font-weight:600}
+.node{background:#171a1f;border:1px solid var(--line);border-radius:9px;padding:10px 11px;display:grid;gap:3px;margin-bottom:8px;position:relative}
+.node.has{border-color:#3d4450}
+.node+.node::before{content:"";position:absolute;left:18px;top:-9px;height:8px;border-left:2px solid #3a3f48}
+.nh{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.nh b{font-size:15px;line-height:1.25}
+.pips{display:flex;gap:2px;flex:none}.pips i{width:6px;height:10px;border-radius:2px;background:#2f343c}.pips i.on{background:var(--red)}
+.nd{color:var(--mute);font-size:13px;line-height:1.35}.fx{font-size:13px;color:var(--ink)}
+.node .buy{min-height:38px;margin-top:4px;color:var(--green);font-size:14px}
+.node .buy.lock{color:var(--mute);font-size:13px}
+.rules{margin:0 0 12px;padding-left:18px;list-style:disc;color:var(--mute);font-size:13px;display:grid;gap:3px}
+.tag.b-DRS{background:#1f6f46}.tag.b-OT{background:#5b4bd6}.tag.b-P2P{background:#b32626}.tag.b-HYB{background:#8a6d00}
+.dev{position:fixed;right:12px;bottom:12px;z-index:6;display:flex;gap:6px;align-items:center;background:#0c0e11;border:1px solid #3a3f48;border-radius:10px;padding:6px 8px;font-size:13px}
+.dev .btn{min-height:34px;padding:0 10px;font-size:13px}
 @keyframes in{from{opacity:0;transform:translateY(8px)}}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}.bar i{transition:none}}
 </style></head><body>
@@ -141,6 +159,7 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
             <label class="chk"><input type="checkbox" id="auto"> Auto-pit at</label>
             <label class="chk"><input type="range" id="thr" min="40" max="95" step="5" aria-label="Auto-pit wear threshold"><span class="num" id="thrv">65%</span> wear</label>
           </span>
+          <span class="seg" id="tirerow" role="group" aria-label="Tires at the next stop"><button class="btn" data-tires="4">4 tires</button><button class="btn" data-tires="2">2 tires</button></span>
           <label class="chk"><input type="checkbox" id="astart"> Start next race automatically</label>
         </div>
         <div class="stats">
@@ -150,17 +169,16 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
           <div class="stat"><small>Best lap here</small><b class="num" id="s-best">–</b></div>
           <div class="stat"><small>Pit stops</small><b class="num" id="s-stops">0</b></div>
           <div class="stat"><small>Damage</small><b class="num" id="s-dmg">None</b></div>
-          <div class="stat"><small>Top speed</small><b class="num" id="s-spd">–</b></div>
+          <div class="stat"><small id="s-sysl">Top speed</small><b class="num" id="s-sys">–</b></div>
           <div class="stat"><small>Pace vs field</small><b class="num" id="s-pace">–</b></div>
         </div>
-        <p class="keys">Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
+        <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
       </div>
     </section>
-    <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
+    <section class="card"><h2 id="garage-title">Garage</h2><p class="gsub">Every series has its own garage. Upgrades stay with this series and start from scratch when you step up. Each node needs the one above it at level 2.</p><div id="garage" class="garage"></div></section>
   </div>
   <div class="col">
     <section class="card"><h2>Running order</h2><ol id="board"></ol><ul id="feed" aria-live="polite"></ul></section>
-    <section class="card upg"><h2>Garage</h2><div id="upg"></div></section>
     <section class="card"><h2>Your team</h2>
       <form class="team" id="teamform">
         <label>Team name<input type="text" id="tname" maxlength="24" autocomplete="off"></label>
@@ -173,9 +191,11 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
       <canvas id="prev" aria-label="Preview of your car livery"></canvas>
       <p id="prevcap"></p>
     </section>
+    <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
   </div>
 </main>
-<footer><span>Prototype v0.2 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<footer><span>Prototype v0.3 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/main.js"></script>
 </body></html>
