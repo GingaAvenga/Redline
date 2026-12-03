@@ -86,6 +86,7 @@ function sub(R, h, rng, ev) {
   for (const c of R.cars) {
     if (c.cool > 0) c.cool -= h;
     if (c.out) {
+      if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
       if (c.v > 0.01 || Math.abs(c.vd) > 0.01 || Math.abs(c.yawV) > 0.01) {
         if (c.why === 'Crash') {
           c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
@@ -276,7 +277,7 @@ export function retire(R, c, why, rng, ev) {
   if (c.out || c.done) return;
   c.out = true; c.why = why; c.boost = ''; c.pitT = 0; c.pitReq = false;
   if (why === 'Crash') { c.rec = 'wait'; if (c.vd === 0 && c.yawV === 0) { const dir = Math.sign(c.d || 1); c.vd = dir * R.G.hw * 1.1; c.yawV = dir * 4; } }
-  else { c.fire = 0.35; c.rec = 'none'; }
+  else { c.fire = 0.22; c.rec = 'none'; }
   ev.push({ type: 'dnf', c, why });
   maybeCaution(R, why === 'Crash' ? 1 : .35, rng, ev);
   checkEnd(R, ev);
