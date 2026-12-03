@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const MODULES = ['data', 'tracks', 'geometry', 'economy', 'flavor', 'skills', 'sim', 'render', 'main'];
+const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'sim', 'render', 'main'];
 
 function bundleModule(name) {
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
@@ -42,6 +42,7 @@ const body = [
   ...MODULES.map(bundleModule),
 ].join('\n');
 new Function(body);
+new Function(body.split('__m.main =')[0])();
 const bundled = `<script>\n${body}\n</script>`;
 
 const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
