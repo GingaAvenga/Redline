@@ -30,7 +30,7 @@ function mkCar(o, me, id, st) {
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
     vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
     drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, lineBias: 0 },
-    in: { thr: 0, brk: 0, str: 0 }, slip: 0, errBrk: 0 };
+    in: { thr: 0, brk: 0, str: 0 } };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]

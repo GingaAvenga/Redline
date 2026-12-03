@@ -347,9 +347,6 @@ function hud() {
   const life = 1 - me.wear;
   $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
   $('tpct').textContent = Math.round(life * 100) + '%';
-  $('t-thr').style.width = Math.round((me.in?.thr || 0) * 100) + '%';
-  $('t-brk').style.width = Math.round((me.in?.brk || 0) * 100) + '%';
-  $('t-str').style.left = (50 + (me.in?.str || 0) * 44) + '%';
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
   const box = $('box');
   box.disabled = !t.pits || !racing || me.pitT > 0 || me.done;
