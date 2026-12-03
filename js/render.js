@@ -157,9 +157,10 @@ export function makeView(cv) {
       if (c.spinT > 0 && c.spinDur > 0) ang += (1 - c.spinT / c.spinDur) * Math.PI * 3;
       g.save(); g.translate(q.x, q.y);
       if (c.ghost) g.globalAlpha = .45;
+      if (c.out) g.globalAlpha = .3;
       if (c.me) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, L * .85, L * .85); g.fill(); }
       g.rotate(ang);
-      if (c.boost && c.pitT <= 0) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
+      if (c.boost && c.pitT <= 0 && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
       drawCar(g, kind, L, c.c1, c.c2);
       g.restore(); g.globalAlpha = 1;
       if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - L * .8], [q.x - 6, q.y - L * .8 - 9], [q.x + 6, q.y - L * .8 - 9]]); g.fill(); }

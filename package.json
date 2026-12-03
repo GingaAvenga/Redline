@@ -1,11 +1,13 @@
 {
   "name": "redline",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Redline: an idle motorsport management game",
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8000",
-    "physics": "node tools/physics.mjs"
+    "physics": "node tools/physics.mjs",
+    "underdog": "node tools/underdog.mjs",
+    "career": "node tools/progression.mjs"
   }
 }

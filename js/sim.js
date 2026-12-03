@@ -14,10 +14,10 @@ export const tireLoss = w => .06 * w + .75 * Math.max(0, w - .65) ** 2;
 export const raceLaps = (tier, track) => Math.max(3, Math.round(tier.dur / track.base));
 
 const STRATS = [
-  { k: 'zero', thr: 2, mode: 'conserve' },
-  { k: 'one', thr: .6, mode: 'normal' },
+  { k: 'zero', thr: 2, mode: 'normal' },   // stretch it: conserve only when the tires won't last
+  { k: 'one', thr: .58, mode: 'normal' },
+  { k: 'one', thr: .64, mode: 'normal' },
   { k: 'one', thr: .7, mode: 'normal' },
-  { k: 'aggr', thr: .45, mode: 'push' },
 ];
 const gauss = rng => { let u = 0; for (let i = 0; i < 6; i++) u += rng(); return (u - 3) / Math.sqrt(.5); };
 
@@ -27,7 +27,7 @@ function mkCar(o, me, id, st) {
     wear: 0, mode: 'normal', baseMode: 'normal', thr: .65, auto: false, strat: 'one', tires: 4, twoStop: false,
     pitT: 0, pitDur: 0, pitReq: false, stops: 0, damage: 0, spinT: 0, spinDur: 0, cool: 0,
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null,
-    noise: 1, fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '' };
+    noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '' };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
@@ -36,7 +36,9 @@ export function newRace(tier, track, player, ai, rng) {
   const L = 2 * G.hw * dim.l * CAR_SCALE, W = L * dim.w, feat = tier.feat || {};
   const R = { tier: tier.id, track: track.id, G, L, W, feat, oval: track.type === 'oval', draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
     laps, base: track.base, k: G.T / track.base, pits: tier.pits, wearLap: tier.wear * track.wear / laps, pitLane: track.pit, crash: track.crash,
-    stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [] };
+    stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [],
+    sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
+    dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   const pc = mkCar(player, true, 0, player.st);
   Object.assign(pc, { mode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1 });
   R.cars.push(pc);
@@ -46,7 +48,7 @@ export function newRace(tier, track, player, ai, rng) {
     c.baseMode = c.mode = tier.pits && !feat.fuel ? s.mode : 'normal';
     R.cars.push(c);
   });
-  for (const c of R.cars) { c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; }
+  for (const c of R.cars) { c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (.015 + c.st.noise * .6); }
   return R;
 }
 
@@ -59,7 +61,7 @@ export function grid(R, rng) {
 }
 
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
-const onTrack = c => c.pitT <= 0 && !c.ghost;
+const onTrack = c => c.pitT <= 0 && !c.ghost && !c.out;
 
 export function step(R, dt, rng) {
   const ev = [];
@@ -72,11 +74,13 @@ export function step(R, dt, rng) {
 function sub(R, h, rng, ev) {
   const G = R.G, lim = G.hw - R.W * .55;
   R.t += h;
+  if (R.sc > 0 && (R.sc -= h) <= 0) { R.sc = 0; ev.push({ type: 'scEnd' }); }
   const act = R.cars.filter(onTrack);
   for (const c of act) c.s = (((c.p % 1) + 1) % 1) * G.L;
 
   for (const c of R.cars) {
     if (c.cool > 0) c.cool -= h;
+    if (c.out) continue;
     if (c.pitT > 0) { pitTick(R, c, h, act, ev); continue; }
     if (c.ghost) { c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2); continue; }
     if (c.spinT > 0) c.spinT -= h;
@@ -84,12 +88,14 @@ function sub(R, h, rng, ev) {
 
     // target speed: corner profile × car pace × tires × line penalty × boosts
     const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
-    let f = c.st.pace * c.noise * m.pace * (1 - tireLoss(c.wear)) * (1 - c.damage) * ((1 - cn) * c.st.top + cn * c.st.grip) * c.ballast;
+    let f = c.st.pace * c.form * c.noise * m.pace * (1 - tireLoss(c.wear)) * (1 - c.damage) * ((1 - cn) * c.st.top + cn * c.st.grip) * c.ballast;
     f *= 1 - .35 * cn * Math.min(1, Math.abs(c.d - lineAt(G, c.s)) / G.hw);
     let b = 0; c.boost = '';
     const A = c.ahead;
     if (A && onTrack(A)) {
       const g = gapOf(R, A, c);
+      // dirty air: following closely through corners costs grip, so a faster car can't just drive past
+      if (g > 0 && g < R.L * 4 && cn > .2 && Math.abs(A.d - c.d) < R.W * 1.5) f *= 1 - R.dirty * cn * (1 - g / (R.L * 4));
       if (g > 0 && g < R.L * 5 && cn < .15 && Math.abs(A.d - c.d) < R.W * 1.2) { b += .025 * R.draft * c.st.draft * (1 - g / (R.L * 5)); if (R.feat.draft) c.boost = 'DRAFT'; }
     }
     if (R.feat.drs && c.drsOn && cn < .06) { b += c.st.drs; c.boost = 'DRS'; }
@@ -99,8 +105,10 @@ function sub(R, h, rng, ev) {
     }
     if (c.p2p > 0 && cn < .1 && A && (c.aheadGap / Math.max(c.v, 1e-6) < 1 || c.threat)) { b += .05; c.p2p = Math.max(0, c.p2p - h); c.boost = 'P2P'; }
     if (R.feat.hybrid && cn > .04 && cn < .4 && G.cn[(i + 3) % G.N] < cn) { b += c.st.hybrid; c.boost = c.boost || 'HYB'; }
+    if (R.sc > 0) { b = 0; c.boost = ''; }
     let vd = G.v[i] * R.k * f * (1 + b);
     c.vFree = vd;
+    if (R.sc > 0) vd = Math.min(vd, R.k * (c === R.scLead ? .45 : .62)); // field queues up behind the safety car
     if (c.spinT > 0) vd = 0;
     if (c.back > 0) { c.back -= h; vd *= .9; }
     // hitbox: never drive into the car directly ahead
@@ -123,7 +131,8 @@ function sub(R, h, rng, ev) {
   }
   const live = R.cars.filter(onTrack);
   resolve(R, live, rng, ev);
-  incidents(R, live, h, rng, ev);
+  if (R.sc <= 0) incidents(R, live, h, rng, ev);
+  else R.scLead = live.filter(c => !c.done).sort((a, b) => b.p - a.p)[0] || null;
 }
 
 // Decide where on the track to be: racing line, a passing lane, or making room.
@@ -140,7 +149,8 @@ function think(R, c, act, rng, lim) {
     if (g < 0 && g > -R.L * 4) { if (o.p > c.p + .5) lapper = true; if (-g < R.L * 2.5 && o.p < c.p + .5) c.threat = true; }
   }
   c.ahead = A; c.aheadGap = ag;
-  if (lapper) tgt = (lineAt(G, look) > 0 ? -1 : 1) * lim * .9; // blue flag: move off the line
+  if (lapper && R.sc <= 0) tgt = (lineAt(G, look) > 0 ? -1 : 1) * lim * .9; // blue flag: move off the line
+  else if (R.sc > 0) { /* no overtaking under the safety car */ }
   else if (A && (c.vFree > A.v * 1.004 || ag < R.L * 1.4 || A.spinT > 0) && (A.spinT > 0 || rng() < .35 + c.st.craft * .6)) {
     // pick a side: the inside of the next corner, else the side we're already leaning to
     let apex = 0, best = .2;
@@ -177,7 +187,7 @@ function resolve(R, act, rng, ev) {
     if (lon / R.L < lat / R.W) {
       const closing = y.v - x.v;
       y.p -= lon / R.G.L; y.v = Math.min(y.v, x.v);
-      if (closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) contact(x, y, rng, ev);
+      if (closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) contact(R, x, y, rng, ev);
     } else {
       const sgn = x.d >= y.d ? 1 : -1;
       x.d = Math.max(-lim, Math.min(lim, x.d + sgn * lat / 2)); y.d = Math.max(-lim, Math.min(lim, y.d - sgn * lat / 2));
@@ -185,7 +195,7 @@ function resolve(R, act, rng, ev) {
   }
 }
 
-function contact(a, b, rng, ev) {
+function contact(R, a, b, rng, ev) {
   const sev = rng();
   b.spinT = b.spinDur = (1.2 + sev * 2.4) * Math.sqrt(b.st.safe);
   b.damage = Math.min(.12, b.damage + sev * .05);
@@ -193,6 +203,28 @@ function contact(a, b, rng, ev) {
   a.damage = Math.min(.12, a.damage + rng() * .02);
   a.cool = b.cool = 6;
   ev.push({ type: 'contact', a, b, sev });
+  if (sev > .78 && rng() < .55 * Math.sqrt(b.st.safe)) retire(R, b, 'Crash', rng, ev);
+  else if (sev > .5) maybeCaution(R, .25, rng, ev);
+}
+
+// A car out of the race: parked off the track and classified behind every runner.
+export function retire(R, c, why, rng, ev) {
+  if (c.out || c.done) return;
+  c.out = true; c.why = why; c.v = 0; c.boost = ''; c.pitT = 0; c.pitReq = false;
+  c.d = Math.sign(c.d || 1) * R.G.hw * 1.45;
+  ev.push({ type: 'dnf', c, why });
+  maybeCaution(R, why === 'Crash' ? 1 : .35, rng, ev);
+  checkEnd(R, ev);
+}
+function maybeCaution(R, k, rng, ev) {
+  if (R.sc > 0 || R.leaderDone || R.scUsed >= 2 || rng() > R.scProb * k) return;
+  const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
+  if (!lead || R.laps - lead.p < 1.5) return;
+  R.sc = R.base * 1.4; R.scUsed++;
+  ev.push({ type: 'sc', name: R.scName });
+}
+function checkEnd(R, ev) {
+  if (R.state === 'racing' && R.cars.every(c => c.done || c.out)) { R.state = 'done'; ev.push({ type: 'end' }); }
 }
 
 function incidents(R, act, h, rng, ev) {
@@ -204,7 +236,7 @@ function incidents(R, act, h, rng, ev) {
     if (R.oval) cn = Math.max(cn, .3); // pack racing: three-wide at 200 mph is risky anywhere
     else if (cn < .25) continue;
     const risk = Math.max(MODES[x.mode].risk, MODES[y.mode].risk) * x.st.safe * y.st.safe;
-    if (rng() < .012 * R.crash * risk * cn * h) g > 0 ? contact(x, y, rng, ev) : contact(y, x, rng, ev);
+    if (rng() < .012 * R.crash * risk * cn * h) g > 0 ? contact(R, x, y, rng, ev) : contact(R, y, x, rng, ev);
   }
   for (const c of act) {
     if (c.cool > 0 || c.spinT > 0) continue;
@@ -214,6 +246,7 @@ function incidents(R, act, h, rng, ev) {
     if (rng() < .0012 * R.crash * risk * cn * h) {
       c.spinT = c.spinDur = 1 + rng() * 2; c.damage = Math.min(.12, c.damage + rng() * .02); c.cool = 6;
       ev.push({ type: 'spin', c });
+      maybeCaution(R, .2, rng, ev);
     }
   }
 }
@@ -229,6 +262,7 @@ function cross(R, c, ev, rng) {
   if (c.done || L < 1) return;
   c.laps = L;
   c.noise = 1 + gauss(rng) * c.st.noise;
+  if (!c.done && rng() < c.st.rel / R.laps) { retire(R, c, 'Mechanical', rng, ev); return; }
   if (R.feat.fuel) c.fuel -= 1;
   if (L >= R.laps || R.leaderDone) {
     c.done = true; c.ghost = true; c.finT = R.t; c.pitReq = false; c.boost = '';
@@ -237,7 +271,7 @@ function cross(R, c, ev, rng) {
     R.order.sort((a, b) => b.laps - a.laps || a.finT - b.finT);
     if (!R.leaderDone) { R.leaderDone = true; ev.push({ type: 'flag', c }); }
     ev.push({ type: 'finish', c });
-    if (R.order.length === R.cars.length) { R.state = 'done'; ev.push({ type: 'end' }); }
+    checkEnd(R, ev);
     return;
   }
   // within a second of the car ahead at the line: DRS / Overtake Mode next lap
@@ -246,15 +280,16 @@ function cross(R, c, ev, rng) {
   const left = R.laps - L;
   if (!c.me) {
     if (left <= 2 && c.wear < .8) c.mode = 'push';
-    else if (c.strat === 'zero') c.mode = c.wear + left * R.wearLap * .65 > 1.05 ? 'conserve' : 'normal';
+    else if (c.strat === 'zero') c.mode = c.wear + left * R.wearLap * c.st.wear > .9 ? 'conserve' : 'normal';
     else c.mode = c.baseMode;
   }
   if (!R.pits) return;
   const fuelOut = R.feat.fuel && c.fuel < 1.15 && left >= 1;
   if (left < 2 && !fuelOut) return;
+  const sc = R.sc > 0 ? .65 : 1; // stops cost far less while the field is slowed
   const want = fuelOut || (c.me
-    ? c.pitReq || (c.auto && c.wear >= c.thr)
-    : (c.wear >= c.thr && c.wear + left * R.wearLap > .85) || c.damage > .04);
+    ? c.pitReq || (c.auto && c.wear >= c.thr * sc)
+    : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04);
   if (!want) return;
   const two = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : left < R.laps * .4 && rng() < .5));
   c.twoStop = two;
@@ -275,5 +310,5 @@ function pitTick(R, c, h, act, ev) {
 }
 
 export function standings(R) {
-  return [...R.order, ...R.cars.filter(c => !c.done).sort((a, b) => b.p - a.p)];
+  return [...R.order, ...R.cars.filter(c => !c.done && !c.out).sort((a, b) => b.p - a.p), ...R.cars.filter(c => c.out).sort((a, b) => b.p - a.p)];
 }

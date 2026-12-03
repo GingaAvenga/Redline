@@ -3,7 +3,8 @@ import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
-import { treeFor, nodeCost, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES } from './skills.js';
+import { treeFor, nodeCost, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress } from './skills.js';
+import { flavor } from './flavor.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,11 +22,11 @@ const DEV = location.hash === '#dev';
 const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, round: {}, unlocked: ['kart'], lv: {}, ballast: {},
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, best: {}, races: 0, wins: 0, last: Date.now() });
+  mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 let S = fresh(), migrated = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
-  if (d && d.v === 3) { S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team); }
+  if (d && d.v === 3) { S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team); if (!Array.isArray(S.journal)) S.journal = []; }
   else {
     const o = JSON.parse(localStorage.getItem('redline-v2'));
     if (o && o.v === 2) { // keep the team, fame and bank; garages are per series now
@@ -48,7 +49,11 @@ const fanMult = () => 1 + Math.log10(1 + fame() / 50) * .35;
 const mult = () => stats().prize * fanMult();
 const lapPrize = () => tier().prize * track().base / 14 * mult();
 const racePrize = (laps, pts) => tier().prize * laps * track().base / 14 * 1.2 * (pts / 25 + .15) * mult();
-const isUnlocked = id => { const t = TIER[id]; return !t.parent || (S.tf[t.parent] || 0) >= t.unlock; };
+const fameOk = id => { const t = TIER[id]; return !t.parent || (S.tf[t.parent] || 0) >= t.unlock; };
+const garageOk = id => { const t = TIER[id]; return !t.parent || treeProgress(t.parent, S.lv[t.parent] || {}).done; };
+// promotion needs both: enough fame in the feeder series and a fully built garage there
+const isUnlocked = id => S.unlocked.includes(id) || (fameOk(id) && garageOk(id));
+const story = txt => esc(txt.replace(/\{driver\}/g, S.team.driver).replace(/\{team\}/g, S.team.name));
 const ballastN = () => tier().feat.bop ? (S.ballast[S.tier] || 0) : 0;
 const team = () => ({ name: S.team.driver, num: S.team.num, c1: hex(S.team.c1, '#e3261b'), c2: hex(S.team.c2, '#f3f3f1'), team: S.team.name });
 const comp = st => st.pace * (.5 * st.grip + .5 * st.top);
@@ -100,11 +105,17 @@ function handle(evs) {
       }
     } else if (e.type === 'spin') { log(`${e.c.name} spins`, me); if (me) toast(e.c.wear > .85 ? 'You spun on worn-out tires!' : 'You spun! Back on track.'); }
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
+    else if (e.type === 'dnf') {
+      log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
+      if (me) { toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
+    }
+    else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
+    else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
   }
 }
 function endRace() {
-  const order = standings(R), pos = order.findIndex(c => c.me) + 1, t = tier(), pts = PTS[pos - 1] || 0;
+  const order = standings(R), pos = order.findIndex(c => c.me) + 1, t = tier(), out = R.cars[0].out, pts = out ? 0 : PTS[pos - 1] || 0;
   const fm = Math.round(pts * 3 ** t.depth), cash = racePrize(R.laps, pts);
   S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1) S.wins++;
   let bopNote = '';
@@ -116,7 +127,7 @@ function endRace() {
   S.round[t.id] = (S.round[t.id] || 0) + 1;
   const i = t.tracks.indexOf(trackId()); S.trackSel[t.id] = t.tracks[(i + 1) % t.tracks.length];
   phase = 'done'; doneT = 6;
-  renderResults(order, pos, cash, fm, bopNote); showOv('res');
+  renderResults(order, out ? 0 : pos, cash, fm, bopNote); showOv('res');
   checkUnlocks(); renderCareer(); save();
 }
 function checkUnlocks() {
@@ -152,10 +163,10 @@ function renderGrid() {
 function renderResults(order, pos, cash, fm, note) {
   const w = order[0];
   const rows = order.map((c, i) => {
-    const gap = i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
+    const gap = c.out ? `DNF · ${c.why}` : i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
-  $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>You finished P${pos}</h3>
+  $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
   <p class="num"><b class="up">+$${fmt(cash)}</b> prize money · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button><span class="kh" id="cd"></span></div></div>`;
@@ -164,11 +175,13 @@ function renderResults(order, pos, cash, fm, note) {
 /* ---------- garage: per-series skill tree ---------- */
 function renderGarage() {
   const t = tier(), lv = lvOf(t.id), nodes = treeFor(t.id);
+  const pr = treeProgress(t.id, lv);
   $('garage-title').textContent = `Garage · ${t.n}`;
+  $('gprog').innerHTML = `<span class="bar"><i style="width:${pr.have / pr.total * 100}%"></i></span><span class="num">${pr.have}/${pr.total} levels${pr.done ? ' · complete' : ''}</span>`;
   $('garage').innerHTML = ['car', 'driver', 'ops'].map(b => `<div class="br"><h3>${BRANCH_NAMES[b]}</h3>${nodes.filter(n => n.b === b).map(n => {
     const l = lv[n.key] || 0, mx = l >= n.max;
     return `<div class="node${l ? ' has' : ''}" data-key="${n.key}"><div class="nh"><b>${esc(n.n)}</b><span class="pips" aria-label="Level ${l} of ${n.max}">${'<i class="on"></i>'.repeat(l)}${'<i></i>'.repeat(n.max - l)}</span></div>
-      <small class="nd">${esc(n.d)}</small><small class="fx">${fxText(n, l, mx)}</small>
+      <small class="nd">${esc(n.d)}</small>${l ? `<q class="story">${story(flavor(t.id, n.type, l))}</q>` : ''}<small class="fx">${fxText(n, l, mx)}</small>
       <button class="btn buy num" data-buy="${n.key}"></button></div>`;
   }).join('')}</div>`).join('');
   updateGarage();
@@ -182,7 +195,7 @@ function updateGarage() {
   for (const n of nodes) {
     const btn = document.querySelector(`[data-buy="${n.key}"]`); if (!btn) continue;
     const l = lv[n.key] || 0, mx = l >= n.max, ok = reqMet(n, lv), c = nodeCost(t, n, l);
-    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv 2` : '$' + fmt(c);
+    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv ${n.reqLv}` : '$' + fmt(c);
     btn.disabled = mx || !ok || S.money < c;
     btn.classList.toggle('lock', !ok && !mx);
   }
@@ -192,6 +205,10 @@ $('garage').addEventListener('click', e => {
   const t = tier(), lv = lvOf(t.id), n = treeFor(t.id).find(x => x.key === b.dataset.buy), l = lv[n.key] || 0, c = nodeCost(t, n, l);
   if (l >= n.max || !reqMet(n, lv) || S.money < c) return;
   S.money -= c; lv[n.key] = l + 1;
+  S.journal.unshift({ s: t.n, n: n.n, l: l + 1, x: flavor(t.id, n.type, l + 1) }); S.journal.length = Math.min(S.journal.length, 80);
+  renderJournal();
+  if (treeProgress(t.id, lv).done) toast(`${t.n} garage complete! ` + (TIERS.some(x => x.parent === t.id) ? 'Earn the fame and the next series opens up.' : 'This is the top of the ladder.'));
+  checkUnlocks(); renderCareer();
   if (R) { R.cars[0].st = stats(); if (phase === 'grid') renderGrid(); }
   renderGarage(); hud(); save();
 });
@@ -224,7 +241,7 @@ $('teamform').addEventListener('input', () => {
   S.team.driver = $('dname').value.trim().slice(0, 20) || 'You';
   const n = Math.round(+$('tnum').value); if (n >= 0 && n <= 99) S.team.num = n;
   S.team.c1 = hex($('tc1').value, S.team.c1); S.team.c2 = hex($('tc2').value, S.team.c2);
-  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(renderCareer, 150); save();
+  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderJournal(); renderGarage(); }, 250); save();
 });
 $('teamform').addEventListener('submit', e => e.preventDefault());
 function sizeCanvas(cv) {
@@ -240,6 +257,10 @@ function drawPreview() {
   $('prevcap').textContent = `${S.team.name} · #${S.team.num} ${S.team.driver} · ${tier().n} car`;
 }
 
+function renderJournal() {
+  $('journal').innerHTML = S.journal.length ? S.journal.map(j => `<li><small>${esc(j.s)} · ${esc(j.n)} ${j.l}</small>${story(j.x)}</li>`).join('') : '<li class="empty">Your team\'s story starts with its first upgrade.</li>';
+}
+
 // career tree
 function renderCareer() {
   $('tree').innerHTML = BRANCHES.map(b => {
@@ -247,8 +268,11 @@ function renderCareer() {
     if (b.soon) return `<div class="branch"><h3>${b.n}${from}</h3><div class="tiles"><div class="tile soon"><b>Rally stages</b><small>Coming in a later update</small></div></div></div>`;
     return `<div class="branch"><h3>${b.n}${from}</h3><div class="tiles">${b.ids.map(id => {
       const t = TIER[id], open = isUnlocked(id), cur = id === S.tier, pf = t.parent ? (S.tf[t.parent] || 0) : 0;
-      const status = cur ? 'Racing here now' : open ? `${fmt(S.tf[id] || 0)} fame earned` : `Needs ${fmt(t.unlock)} fame in ${TIER[t.parent].n}`;
-      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}</b><small>${status}</small>${open ? '' : `<span class="bar"><i style="width:${Math.min(100, pf / t.unlock * 100)}%"></i></span>`}</button>`;
+      const gp = t.parent ? treeProgress(t.parent, S.lv[t.parent] || {}) : null;
+      const status = cur ? 'Racing here now' : open ? `${fmt(S.tf[id] || 0)} fame earned` : `To step up from ${TIER[t.parent].n}:`;
+      const need = open ? '' : `<small class="req">Fame ${fmt(Math.min(pf, t.unlock))}/${fmt(t.unlock)}</small><span class="bar"><i style="width:${Math.min(100, pf / t.unlock * 100)}%"></i></span>
+        <small class="req">Garage ${gp.have}/${gp.total} levels</small><span class="bar"><i style="width:${gp.have / gp.total * 100}%"></i></span>`;
+      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}</b><small>${status}</small>${need}</button>`;
     }).join('')}</div></div>`;
   }).join('');
   const p = team();
@@ -264,7 +288,7 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); drawPreview();
+  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderJournal(); drawPreview();
 });
 function syncControls() { $('auto').checked = S.auto; $('thr').value = S.thr; $('thrv').textContent = S.thr + '%'; $('astart').checked = S.autoStart; }
 
@@ -321,13 +345,15 @@ function hud() {
   $('board').innerHTML = order.map((c, i) => {
     let g;
     if (phase === 'grid' || phase === 'lights') g = 'Grid';
+    else if (c.out) g = 'DNF';
     else if (c.done) g = i === 0 ? 'Finished' : c.laps < lead.laps ? `+${lead.laps - c.laps} lap` : '+' + (c.finT - lead.finT).toFixed(1) + 's';
     else if (i === 0) g = 'Leader';
     else { const d = lead.done ? lead.laps - c.p : lead.p - c.p; g = d >= 1 ? `+${Math.floor(d)} lap` : '+' + (d * R.base).toFixed(1) + 's'; }
-    const tag = c.pitT > 0 ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
+    const tag = c.out ? '<span class="tag out">OUT</span>' : c.pitT > 0 ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
     const lf = Math.round((1 - c.wear) * 100);
     return `<li class="${c.me ? 'me' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
+  $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   $('feed').innerHTML = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   const cd = $('cd'); if (cd) cd.textContent = S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space';
   if (DEV) $('devspeed').textContent = speed + '×';
@@ -336,7 +362,7 @@ function hud() {
 /* ---------- loop ---------- */
 let lt = performance.now(), acc = 0;
 function loop(now) {
-  const dt = Math.min(.1, (now - lt) / 1000) * speed; lt = now;
+  const dt = Math.min(.1, (now - lt) / 1000) * speed * (R && R.cars[0].out && phase === 'racing' ? 4 : 1); lt = now;
   if (phase === 'lights') {
     lightT += dt;
     const n = Math.min(5, Math.floor(lightT / .55) + 1);
@@ -354,7 +380,7 @@ function loop(now) {
 
 /* ---------- boot ---------- */
 syncControls(); syncTeamForm();
-setupRace(); renderCareer(); renderGarage(); checkUnlocks();
+setupRace(); renderCareer(); renderGarage(); renderJournal(); checkUnlocks();
 if (migrated) toast('Welcome to v0.3! Every series now has its own garage, so upgrades start fresh. Your team, bank and fame carried over.');
 away((Date.now() - S.last) / 1000); S.last = Date.now();
 drawPreview(); hud(); save();

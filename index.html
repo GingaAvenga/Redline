@@ -126,6 +126,14 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
 .tag.b-DRS{background:#1f6f46}.tag.b-OT{background:#5b4bd6}.tag.b-P2P{background:#b32626}.tag.b-HYB{background:#8a6d00}
 .dev{position:fixed;right:12px;bottom:12px;z-index:6;display:flex;gap:6px;align-items:center;background:#0c0e11;border:1px solid #3a3f48;border-radius:10px;padding:6px 8px;font-size:13px}
 .dev .btn{min-height:34px;padding:0 10px;font-size:13px}
+q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height:1.4;quotes:none;border-left:2px solid var(--red);padding-left:8px;margin:2px 0}
+.gprog{display:flex;align-items:center;gap:10px;margin:-4px 0 8px;font-size:14px;color:var(--mute)}.gprog .bar{flex:1;max-width:280px;height:8px}.gprog .bar i{background:var(--red)}
+.journal{display:grid;gap:8px;max-height:300px;overflow:auto;font-size:14px;line-height:1.4}
+.journal li{border-left:2px solid #3a3f48;padding-left:10px}.journal li small{display:block;color:var(--mute);font-size:12px}
+.journal .empty,#feed .empty{color:var(--mute)}
+.req{display:block;margin-top:4px}
+.tag.out{background:#555;color:#fff}
+.scflag{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:2;background:var(--yel);color:#111;font-weight:900;font-style:italic;padding:4px 14px;border-radius:6px;font-size:15px;letter-spacing:.02em;pointer-events:none}
 @keyframes in{from{opacity:0;transform:translateY(8px)}}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}.bar i{transition:none}}
 </style></head><body>
@@ -141,6 +149,7 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
   <div class="col">
     <section class="card">
       <div class="fig" id="fig">
+        <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
@@ -175,7 +184,7 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
         <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
       </div>
     </section>
-    <section class="card"><h2 id="garage-title">Garage</h2><p class="gsub">Every series has its own garage. Upgrades stay with this series and start from scratch when you step up. Each node needs the one above it at level 2.</p><div id="garage" class="garage"></div></section>
+    <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Each upgrade needs the one above it at level 2.</p><div id="garage" class="garage"></div></section>
   </div>
   <div class="col">
     <section class="card"><h2>Running order</h2><ol id="board"></ol><ul id="feed" aria-live="polite"></ul></section>
@@ -191,10 +200,11 @@ footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-
       <canvas id="prev" aria-label="Preview of your car livery"></canvas>
       <p id="prevcap"></p>
     </section>
+    <section class="card"><h2>Team journal</h2><ol id="journal" class="journal"></ol></section>
     <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
   </div>
 </main>
-<footer><span>Prototype v0.3 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<footer><span>Prototype v0.4 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
 <div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/main.js"></script>
