@@ -160,7 +160,7 @@ function sub(R, h, rng, ev) {
     if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + c.v * h / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
     if (c.spinT > 0) {
       c.d += c.vd * h; c.yaw += c.yawV * h;
-      c.v *= Math.exp(-1.8 * h); c.vd *= Math.exp(-2.2 * h); c.yawV *= Math.exp(-1.8 * h);
+      c.v *= Math.exp(-1.35 * h); c.vd *= Math.exp(-1.6 * h); c.yawV *= Math.exp(-1.8 * h);
       if (Math.abs(c.d) >= R.wall && c.d * c.vd > 0) wallSlam(R, c, rng, ev);
     } else {
       const lat = G.hw * 1.6 * Math.max(.3, Math.min(1, c.v / R.k)) * h;
@@ -259,8 +259,9 @@ function wallSlam(R, c, rng, ev) {
 function contact(R, a, b, rng, ev) {
   const sev = rng(), dir = Math.sign(b.d - a.d) || (rng() < .5 ? 1 : -1);
   b.spinT = b.spinDur = (1.2 + sev * 2.4) * Math.sqrt(b.st.safe);
-  b.vd = dir * R.G.hw * (1.2 + sev * 1.8);
-  b.yawV = dir * (4 + sev * 7);
+  b.v *= 0.78;
+  b.vd = dir * R.G.hw * (1.5 + sev * 2.1);
+  b.yawV = dir * (4.5 + sev * 7.5);
   b.damage = Math.min(.12, b.damage + sev * .05);
   a.spinT = a.spinDur = .3 + rng() * .8;
   a.vd = -dir * R.G.hw * (0.4 + rng() * 0.6);

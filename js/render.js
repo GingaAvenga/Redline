@@ -86,10 +86,10 @@ export function drawCar(g, kind, L, c1, c2, num) {
 export function makeView(cv) {
   const g = cv.getContext('2d');
   let G = null, T = null, k = 1, ox = 0, oy = 0, tw = 20, W = 1, H = 1, dpr = 1, bg = null, skids = null;
-  let parts = [], debris = [], marks = [], shake = 0, flashT = 0, fxT = 0;
+  let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
 
   function resetFx() {
-    parts = []; debris = []; marks = []; shake = 0; flashT = 0;
+    parts = []; debris = []; marks = []; rings = []; shake = 0; flashT = 0;
     if (skids) skids.getContext('2d').clearRect(0, 0, skids.width, skids.height);
   }
   function setTrack(t) { if (T !== t) { T = t; G = geo(t); layout(); } }
@@ -182,18 +182,23 @@ export function makeView(cv) {
     for (const e of evs) {
       if (e.type === 'lockup') {
         const q = pose(G, e.s, e.d);
-        skidMark(e.s, e.d, q.a + e.c.yaw, R.L * .18, 'rgba(15,15,15,.45)', R.L * .28);
-        for (let i = 0; i < 4; i++) emit(q.x, q.y, (Math.random() - .5) * u * 1.4, (Math.random() - .5) * u * 1.4, u * (.22 + Math.random() * .2), 'rgba(235,235,235,.55)', .45);
+        skidMark(e.s, e.d, q.a + e.c.yaw, R.L * .18, 'rgba(12,12,12,.65)', R.L * .45);
+        for (let i = 0; i < 6; i++) emit(q.x, q.y, (Math.random() - .5) * u * 1.6, (Math.random() - .5) * u * 1.6, u * (.32 + Math.random() * .24), 'rgba(235,235,235,.65)', .85);
       } else if (e.type === 'contact') {
         const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me;
-        for (let i = 0; i < 10; i++) { const a = Math.random() * 6.28, sp = u * (3 + Math.random() * 5); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .14, '#ffd24d', .28, 'spark'); }
-        for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
+        if (e.sev > .35) rings.push({ wx: q.x, wy: q.y, maxR: R.L * (1.6 + e.sev * .8), col: mine ? '#ff4f4f' : '#ffd24d', t: 0, life: .35 });
+        for (let i = 0; i < 12; i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .16, '#ffd24d', .32, 'spark'); }
+        for (let i = 0; i < 6; i++) { const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
         if (mine) { shake = Math.max(shake, 8); flashT = .28; } else if (e.sev > .6) shake = Math.max(shake, 4);
       } else if (e.type === 'wall') {
         const q = pose(G, e.s, e.d);
-        for (let i = 0; i < 14; i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6.5); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .16, '#ffae33', .32, 'spark'); }
-        for (let i = 0; i < 6; i++) { const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 14, col: i % 3 === 0 ? '#111' : i % 2 ? e.c.c1 : e.c.c2, t: 0 }); }
-        if (e.fire > .4) scorchMark(e.s, e.d, R.L * .9);
+        rings.push({ wx: q.x, wy: q.y, maxR: R.L * (e.fire > .4 ? 2.8 : 2.0), col: e.fire > .4 ? '#ff551a' : '#ffae33', t: 0, life: .38 });
+        for (let i = 0; i < 16; i++) { const a = Math.random() * 6.28, sp = u * (4 + Math.random() * 7); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .18, '#ffae33', .35, 'spark'); }
+        for (let i = 0; i < 7; i++) { const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 14, col: i % 3 === 0 ? '#111' : i % 2 ? e.c.c1 : e.c.c2, t: 0 }); }
+        if (e.fire > .4) {
+          scorchMark(e.s, e.d, R.L * .9);
+          for (let i = 0; i < 8; i++) emit(q.x + (Math.random() - .5) * u * .4, q.y + (Math.random() - .5) * u * .4, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * (.45 + Math.random() * .4), i < 3 ? '#fff3a1' : '#ff6a1a', .42, 'fire');
+        }
         if (e.c.me) { shake = Math.max(shake, 9.5); flashT = .35; } else if (e.imp > .45) shake = Math.max(shake, 4.5);
       }
     }
@@ -267,16 +272,28 @@ export function makeView(cv) {
       g.restore();
     }
 
-    // Particles
+    // Particles & shockwave rings
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i]; r.t += dt;
+      if (r.t >= r.life) { rings.splice(i, 1); continue; }
+      const p = r.t / r.life, rad = Math.max(2, r.maxR * k * p);
+      g.globalAlpha = (1 - p) * .85; g.strokeStyle = r.col; g.lineWidth = Math.max(1.5, 3 * (1 - p));
+      ell(g, r.wx * k + ox, r.wy * k + oy, rad, rad); g.stroke();
+    }
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i]; p.t += dt;
       if (p.t >= p.life) { parts.splice(i, 1); continue; }
       p.wx += p.vx * dt; p.wy += p.vy * dt;
       g.globalAlpha = 1 - p.t / p.life;
-      g.fillStyle = p.col;
-      const pr = p.r * k * (p.kind === 'smoke' ? 1 + p.t * 1.5 : 1);
-      ell(g, p.wx * k + ox, p.wy * k + oy, pr, pr);
-      g.fill();
+      const sx0 = p.wx * k + ox, sy0 = p.wy * k + oy;
+      if (p.kind === 'spark') {
+        g.strokeStyle = p.col; g.lineWidth = Math.max(1.5, p.r * k); g.lineCap = 'round';
+        g.beginPath(); g.moveTo(sx0, sy0); g.lineTo(sx0 - p.vx * k * .04, sy0 - p.vy * k * .04); g.stroke();
+      } else {
+        g.fillStyle = p.col;
+        const pr = p.r * k * (p.kind === 'smoke' ? 1 + p.t * 1.5 : 1);
+        ell(g, sx0, sy0, pr, pr); g.fill();
+      }
     }
     g.globalAlpha = 1;
 
