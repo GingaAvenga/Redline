@@ -145,13 +145,15 @@ function sub(R, h, rng, ev) {
     let bg = 1e9, blk = null;
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-    const dv = vd - c.v;
-    c.in.brk = dv < -R.k * .015 ? Math.min(1, -dv / (R.k * .18)) : 0;
-    c.in.thr = c.in.brk > 0 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (dv > 0 ? Math.min(1, dv / (R.k * .08)) : 0)));
+    const dv = vd - c.v, kIn = Math.min(1, h * 16);
+    const tBrk = dv < -R.k * .04 ? Math.min(1, -dv / (R.k * .18)) : 0;
+    const tThr = tBrk > 0 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (dv > 0 ? Math.min(1, dv / (R.k * .08)) : 0)));
+    c.in.brk += (tBrk - c.in.brk) * kIn;
+    c.in.thr += (tThr - c.in.thr) * kIn;
     c.braking = c.in.brk > 0.25;
     const rawStr = Math.max(-1, Math.min(1, (c.tgt - c.d) / (G.hw * .7)));
     const cs = Math.abs(c.yaw) > 0.16 ? -Math.sign(c.yaw) * Math.min(1, Math.abs(c.yaw) * 1.8) * c.drv.skill : 0;
-    c.in.str = Math.max(-1, Math.min(1, rawStr + cs * 0.5));
+    c.in.str += (Math.max(-1, Math.min(1, rawStr + cs * 0.5)) - c.in.str) * kIn;
     const mu = Math.max(.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? .65 : 1));
     if (cn > 0.25 && c.in.brk > 0.72 && c.lockT <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.45 || c.mode === 'push') && rng() < (0.12 + (1 - c.drv.braking) * 0.2 + (c.mode === 'push' ? 0.1 : 0)) * (1 + c.wear) * h * 8 / mu) {
       c.lockT = 0.45 + rng() * 0.45; c.wear = Math.min(1, c.wear + 0.008);
