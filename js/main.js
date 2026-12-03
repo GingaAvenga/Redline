@@ -4,7 +4,7 @@ import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress } from './skills.js';
-import { nodeCost, lapMoney, finishMoney, POS_SHARE } from './economy.js';
+import { nodeCost, lapMoney, finishMoney } from './economy.js';
 import { flavor } from './flavor.js';
 
 const $ = id => document.getElementById(id);
@@ -69,7 +69,7 @@ let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, feed = [], floa
 
 function aiField() {
   const t = tier(), pool = [...LIV[t.liv]].sort(() => Math.random() - .5).slice(0, 9), names = [...DRIVERS].sort(() => Math.random() - .5), used = new Set([+S.team.num]);
-  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st: aiStats(t, Math.random) }; });
+  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st: aiStats(t, Math.random, i) }; });
 }
 function syncPlayer() {
   const me = R.cars[0], p = team();
