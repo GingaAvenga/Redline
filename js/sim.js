@@ -27,14 +27,17 @@ function mkCar(o, me, id, st) {
     wear: 0, mode: 'normal', baseMode: 'normal', thr: .65, auto: false, strat: 'one', tires: 4, twoStop: false,
     pitT: 0, pitDur: 0, pitReq: false, stops: 0, damage: 0, spinT: 0, spinDur: 0, cool: 0,
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null,
-    noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '' };
+    noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
+    vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, hitWall: false, rec: 'none' };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
 export function newRace(tier, track, player, ai, rng) {
   const G = geo(track), laps = raceLaps(tier, track), dim = CAR[tier.car] || { l: 1, w: .45 };
   const L = 2 * G.hw * dim.l * CAR_SCALE, W = L * dim.w, feat = tier.feat || {};
-  const R = { tier: tier.id, track: track.id, G, L, W, feat, oval: track.type === 'oval', draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
+  const R = { tier: tier.id, track: track.id, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+    wall: track.type === 'street' ? G.hw * 1.06 : track.type === 'oval' ? G.hw * 1.08 : G.hw * 1.34, trucks: [],
+    draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
     laps, base: track.base, k: G.T / track.base, pits: tier.pits, wearLap: tier.wear * track.wear / laps, pitLane: track.pit, crash: track.crash,
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [],
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
@@ -77,11 +80,28 @@ function sub(R, h, rng, ev) {
   R.t += h;
   const act = R.cars.filter(onTrack);
   if (R.sc > 0) scTick(R, act, h, ev);
+  if (R.sc > 0 || R.trucks.length > 0) trucksTick(R, h, rng, ev);
   for (const c of act) c.s = (((c.p % 1) + 1) % 1) * G.L;
 
   for (const c of R.cars) {
     if (c.cool > 0) c.cool -= h;
-    if (c.out) continue;
+    if (c.out) {
+      if (c.v > 0.01 || Math.abs(c.vd) > 0.01 || Math.abs(c.yawV) > 0.01) {
+        if (c.why === 'Crash') {
+          c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
+          c.d += c.vd * h; c.yaw += c.yawV * h;
+          c.v *= Math.exp(-3.2 * h); c.vd *= Math.exp(-4.0 * h); c.yawV *= Math.exp(-3.5 * h);
+          if (Math.abs(c.d) >= R.wall) wallSlam(R, c, rng, ev);
+        } else {
+          const tgtD = Math.sign(c.d || 1) * R.wall * 0.95;
+          c.d += (tgtD - c.d) * Math.min(1, h * 2.2);
+          c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
+          c.v = Math.max(0, c.v - R.k * 0.45 * h); c.vd = 0; c.yawV = 0;
+        }
+        if (c.v <= 0.01 && Math.abs(c.vd) <= 0.01 && Math.abs(c.yawV) <= 0.01) { c.v = 0; c.vd = 0; c.yawV = 0; }
+      }
+      continue;
+    }
     if (c.pitT > 0) { pitTick(R, c, h, act, ev); continue; }
     if (c.ghost) { c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2); continue; }
     if (c.spinT > 0) c.spinT -= h;
@@ -108,6 +128,8 @@ function sub(R, h, rng, ev) {
     if (R.feat.hybrid && cn > .04 && cn < .4 && G.cn[(i + 3) % G.N] < cn) { b += c.st.hybrid; c.boost = c.boost || 'HYB'; }
     if (R.sc > 0) { b = 0; c.boost = ''; }
     let vd = G.v[i] * R.k * f * (1 + b);
+    if (!R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
+    else c.offTrack = false;
     c.vFree = vd;
     if (R.sc > 0) {
       // the leader is held behind the safety car; everyone else closes up at racing speed and queues
@@ -120,18 +142,37 @@ function sub(R, h, rng, ev) {
     let bg = 1e9, blk = null;
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-    const acc = R.k * .35 * c.st.launch, brk = R.k * 2.2;
+    c.braking = vd - c.v < -0.12 * R.k;
+    if (cn > 0.28 && c.braking && c.lockT <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.45 || c.mode === 'push') && rng() < (c.mode === 'push' ? 0.18 : 0.09) * (1 + c.wear) * h * 10) {
+      c.lockT = 0.45 + rng() * 0.45; c.wear = Math.min(1, c.wear + 0.008);
+      c.vd += -Math.sign(lineAt(G, c.s) || c.d || 1) * G.hw * 0.9;
+      ev.push({ type: 'lockup', c, s: c.s, d: c.d });
+    }
+    const acc = R.k * .35 * c.st.launch;
+    let brk = R.k * 2.2;
+    if (c.lockT > 0) { brk *= 0.45; c.lockT = Math.max(0, c.lockT - h); }
     c.v += Math.max(-brk * h, Math.min(acc * h, vd - c.v));
     // move along and across the track
     const prev = c.p;
     c.p += c.v * h / G.L;
     c.s = (((c.p % 1) + 1) % 1) * G.L;
     if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + c.v * h / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
-    const lat = G.hw * 1.6 * Math.max(.3, Math.min(1, c.v / R.k)) * h;
-    const nd = c.d + Math.max(-lat, Math.min(lat, c.tgt - c.d));
-    let ok = true;
-    for (const o of act) if (o !== c && Math.abs(gapOf(R, o, c)) < R.L && Math.abs(o.d - nd) < R.W * 1.02 && Math.abs(o.d - nd) < Math.abs(o.d - c.d)) { ok = false; break; }
-    if (ok) c.d = nd;
+    if (c.spinT > 0) {
+      c.d += c.vd * h; c.yaw += c.yawV * h;
+      c.v *= Math.exp(-1.8 * h); c.vd *= Math.exp(-2.2 * h); c.yawV *= Math.exp(-1.8 * h);
+      if (Math.abs(c.d) >= R.wall) wallSlam(R, c, rng, ev);
+    } else {
+      const lat = G.hw * 1.6 * Math.max(.3, Math.min(1, c.v / R.k)) * h;
+      const stepD = Math.max(-lat, Math.min(lat, c.tgt - c.d)) + c.vd * h;
+      c.vd *= Math.exp(-6 * h);
+      const nd = c.d + stepD;
+      let ok = true;
+      for (const o of act) if (o !== c && Math.abs(gapOf(R, o, c)) < R.L && Math.abs(o.d - nd) < R.W * 1.02 && Math.abs(o.d - nd) < Math.abs(o.d - c.d)) { ok = false; break; }
+      if (ok) c.d = nd;
+      const slip = Math.max(-0.35, Math.min(0.35, stepD / Math.max(1e-6, h * R.L * 2.2)))
+        + cn * (c.wear * 0.22 + (c.mode === 'push' ? 0.1 : 0)) * Math.sign(lineAt(G, c.s) || 1);
+      c.yaw += (slip - c.yaw) * Math.min(1, h * 10);
+    }
     if (Math.floor(c.p) > Math.floor(prev)) cross(R, c, ev, rng);
   }
   const live = R.cars.filter(onTrack);
@@ -191,19 +232,35 @@ function resolve(R, act, rng, ev) {
     if (lon / R.L < lat / R.W) {
       const closing = y.v - x.v;
       y.p -= lon / R.G.L; y.v = Math.min(y.v, x.v);
-      if (closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) contact(R, x, y, rng, ev);
+      const chain = (x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.55 : 0.25);
+      if ((closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) || chain) contact(R, x, y, rng, ev);
     } else {
       const sgn = x.d >= y.d ? 1 : -1;
       x.d = Math.max(-lim, Math.min(lim, x.d + sgn * lat / 2)); y.d = Math.max(-lim, Math.min(lim, y.d - sgn * lat / 2));
+      if ((x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.45 : 0.18)) contact(R, x, y, rng, ev);
     }
   }
 }
 
+function wallSlam(R, c, rng, ev) {
+  const sgn = Math.sign(c.d || 1);
+  c.d = sgn * R.wall;
+  const imp = Math.min(1, Math.abs(c.vd) / (R.G.hw * 2.5) + (c.v / R.k) * 0.45);
+  c.vd = -c.vd * 0.42; c.yawV = -c.yawV * 0.55; c.v *= 0.65;
+  c.hitWall = true; c.damage = Math.min(0.2, c.damage + imp * 0.08);
+  if (imp > 0.52 && !c.out) { c.fire = 0.7 + rng() * 0.3; retire(R, c, 'Crash', rng, ev); }
+  ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
+}
+
 function contact(R, a, b, rng, ev) {
-  const sev = rng();
+  const sev = rng(), dir = Math.sign(b.d - a.d) || (rng() < .5 ? 1 : -1);
   b.spinT = b.spinDur = (1.2 + sev * 2.4) * Math.sqrt(b.st.safe);
+  b.vd = dir * R.G.hw * (1.2 + sev * 1.8);
+  b.yawV = dir * (4 + sev * 7);
   b.damage = Math.min(.12, b.damage + sev * .05);
   a.spinT = a.spinDur = .3 + rng() * .8;
+  a.vd = -dir * R.G.hw * (0.4 + rng() * 0.6);
+  a.yawV = -dir * (2 + rng() * 3);
   a.damage = Math.min(.12, a.damage + rng() * .02);
   a.cool = b.cool = 6;
   ev.push({ type: 'contact', a, b, sev });
@@ -211,11 +268,12 @@ function contact(R, a, b, rng, ev) {
   else if (sev > .5) maybeCaution(R, .25, rng, ev);
 }
 
-// A car out of the race: parked off the track and classified behind every runner.
+// A car out of the race: slides or coasts to a stop and is classified behind every runner.
 export function retire(R, c, why, rng, ev) {
   if (c.out || c.done) return;
-  c.out = true; c.why = why; c.v = 0; c.boost = ''; c.pitT = 0; c.pitReq = false;
-  c.d = Math.sign(c.d || 1) * R.G.hw * (1.35 + .3 * rng()); c.p -= rng() * R.L * 1.5 / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L;
+  c.out = true; c.why = why; c.boost = ''; c.pitT = 0; c.pitReq = false;
+  if (why === 'Crash') { c.rec = 'wait'; if (c.vd === 0 && c.yawV === 0) { const dir = Math.sign(c.d || 1); c.vd = dir * R.G.hw * 1.1; c.yawV = dir * 4; } }
+  else { c.fire = 0.35; c.rec = 'none'; }
   ev.push({ type: 'dnf', c, why });
   maybeCaution(R, why === 'Crash' ? 1 : .35, rng, ev);
   checkEnd(R, ev);
@@ -233,8 +291,55 @@ function scTick(R, act, h, ev) {
   if (R.scPhase === 'gather') {
     const same = train.filter(c => c.p > lead.p - 1);
     const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 5);
-    if (bunched || R.scT > R.base * 4) { R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' }); }
+    const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'work');
+    if ((bunched && wrecksClear) || R.scT > R.base * 5.5) {
+      for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'work') { c.d = Math.sign(c.d || 1) * R.wall * 1.12; c.fire = Math.min(c.fire, 0.12); c.rec = 'done'; }
+      R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' });
+    }
   } else if (lead.p >= R.scEnd) { R.sc = 0; R.scLead = null; ev.push({ type: 'scEnd' }); }
+}
+
+function trucksTick(R, h, rng, ev) {
+  const G = R.G, pitD = G.pitSide * G.hw * 1.4, spd = R.k * 0.45;
+  if (R.sc > 0 && R.trucks.length < 2) {
+    const wait = R.cars.find(c => c.rec === 'wait');
+    if (wait) {
+      wait.rec = 'work';
+      R.trucks.push({ p: 0, s: 0, d: pitD, v: spd, state: 'enroute', targetCarId: wait.id, workT: 0 });
+      ev.push({ type: 'truckDispatch', c: wait });
+    }
+  }
+  for (let i = R.trucks.length - 1; i >= 0; i--) {
+    const tr = R.trucks[i], tgt = R.cars[tr.targetCarId];
+    if (tr.state === 'enroute') {
+      const ds = ((tgt.s - tr.s + G.L * 1.5) % G.L) - G.L * 0.5;
+      if (Math.abs(ds) <= spd * h * 1.5) {
+        tr.s = tgt.s; tr.d = tgt.d - Math.sign(tgt.d || 1) * R.W * 1.2; tr.state = 'work';
+        tr.workT = (tgt.fire > 0.2 ? 4.2 : 3.5) + rng() * 1.3;
+      } else {
+        tr.p += (ds > 0 ? 1 : -1) * spd * h / G.L;
+        tr.s = (((tr.p % 1) + 1) % 1) * G.L;
+        tr.d += (Math.sign(tgt.d || 1) * G.hw * 0.85 - tr.d) * Math.min(1, h * 2);
+      }
+    } else if (tr.state === 'work') {
+      tr.workT -= h;
+      if (tgt.fire > 0.12) tgt.fire = Math.max(0.12, tgt.fire - h * 0.35);
+      if (tr.workT <= 0) {
+        tgt.d = Math.sign(tgt.d || 1) * R.wall * 1.12; tgt.v = 0; tgt.vd = 0; tgt.yawV = 0;
+        tgt.fire = Math.min(tgt.fire, 0.12); tgt.rec = 'done';
+        tr.state = 'return';
+        ev.push({ type: 'truckClear', c: tgt });
+      }
+    } else if (tr.state === 'return') {
+      const ds = ((0 - tr.s + G.L * 1.5) % G.L) - G.L * 0.5;
+      if (Math.abs(ds) <= spd * h * 1.5) { R.trucks.splice(i, 1); }
+      else {
+        tr.p += (ds > 0 ? 1 : -1) * spd * h / G.L;
+        tr.s = (((tr.p % 1) + 1) % 1) * G.L;
+        tr.d += (pitD - tr.d) * Math.min(1, h * 2);
+      }
+    }
+  }
 }
 function maybeCaution(R, k, rng, ev) {
   if (R.sc > 0 || R.leaderDone || R.scUsed >= 2 || rng() > R.scProb * k) return;
@@ -264,7 +369,9 @@ function incidents(R, act, h, rng, ev) {
     if (cn < .3) continue;
     const risk = MODES[c.mode].risk * c.st.safe * (c.wear > .85 ? 4 : 1);
     if (rng() < .0012 * R.crash * risk * cn * h) {
+      const dir = Math.sign(lineAt(G, c.s) || c.d || 1);
       c.spinT = c.spinDur = 1 + rng() * 2; c.damage = Math.min(.12, c.damage + rng() * .02); c.cool = 6;
+      c.vd = -dir * G.hw * (1.0 + rng() * 1.2); c.yawV = -dir * (4 + rng() * 5);
       ev.push({ type: 'spin', c });
       maybeCaution(R, .2, rng, ev);
     }

@@ -65,7 +65,7 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
-let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, feed = [], floaters = [], speed = 1;
+let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = 1;
 
 function aiField() {
   const t = tier(), pool = [...LIV[t.liv]].sort(() => Math.random() - .5).slice(0, 9), names = [...DRIVERS].sort(() => Math.random() - .5), used = new Set([+S.team.num]);
@@ -79,8 +79,8 @@ function setupRace() {
   const t = tier(), tr = track();
   R = newRace(t, tr, { ...team(), st: stats(), mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
-  phase = 'grid'; feed = []; floaters = [];
-  view.setTrack(tr);
+  phase = 'grid'; playerDnfT = 0; feed = []; floaters = [];
+  view.setTrack(tr); view.resetFx();
   showOv('grid'); renderGrid(); hud();
 }
 function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; showOv('lights'); }
@@ -110,8 +110,11 @@ function handle(evs) {
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
     else if (e.type === 'dnf') {
       log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
-      if (me) { toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
+      if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
     }
+    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4)) log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me);
+    else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
+    else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
@@ -366,17 +369,19 @@ function hud() {
 /* ---------- loop ---------- */
 let lt = performance.now(), acc = 0;
 function loop(now) {
-  const dt = Math.min(.1, (now - lt) / 1000) * speed * (R && R.cars[0].out && phase === 'racing' ? 4 : 1); lt = now;
+  const rawDt = Math.min(.1, (now - lt) / 1000);
+  if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
+  const dt = rawDt * speed * (R && R.cars[0].out && phase === 'racing' && playerDnfT <= 0 ? 4 : 1); lt = now;
   if (phase === 'lights') {
     lightT += dt;
     const n = Math.min(5, Math.floor(lightT / .55) + 1);
     document.querySelectorAll('#ov-lights i').forEach((l, i) => l.classList.toggle('on', i < n && lightT < goAt));
     if (lightT >= goAt) { phase = 'racing'; R.state = 'racing'; setTimeout(() => { if (phase !== 'grid') showOv(null); }, 450); }
   }
-  if (phase === 'racing') { syncPlayer(); handle(step(R, dt, Math.random)); }
+  if (phase === 'racing') { syncPlayer(); const evs = step(R, dt, Math.random); handle(evs); view.onEvents(evs, R); }
   if (phase === 'done' && S.autoStart) { doneT -= dt; if (doneT <= 0) { setupRace(); startRace(); } }
   for (const f of floaters) f.t += dt / speed; floaters = floaters.filter(f => f.t < 1.4);
-  view.draw(R, tier().car, floaters);
+  view.draw(R, tier().car, floaters, rawDt);
   acc += dt / speed; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);

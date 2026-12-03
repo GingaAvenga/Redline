@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
+import { TRACKS } from '../js/tracks.js';
 import { DNF_SHARE, finishMoney, lapMoney, nodeCost } from '../js/economy.js';
-import { reqMet, treeFor, treeProgress } from '../js/skills.js';
+import { reqMet, treeFor, treeProgress, playerStats, aiStats } from '../js/skills.js';
+import { newRace, grid, step } from '../js/sim.js';
 
 const tier = TIER.kart;
 const tree = treeFor(tier.id);
@@ -31,5 +33,30 @@ assert.equal(reqMet(dep, { [dep.req]: dep.reqLv }), true);
 assert.equal(treeProgress(tier.id, {}).done, false);
 const maxed = Object.fromEntries(tree.map(n => [n.key, n.max]));
 assert.equal(treeProgress(tier.id, maxed).done, true);
+
+// Car dynamics & recovery crew: deterministic races on Monaco (street)
+let sawLockup = false, sawWall = false, sawDispatch = false, sawClear = false;
+for (let s0 = 1; s0 <= 5; s0++) {
+  let seed = s0 * 97;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.f2, {});
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.f2, rng) }));
+  const R = newRace(TIER.f2, TRACKS.monaco, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, mode: 'push', auto: false, thr: .65, tires: 4, ballast: 1 }, ai, rng);
+  grid(R, rng); R.state = 'racing';
+  for (let k = 0; k < 24000 && R.state === 'racing'; k++) {
+    const evs = step(R, .05, rng);
+    for (const e of evs) {
+      if (e.type === 'lockup') sawLockup = true;
+      if (e.type === 'wall') sawWall = true;
+      if (e.type === 'truckDispatch') sawDispatch = true;
+      if (e.type === 'truckClear') sawClear = true;
+    }
+    for (const c of R.cars) assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw));
+  }
+  assert.equal(R.state, 'done', 'race should finish without infinite safety car');
+  for (const c of R.cars) if (c.out) assert.equal(c.v, 0, 'retired car should decelerate to rest');
+}
+assert.ok(sawLockup || sawWall, 'should observe lockup or wall impact under push');
+if (sawDispatch) assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
 
 console.log('check: all assertions passed');
