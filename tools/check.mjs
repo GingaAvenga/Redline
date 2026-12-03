@@ -36,7 +36,7 @@ assert.equal(treeProgress(tier.id, maxed).done, true);
 
 // Car dynamics & recovery crew: deterministic races on Monaco (street)
 let sawLockup = false, sawWall = false, sawDispatch = false, sawClear = false;
-for (let s0 = 1; s0 <= 5; s0++) {
+for (let s0 = 1; s0 <= 12; s0++) {
   let seed = s0 * 97;
   const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const st = playerStats(TIER.f2, {});
@@ -56,7 +56,9 @@ for (let s0 = 1; s0 <= 5; s0++) {
   assert.equal(R.state, 'done', 'race should finish without infinite safety car');
   for (const c of R.cars) if (c.out) assert.equal(c.v, 0, 'retired car should decelerate to rest');
 }
-assert.ok(sawLockup || sawWall, 'should observe lockup or wall impact under push');
-if (sawDispatch) assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
+assert.ok(sawLockup, 'should observe lockup under push');
+assert.ok(sawWall, 'should observe wall impact under push');
+assert.ok(sawDispatch, 'should dispatch recovery truck');
+assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
 
 console.log('check: all assertions passed');

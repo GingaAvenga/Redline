@@ -28,7 +28,7 @@ function mkCar(o, me, id, st) {
     pitT: 0, pitDur: 0, pitReq: false, stops: 0, damage: 0, spinT: 0, spinDur: 0, cool: 0,
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null,
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
-    vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, hitWall: false, rec: 'none' };
+    vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none' };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
@@ -91,7 +91,7 @@ function sub(R, h, rng, ev) {
           c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
           c.d += c.vd * h; c.yaw += c.yawV * h;
           c.v *= Math.exp(-3.2 * h); c.vd *= Math.exp(-4.0 * h); c.yawV *= Math.exp(-3.5 * h);
-          if (Math.abs(c.d) >= R.wall) wallSlam(R, c, rng, ev);
+          if (Math.abs(c.d) >= R.wall && c.d * c.vd > 0) wallSlam(R, c, rng, ev);
         } else {
           const tgtD = Math.sign(c.d || 1) * R.wall * 0.95;
           c.d += (tgtD - c.d) * Math.min(1, h * 2.2);
@@ -160,7 +160,7 @@ function sub(R, h, rng, ev) {
     if (c.spinT > 0) {
       c.d += c.vd * h; c.yaw += c.yawV * h;
       c.v *= Math.exp(-1.8 * h); c.vd *= Math.exp(-2.2 * h); c.yawV *= Math.exp(-1.8 * h);
-      if (Math.abs(c.d) >= R.wall) wallSlam(R, c, rng, ev);
+      if (Math.abs(c.d) >= R.wall && c.d * c.vd > 0) wallSlam(R, c, rng, ev);
     } else {
       const lat = G.hw * 1.6 * Math.max(.3, Math.min(1, c.v / R.k)) * h;
       const stepD = Math.max(-lat, Math.min(lat, c.tgt - c.d)) + c.vd * h;
@@ -247,8 +247,9 @@ function wallSlam(R, c, rng, ev) {
   c.d = sgn * R.wall;
   const imp = Math.min(1, Math.abs(c.vd) / (R.G.hw * 2.5) + (c.v / R.k) * 0.45);
   c.vd = -c.vd * 0.42; c.yawV = -c.yawV * 0.55; c.v *= 0.65;
-  c.hitWall = true; c.damage = Math.min(0.2, c.damage + imp * 0.08);
-  if (imp > 0.52 && !c.out) { c.fire = 0.7 + rng() * 0.3; retire(R, c, 'Crash', rng, ev); }
+  c.damage = Math.min(0.2, c.damage + imp * 0.08);
+  if (imp > 0.52 && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
+  if (imp > 0.52 && !c.out) retire(R, c, 'Crash', rng, ev);
   ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
 }
 
@@ -294,6 +295,7 @@ function scTick(R, act, h, ev) {
     const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'work');
     if ((bunched && wrecksClear) || R.scT > R.base * 5.5) {
       for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'work') { c.d = Math.sign(c.d || 1) * R.wall * 1.12; c.fire = Math.min(c.fire, 0.12); c.rec = 'done'; }
+      for (const tr of R.trucks) tr.state = 'return';
       R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' });
     }
   } else if (lead.p >= R.scEnd) { R.sc = 0; R.scLead = null; ev.push({ type: 'scEnd' }); }
