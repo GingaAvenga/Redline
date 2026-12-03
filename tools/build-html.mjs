@@ -36,14 +36,14 @@ function bundleModule(name) {
 }
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const bundled = [
-  '<script>',
+const body = [
   "'use strict';",
   'const __m = {};',
   ...MODULES.map(bundleModule),
-  '</script>',
 ].join('\n');
+new Function(body);
+const bundled = `<script>\n${body}\n</script>`;
 
-const out = html.replace('<script type="module" src="js/main.js"></script>', bundled);
+const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
 writeFileSync(new URL('../redline-standalone.html', import.meta.url), out, 'utf8');
 console.log(`Built redline-standalone.html (${(out.length / 1024).toFixed(1)} KB)`);
