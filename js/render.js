@@ -86,10 +86,10 @@ export function drawCar(g, kind, L, c1, c2, num) {
 export function makeView(cv) {
   const g = cv.getContext('2d');
   let G = null, T = null, k = 1, ox = 0, oy = 0, tw = 20, W = 1, H = 1, dpr = 1, bg = null, skids = null;
-  let parts = [], debris = [], shake = 0, flashT = 0, fxT = 0;
+  let parts = [], debris = [], marks = [], shake = 0, flashT = 0, fxT = 0;
 
   function resetFx() {
-    parts = []; debris = []; shake = 0; flashT = 0;
+    parts = []; debris = []; marks = []; shake = 0; flashT = 0;
     if (skids) skids.getContext('2d').clearRect(0, 0, skids.width, skids.height);
   }
   function setTrack(t) { if (T !== t) { T = t; G = geo(t); layout(); } }
@@ -104,6 +104,7 @@ export function makeView(cv) {
     tw = 2 * G.hw * k;
     bg = document.createElement('canvas'); bg.width = cv.width; bg.height = cv.height; paint(bg.getContext('2d'));
     skids = document.createElement('canvas'); skids.width = cv.width; skids.height = cv.height;
+    const sg = skids.getContext('2d'); for (const m of marks) paintMark(sg, m);
   }
   const P = (s, d) => { const q = pose(G, s, d); return { x: q.x * k + ox, y: q.y * k + oy, a: q.a }; };
   const ptI = (i, d) => [(G.cx[i] - Math.sin(G.ang[i]) * d) * k + ox, (G.cy[i] + Math.cos(G.ang[i]) * d) * k + oy];
@@ -149,43 +150,50 @@ export function makeView(cv) {
     g.fillStyle = '#9aa1ab'; g.font = '600 12px "Titillium Web",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('PIT', lb.x, lb.y);
   }
   const GLOW = { DRS: '#35c27a', OT: '#8b7bff', P2P: '#ff4f4f', HYB: '#f5c518', DRAFT: 'rgba(255,255,255,.5)' };
-  function emit(x, y, vx, vy, r, col, life, kind = 'smoke') {
+  function emit(wx, wy, vx, vy, r, col, life, kind = 'smoke') {
     if (parts.length > 260) parts.shift();
-    parts.push({ x, y, vx, vy, r, col, t: 0, life, kind });
+    parts.push({ wx, wy, vx, vy, r, col, t: 0, life, kind });
   }
-  function skidMark(s, d, a, w, col, len = 5) {
-    if (!skids) return;
-    const sg = skids.getContext('2d'), q = P(s, d), nx = -Math.sin(a) * w, ny = Math.cos(a) * w, dx = Math.cos(a) * len, dy = Math.sin(a) * len;
-    sg.save(); sg.setTransform(dpr, 0, 0, dpr, 0, 0); sg.strokeStyle = col; sg.lineWidth = Math.max(1.2, tw * .07); sg.lineCap = 'round';
-    for (const sgn of [-1, 1]) { sg.beginPath(); sg.moveTo(q.x + nx * sgn - dx, q.y + ny * sgn - dy); sg.lineTo(q.x + nx * sgn + dx, q.y + ny * sgn + dy); sg.stroke(); }
+  function paintMark(sg, m) {
+    sg.save(); sg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (m.kind === 'skid') {
+      const q = P(m.s, m.d), w = m.w * k, len = m.len * k;
+      const nx = -Math.sin(m.a) * w, ny = Math.cos(m.a) * w, dx = Math.cos(m.a) * len, dy = Math.sin(m.a) * len;
+      sg.strokeStyle = m.col; sg.lineWidth = Math.max(1.2, tw * .07); sg.lineCap = 'round';
+      for (const sgn of [-1, 1]) { sg.beginPath(); sg.moveTo(q.x + nx * sgn - dx, q.y + ny * sgn - dy); sg.lineTo(q.x + nx * sgn + dx, q.y + ny * sgn + dy); sg.stroke(); }
+    } else {
+      const q = P(m.s, m.d), rad = Math.max(4, m.r * k);
+      const gr = sg.createRadialGradient(q.x, q.y, 1, q.x, q.y, rad);
+      gr.addColorStop(0, 'rgba(10,10,10,.75)'); gr.addColorStop(1, 'rgba(10,10,10,0)');
+      sg.fillStyle = gr; ell(sg, q.x, q.y, rad, rad); sg.fill();
+    }
     sg.restore();
   }
-  function scorchMark(s, d, rad) {
-    if (!skids) return;
-    const sg = skids.getContext('2d'), q = P(s, d);
-    sg.save(); sg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const gr = sg.createRadialGradient(q.x, q.y, 1, q.x, q.y, rad);
-    gr.addColorStop(0, 'rgba(10,10,10,.75)'); gr.addColorStop(1, 'rgba(10,10,10,0)');
-    sg.fillStyle = gr; ell(sg, q.x, q.y, rad, rad); sg.fill(); sg.restore();
+  function addMark(m) {
+    if (marks.length >= 600) marks.shift();
+    marks.push(m);
+    if (skids) paintMark(skids.getContext('2d'), m);
   }
+  function skidMark(s, d, a, w, col, len) { addMark({ kind: 'skid', s, d, a, w, col, len }); }
+  function scorchMark(s, d, r) { addMark({ kind: 'scorch', s, d, r }); }
   function onEvents(evs, R) {
     if (!G || !R) return;
-    const L = R.L * k;
+    const u = G.hw;
     for (const e of evs) {
       if (e.type === 'lockup') {
-        const q = P(e.s, e.d);
-        skidMark(e.s, e.d, q.a + e.c.yaw, L * .18, 'rgba(15,15,15,.45)', 7);
-        for (let i = 0; i < 4; i++) emit(q.x, q.y, (Math.random() - .5) * 18, (Math.random() - .5) * 18, 3 + Math.random() * 3, 'rgba(235,235,235,.55)', .45);
+        const q = pose(G, e.s, e.d);
+        skidMark(e.s, e.d, q.a + e.c.yaw, R.L * .18, 'rgba(15,15,15,.45)', R.L * .28);
+        for (let i = 0; i < 4; i++) emit(q.x, q.y, (Math.random() - .5) * u * 1.4, (Math.random() - .5) * u * 1.4, u * (.22 + Math.random() * .2), 'rgba(235,235,235,.55)', .45);
       } else if (e.type === 'contact') {
-        const q = P(e.b.s, e.b.d), mine = e.a.me || e.b.me;
-        for (let i = 0; i < 10; i++) { const a = Math.random() * 6.28, sp = 40 + Math.random() * 80; emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, 2, '#ffd24d', .28, 'spark'); }
-        for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, sp = 20 + Math.random() * 45; debris.push({ x: q.x, y: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
+        const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me;
+        for (let i = 0; i < 10; i++) { const a = Math.random() * 6.28, sp = u * (3 + Math.random() * 5); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .14, '#ffd24d', .28, 'spark'); }
+        for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
         if (mine) { shake = Math.max(shake, 8); flashT = .28; } else if (e.sev > .6) shake = Math.max(shake, 4);
       } else if (e.type === 'wall') {
-        const q = P(e.s, e.d);
-        for (let i = 0; i < 14; i++) { const a = Math.random() * 6.28, sp = 50 + Math.random() * 100; emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, 2.2, '#ffae33', .32, 'spark'); }
-        for (let i = 0; i < 6; i++) { const a = Math.random() * 6.28, sp = 25 + Math.random() * 55; debris.push({ x: q.x, y: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 14, col: i % 3 === 0 ? '#111' : i % 2 ? e.c.c1 : e.c.c2, t: 0 }); }
-        if (e.fire > .4) scorchMark(e.s, e.d, Math.max(8, L * .9));
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 14; i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6.5); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .16, '#ffae33', .32, 'spark'); }
+        for (let i = 0; i < 6; i++) { const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 14, col: i % 3 === 0 ? '#111' : i % 2 ? e.c.c1 : e.c.c2, t: 0 }); }
+        if (e.fire > .4) scorchMark(e.s, e.d, R.L * .9);
         if (e.c.me) { shake = Math.max(shake, 9.5); flashT = .35; } else if (e.imp > .45) shake = Math.max(shake, 4.5);
       }
     }
@@ -200,25 +208,28 @@ export function makeView(cv) {
     if (skids) g.drawImage(skids, sx, sy);
     g.setTransform(dpr, 0, 0, dpr, sx, sy);
     if (!R || !G) return;
-    const L = R.L * k;
+    const L = R.L * k, u = G.hw;
     for (const d of debris) {
-      if (d.t < .6) { d.x += d.vx * dt; d.y += d.vy * dt; d.vx *= Math.exp(-4 * dt); d.vy *= Math.exp(-4 * dt); d.ang += d.va * dt; }
+      if (d.t < .6) { d.wx += d.vx * dt; d.wy += d.vy * dt; d.vx *= Math.exp(-4 * dt); d.vy *= Math.exp(-4 * dt); d.ang += d.va * dt; }
       d.t += dt;
-      g.save(); g.translate(d.x, d.y); g.rotate(d.ang); g.fillStyle = d.col; g.fillRect(-2.5, -1.5, 5, 3); g.restore();
+      g.save(); g.translate(d.wx * k + ox, d.wy * k + oy); g.rotate(d.ang); g.fillStyle = d.col;
+      const dw = Math.max(2, u * .35 * k), dh = Math.max(1.2, u * .2 * k);
+      g.fillRect(-dw / 2, -dh / 2, dw, dh); g.restore();
     }
     if (debris.length > 80) debris.splice(0, debris.length - 80);
 
     const cars = [...R.cars].sort((a, b) => (a.out - b.out) || (a.ghost - b.ghost) || (a.me - b.me));
     for (const c of cars) {
       const q = c.pitT > 0 ? pitXY(c.id) : P(c.s, c.d);
+      const wq = c.pitT > 0 ? null : pose(G, c.s, c.d);
       const ang = q.a + (c.pitT <= 0 ? c.yaw : 0);
-      if (c.pitT <= 0 && !c.out) {
-        if (c.spinT > 0 && Math.random() < .5) { skidMark(c.s, c.d, ang, L * .18, 'rgba(15,15,15,.32)', 4); emit(q.x, q.y, (Math.random() - .5) * 16, (Math.random() - .5) * 16, 3.5, 'rgba(230,230,230,.45)', .5); }
-        if (c.offTrack && Math.random() < .45) emit(q.x, q.y, (Math.random() - .5) * 20, (Math.random() - .5) * 20, 3, 'rgba(166,138,98,.55)', .45);
+      if (c.pitT <= 0 && !c.out && wq) {
+        if (c.spinT > 0 && Math.random() < .5) { skidMark(c.s, c.d, ang, R.L * .18, 'rgba(15,15,15,.32)', R.L * .16); emit(wq.x, wq.y, (Math.random() - .5) * u * 1.2, (Math.random() - .5) * u * 1.2, u * .25, 'rgba(230,230,230,.45)', .5); }
+        if (c.offTrack && Math.random() < .45) emit(wq.x, wq.y, (Math.random() - .5) * u * 1.5, (Math.random() - .5) * u * 1.5, u * .22, 'rgba(166,138,98,.55)', .45);
       }
-      if (c.fire > 0) {
-        if (Math.random() < .65) emit(q.x + (Math.random() - .5) * 6, q.y + (Math.random() - .5) * 6, (Math.random() - .5) * 12, -16 - Math.random() * 14, 3 + c.fire * 5, 'rgba(40,42,46,.55)', .75);
-        if (c.fire > .25 && Math.random() < .75) emit(q.x + (Math.random() - .5) * 5, q.y + (Math.random() - .5) * 5, (Math.random() - .5) * 14, -8 - Math.random() * 10, 3 + c.fire * 5, Math.random() < .5 ? '#ff6a1a' : '#ffd23f', .25, 'fire');
+      if (c.fire > 0 && wq) {
+        if (Math.random() < .65) emit(wq.x + (Math.random() - .5) * u * .4, wq.y + (Math.random() - .5) * u * .4, (Math.random() - .5) * u * .9, -u * (1.2 + Math.random()), u * (.22 + c.fire * .35), 'rgba(40,42,46,.55)', .75);
+        if (c.fire > .25 && Math.random() < .75) emit(wq.x + (Math.random() - .5) * u * .3, wq.y + (Math.random() - .5) * u * .3, (Math.random() - .5) * u, -u * (.6 + Math.random() * .8), u * (.22 + c.fire * .35), Math.random() < .5 ? '#ff6a1a' : '#ffd23f', .25, 'fire');
       }
       g.save(); g.translate(q.x, q.y);
       if (c.ghost) g.globalAlpha = .45;
@@ -247,8 +258,8 @@ export function makeView(cv) {
 
     // Recovery trucks
     for (const tr of R.trucks || []) {
-      const tq = P(tr.s, tr.d);
-      if (tr.state === 'work' && Math.random() < .6) emit(tq.x, tq.y, (Math.random() - .5) * 26, (Math.random() - .5) * 26, 3.5, 'rgba(245,250,255,.75)', .35);
+      const tq = P(tr.s, tr.d), twq = pose(G, tr.s, tr.d);
+      if (tr.state === 'work' && Math.random() < .6) emit(twq.x, twq.y, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * .25, 'rgba(245,250,255,.75)', .35);
       g.save(); g.translate(tq.x, tq.y); g.rotate(tq.a);
       g.fillStyle = '#e5a91a'; rr(g, -L * .65, -L * .32, L * 1.3, L * .64, 2); g.fill();
       g.fillStyle = '#262a31'; g.fillRect(-L * .6, -L * .26, L * .75, L * .52);
@@ -260,10 +271,11 @@ export function makeView(cv) {
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i]; p.t += dt;
       if (p.t >= p.life) { parts.splice(i, 1); continue; }
-      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.wx += p.vx * dt; p.wy += p.vy * dt;
       g.globalAlpha = 1 - p.t / p.life;
       g.fillStyle = p.col;
-      ell(g, p.x, p.y, p.r * (p.kind === 'smoke' ? 1 + p.t * 1.5 : 1), p.r * (p.kind === 'smoke' ? 1 + p.t * 1.5 : 1));
+      const pr = p.r * k * (p.kind === 'smoke' ? 1 + p.t * 1.5 : 1);
+      ell(g, p.wx * k + ox, p.wy * k + oy, pr, pr);
       g.fill();
     }
     g.globalAlpha = 1;
