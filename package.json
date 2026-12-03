@@ -1,0 +1,11 @@
+{
+  "name": "redline",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Redline: an idle motorsport management game",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "simtest": "node tools/simtest.mjs"
+  }
+}

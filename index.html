@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redline Idle Racing</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: pit wall at night: terse, technical, quick
+   IDEA: a team's timing screen beside a live circuit map
+   PICTURE: the circuit itself, cars in series liveries, kerbs, pit lane, start lights
+   COLOUR and TYPE: asphalt charcoal, racing red, kerb white, flag green for money; Titillium Web throughout
+   LAYOUT: track and driver dash left, running order, garage and team right, career tree band below */
+:root{color-scheme:dark;--bg:#131519;--panel:#1c1f25;--line:#2b2f37;--ink:#f3f3f1;--mute:#9aa1ab;--red:#e3261b;--green:#35c27a;--yel:#f5c518}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Titillium Web",system-ui,sans-serif;overflow-x:clip}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:12px max(4vw,16px);border-bottom:3px solid var(--red);background:#0c0e11}
+.logo{font-weight:900;font-style:italic;font-size:34px;line-height:1}.logo span{color:var(--red)}
+.sub{color:var(--mute);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px 26px;margin-left:auto}
+.chip b{display:block;font-size:24px;line-height:1.1}.chip small{color:var(--mute);font-size:13px}
+#money,.up{color:var(--green)}
+main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:18px;padding:18px max(4vw,16px);max-width:1440px;margin:auto}
+@media(max-width:960px){main{grid-template-columns:minmax(0,1fr)}}
+.col{display:grid;gap:18px;align-content:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+h2{font-size:18px;margin:0 0 10px;font-weight:700}
+.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#16211a;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+.ov{position:absolute;inset:0;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
+.ov.on{display:grid}
+.ovc{background:rgba(13,15,18,.95);border:1px solid #3a3f48;border-radius:12px;padding:16px 20px;width:min(100%,420px);max-height:100%;overflow:auto;position:relative}
+.ovc.wide{width:min(100%,560px)}
+.ovc::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/12px 12px;border-radius:12px 12px 0 0}
+.ovc small{color:var(--mute);font-size:13px;display:block;margin-top:4px}
+.ovc h3{font-size:30px;line-height:1.1;margin:2px 0 4px;font-weight:900;font-style:italic}
+.ovc p{margin:0 0 10px}.hint{color:var(--mute);font-size:14px}
+.sel{display:flex;gap:10px;align-items:center;margin:4px 0 8px;font-size:15px;color:var(--mute)}
+select{font:16px "Titillium Web",sans-serif;background:#262a31;color:var(--ink);border:1px solid #3a3f48;border-radius:8px;min-height:40px;padding:0 10px;flex:1}
+.go{background:var(--red)!important;border-color:var(--red)!important;font-size:17px!important;padding:0 26px!important}
+.kh{color:var(--mute);font-size:13px;margin-left:10px}.ovc .kh{display:inline}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}
+.lights{display:flex;gap:12px;background:#0b0c0e;padding:16px 20px;border-radius:12px;border:1px solid #333}
+.lights i{width:clamp(26px,5vw,40px);aspect-ratio:1;border-radius:50%;background:#2a0707;border:2px solid #000}
+.lights i.on{background:#ff2a1a;box-shadow:0 0 22px #ff2a1a}
+table.res{width:100%;border-collapse:collapse;font-size:14px}
+.res th{color:var(--mute);font-weight:600;text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+.res td{padding:4px 6px;border-bottom:1px solid #22252b;vertical-align:middle}
+.res td small{display:inline;margin:0 0 0 6px}.res .r{text-align:right}
+.res tr.me td{background:rgba(227,38,27,.2);font-weight:700}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
+.dash{display:grid;gap:12px;margin-top:14px}
+.tyre{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
+.bar{display:block;height:12px;background:#2a2e35;border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:var(--green);transition:width .2s,background .3s}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.seg{display:inline-flex;border:1px solid #3a3f48;border-radius:9px;overflow:hidden}
+.seg .btn{border:0;border-radius:0}.seg .btn+.btn{border-left:1px solid #3a3f48}
+.btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #3a3f48;background:#262a31;color:var(--ink);font:600 15px "Titillium Web",sans-serif;cursor:pointer}
+.btn:hover:not(:disabled){background:#2f343c}
+.btn[aria-pressed=true]{background:var(--red);border-color:var(--red)}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.chk{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--mute);min-height:44px}
+.chk input[type=checkbox]{width:20px;height:20px;accent-color:var(--red)}
+.chk input[type=range]{width:110px;accent-color:var(--red)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+@media(max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:#171a1f;border-radius:8px;padding:8px 10px}
+.stat small{display:block;color:var(--mute);font-size:13px}.stat b{font-size:19px}
+.keys{color:var(--mute);font-size:13px;margin:0}
+ol,ul{list-style:none;margin:0;padding:0}
+#board li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 62px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:15px}
+#board li.me{background:rgba(227,38,27,.2);font-weight:700}
+#board .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#board .g{color:var(--mute);text-align:right;min-width:62px}
+.ty{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--mute)}
+.ty i{display:block;width:34px;height:6px;border-radius:3px;background:linear-gradient(90deg,var(--green) var(--l),#2a2e35 0)}
+.tag{font-size:11px;font-weight:700;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:1px}
+.tag.pit{background:#3a3f48}.tag.inc{background:var(--yel);color:#111}
+#feed{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:grid;gap:2px;font-size:14px;color:var(--mute)}
+#feed li.me{color:var(--ink)}#feed .num{color:#6c727c;margin-right:6px}
+.up-row,.upx{display:block}
+.upg .up{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.upg .up:first-child{border-top:0;padding-top:0}
+.upg .up b{font-size:16px;color:var(--ink)}.upg .up b em{font-style:normal;color:var(--mute);font-weight:400;font-size:14px}
+.upg .up small{grid-column:1;color:var(--mute);font-size:14px}
+.upg .up .btn{grid-row:1/3;grid-column:2;min-width:96px;color:var(--green)}
+form.team{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+form.team label{display:grid;gap:3px;font-size:14px;color:var(--mute)}
+form.team input[type=text],form.team input[type=number]{font:16px "Titillium Web",sans-serif;background:#262a31;color:var(--ink);border:1px solid #3a3f48;border-radius:8px;min-height:42px;padding:0 10px;width:100%}
+form.team input[type=color]{width:100%;height:42px;border:1px solid #3a3f48;border-radius:8px;background:#262a31;padding:3px}
+#prev{display:block;width:100%;height:120px;border-radius:8px;margin-top:12px}
+#prevcap{color:var(--mute);font-size:13px;margin:6px 0 0}
+.band{padding:0 max(4vw,16px) 24px;max-width:1440px;margin:auto}
+#tree{display:grid;gap:14px}
+.branch h3{font-size:16px;margin:0 0 6px;font-weight:700}
+.from{display:inline;color:var(--mute);font-weight:400;font-size:13px;margin-left:8px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.tile{position:relative;text-align:left;min-height:118px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;cursor:pointer;display:grid;gap:1px;align-content:start}
+.tile b{font-size:17px}.tile small{color:var(--mute);font-size:13px}
+.tile.cur{border-color:var(--red);box-shadow:inset 0 0 0 1px var(--red)}
+.tile:disabled{cursor:not-allowed}.tile:disabled .ico{opacity:.35}
+.tile:hover:not(:disabled):not(.cur){border-color:#4a505a}
+.tile.soon{opacity:.55;cursor:default}
+.tile .bar{height:6px;margin-top:6px}.tile .bar i{background:var(--red)}
+.ico{width:96px;height:38px;display:block;margin-bottom:4px}
+footer{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;padding:0 max(4vw,16px) 28px;max-width:1440px;margin:auto;color:var(--mute);font-size:13px}
+#toasts{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:grid;gap:8px;z-index:5;width:min(92vw,460px)}
+.toast{background:#0c0e11;border:1px solid #3a3f48;border-left:4px solid var(--red);padding:10px 14px;border-radius:8px;font-size:15px;animation:in .25s}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+@media(prefers-reduced-motion:reduce){.toast{animation:none}.bar i{transition:none}}
+</style></head><body>
+<header>
+  <div><div class="logo">RED<span>LINE</span></div><div class="sub" id="sname">Kart Club</div></div>
+  <div class="chips">
+    <div class="chip"><small>Team funds</small><b class="num" id="money">$0</b></div>
+    <div class="chip"><small>Fame</small><b class="num" id="fame">0</b></div>
+    <div class="chip"><small>Fan bonus</small><b class="num" id="fan">×1.00</b></div>
+  </div>
+</header>
+<main>
+  <div class="col">
+    <section class="card">
+      <div class="fig" id="fig">
+        <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
+        <div class="ov" id="ov-grid"></div>
+        <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
+        <div class="ov" id="ov-res"></div>
+      </div>
+      <div class="dash">
+        <div class="tyre"><span>Tire life</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
+        <div class="ctl">
+          <div class="seg" role="group" aria-label="Driving mode">
+            <button class="btn" data-mode="conserve">Conserve</button><button class="btn" data-mode="normal">Normal</button><button class="btn" data-mode="push">Push</button>
+          </div>
+          <button class="btn" id="box">Box this lap</button>
+        </div>
+        <div class="ctl">
+          <span class="ctl" id="autorow">
+            <label class="chk"><input type="checkbox" id="auto"> Auto-pit at</label>
+            <label class="chk"><input type="range" id="thr" min="40" max="95" step="5" aria-label="Auto-pit wear threshold"><span class="num" id="thrv">65%</span> wear</label>
+          </span>
+          <label class="chk"><input type="checkbox" id="astart"> Start next race automatically</label>
+        </div>
+        <div class="stats">
+          <div class="stat"><small>Position</small><b class="num" id="s-pos">–</b></div>
+          <div class="stat"><small>Lap</small><b class="num" id="s-lap">–</b></div>
+          <div class="stat"><small>Last lap</small><b class="num" id="s-last">–</b></div>
+          <div class="stat"><small>Best lap here</small><b class="num" id="s-best">–</b></div>
+          <div class="stat"><small>Pit stops</small><b class="num" id="s-stops">0</b></div>
+          <div class="stat"><small>Damage</small><b class="num" id="s-dmg">None</b></div>
+          <div class="stat"><small>Top speed</small><b class="num" id="s-spd">–</b></div>
+          <div class="stat"><small>Pace vs field</small><b class="num" id="s-pace">–</b></div>
+        </div>
+        <p class="keys">Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
+      </div>
+    </section>
+    <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
+  </div>
+  <div class="col">
+    <section class="card"><h2>Running order</h2><ol id="board"></ol><ul id="feed" aria-live="polite"></ul></section>
+    <section class="card upg"><h2>Garage</h2><div id="upg"></div></section>
+    <section class="card"><h2>Your team</h2>
+      <form class="team" id="teamform">
+        <label>Team name<input type="text" id="tname" maxlength="24" autocomplete="off"></label>
+        <label>Driver name<input type="text" id="dname" maxlength="20" autocomplete="off"></label>
+        <label>Car number<input type="number" id="tnum" min="0" max="99" inputmode="numeric"></label>
+        <span></span>
+        <label>Primary color<input type="color" id="tc1"></label>
+        <label>Secondary color<input type="color" id="tc2"></label>
+      </form>
+      <canvas id="prev" aria-label="Preview of your car livery"></canvas>
+      <p id="prevcap"></p>
+    </section>
+  </div>
+</main>
+<footer><span>Prototype v0.2 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<div id="toasts" aria-live="polite"></div>
+<script type="module" src="js/main.js"></script>
+</body></html>
