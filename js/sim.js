@@ -224,7 +224,7 @@ function think(R, c, act, rng, lim) {
 // Hard constraint: overlapping cars are pushed apart; a fast closing speed means contact.
 function resolve(R, act, rng, ev) {
   const lim = R.G.hw - R.W * .55;
-  for (let a = 0; a < act.length; a++) for (let b = a + 1; b < act.length; b++) {
+  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < act.length; a++) for (let b = a + 1; b < act.length; b++) {
     let x = act[a], y = act[b], g = gapOf(R, x, y);
     if (g < 0) { [x, y] = [y, x]; g = -g; }
     if (g >= R.L || Math.abs(x.d - y.d) >= R.W) continue;
@@ -232,12 +232,14 @@ function resolve(R, act, rng, ev) {
     if (lon / R.L < lat / R.W) {
       const closing = y.v - x.v;
       y.p -= lon / R.G.L; y.v = Math.min(y.v, x.v);
-      const chain = (x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.55 : 0.25);
-      if ((closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) || chain) contact(R, x, y, rng, ev);
+      if (pass === 0) {
+        const chain = (x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.55 : 0.25);
+        if ((closing > R.k * .08 && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe) || chain) contact(R, x, y, rng, ev);
+      }
     } else {
-      const sgn = x.d >= y.d ? 1 : -1;
-      x.d = Math.max(-lim, Math.min(lim, x.d + sgn * lat / 2)); y.d = Math.max(-lim, Math.min(lim, y.d - sgn * lat / 2));
-      if ((x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.45 : 0.18)) contact(R, x, y, rng, ev);
+      const sgn = x.d >= y.d ? 1 : -1, lx = x.spinT > 0 ? R.wall : lim, ly = y.spinT > 0 ? R.wall : lim;
+      x.d = Math.max(-lx, Math.min(lx, x.d + sgn * lat / 2)); y.d = Math.max(-ly, Math.min(ly, y.d - sgn * lat / 2));
+      if (pass === 0 && (x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.45 : 0.18)) contact(R, x, y, rng, ev);
     }
   }
 }
