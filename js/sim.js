@@ -145,9 +145,13 @@ function sub(R, h, rng, ev) {
     let bg = 1e9, blk = null;
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-    const dv = vd - c.v, kIn = Math.min(1, h * 16);
-    const tBrk = dv < -R.k * .04 ? Math.min(1, -dv / (R.k * .18)) : 0;
-    const tThr = tBrk > 0 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (dv > 0 ? Math.min(1, dv / (R.k * .08)) : 0)));
+    const acc = R.k * .35 * c.st.launch, vPrev = c.v;
+    let brk = R.k * 2.2;
+    if (c.lockT > 0) { brk *= 0.45; c.lockT = Math.max(0, c.lockT - h); }
+    c.v += Math.max(-brk * h, Math.min(acc * h, vd - c.v));
+    const decel = (vPrev - c.v) / Math.max(1e-6, h * R.k), kIn = Math.min(1, h * 16);
+    const tBrk = decel > 0.12 ? Math.min(1, decel / 1.4) : 0;
+    const tThr = tBrk > 0.05 ? 0 : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (c.v > vPrev ? Math.min(1, (c.v - vPrev) / (h * R.k * .25)) : 0)));
     c.in.brk += (tBrk - c.in.brk) * kIn;
     c.in.thr += (tThr - c.in.thr) * kIn;
     c.braking = c.in.brk > 0.25;
@@ -168,10 +172,6 @@ function sub(R, h, rng, ev) {
         ev.push({ type: 'spin', c });
       }
     }
-    const acc = R.k * .35 * c.st.launch;
-    let brk = R.k * 2.2;
-    if (c.lockT > 0) { brk *= 0.45; c.lockT = Math.max(0, c.lockT - h); }
-    c.v += Math.max(-brk * h, Math.min(acc * h, vd - c.v));
     // move along and across the track
     const prev = c.p;
     c.p += c.v * h / G.L;
