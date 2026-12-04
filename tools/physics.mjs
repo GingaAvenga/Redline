@@ -2,7 +2,8 @@
 import {TIER,LIV,DRIVERS} from '../js/data.js';
 import {TRACKS} from '../js/tracks.js';
 import {newRace,grid,step,standings} from '../js/sim.js';
-import {playerStats,aiStats,treeFor} from '../js/skills.js';
+import {playerStats,aiStats,treeFor,driverTraits,ARCHETYPES} from '../js/skills.js';
+const ARCHS=Object.keys(ARCHETYPES);
 let seed=7;const rng=()=>(seed=(seed*16807)%2147483647)/2147483647;
 const maxLv=t=>Object.fromEntries(treeFor(t).map(n=>[n.key,n.max]));
 const midLv=t=>Object.fromEntries(treeFor(t).map(n=>[n.key,Math.ceil(n.max/2)]));
@@ -10,8 +11,9 @@ function run(tierId,trackId,lvName,N=40){
   const t=TIER[tierId],tr=TRACKS[trackId];const lv=lvName==='max'?maxLv(tierId):lvName==='mid'?midLv(tierId):{};
   let pos=0,inc=0,ovl=0,frames=0,lap=0,lapN=0,ms=0,mine=0;
   for(let k=0;k<N;k++){
-    const ai=LIV[t.liv].slice(0,9).map((l,i)=>({name:DRIVERS[i],num:i+2,c1:l[0],c2:l[1],team:l[2],st:aiStats(t,rng,i)}));
-    const R=newRace(t,tr,{name:'Me',num:7,c1:'#f00',c2:'#fff',team:'X',st:playerStats(t,lv),auto:true,thr:.62},ai,rng);
+    const ai=LIV[t.liv].slice(0,9).map((l,i)=>{const ast=aiStats(t,rng,i);return{name:DRIVERS[i],num:i+2,c1:l[0],c2:l[1],team:l[2],st:ast,drv:driverTraits(t,ast,ARCHS[i%ARCHS.length],rng)}});
+    const pst=playerStats(t,lv);
+    const R=newRace(t,tr,{name:'Me',num:7,c1:'#f00',c2:'#fff',team:'X',st:pst,drv:driverTraits(t,pst,'Balanced',rng),auto:true,thr:.62},ai,rng);
     grid(R,rng);R.state='racing';const t0=Date.now();
     while(R.state==='racing'&&R.t<2000){for(const e of step(R,.1,rng)){if(e.type==='contact'||e.type==='spin'){inc++;if(e.c?.me||e.a?.me||e.b?.me)mine++}if(e.type==='lap'&&e.c.me&&e.c.laps>1&&!e.c.pitT){lap+=e.lt;lapN++}}
       const live=R.cars.filter(c=>c.pitT<=0&&!c.ghost&&!c.out);frames++;

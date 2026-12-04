@@ -107,3 +107,34 @@ export function settleSponsorRace(sponsorState, { pos, out, clean, racePurse }, 
   }
   return { bonus, completed: false, name: a.name, left: a.left };
 }
+
+export function advanceOffline(state, tier, teamInfo, count, pos, lapCashHalf, racePurseHalf, rng = Math.random) {
+  if (!state.seasons) state.seasons = {};
+  if (!state.trophies) state.trophies = {};
+  if (!state.seasons[tier.id]) state.seasons[tier.id] = createSeason(tier, teamInfo.num, 1, rng);
+  let bonusCash = 0, bonusFame = 0, titles = 0, seasonsDone = 0;
+  const idx = Math.max(0, Math.min(9, pos - 1));
+  for (let r = 0; r < count; r++) {
+    if (state.sponsor?.active) {
+      bonusCash += sponsorLapBonus(state.sponsor, lapCashHalf);
+      const sp = settleSponsorRace(state.sponsor, { pos, out: false, clean: true, racePurse: racePurseHalf }, rng);
+      bonusCash += sp.bonus;
+    }
+    const ssn = state.seasons[tier.id];
+    const order = [...ssn.rivals].sort((a, b) => a.rank - b.rank).map(rv => ({ me: false, rivalId: rv.id, out: false }));
+    order.splice(idx, 0, { me: true, out: false });
+    const sr = recordSeasonRace(ssn, tier, order, teamInfo);
+    if (sr.done) {
+      seasonsDone++;
+      if (sr.isTitle) titles++;
+      bonusCash += sr.bonusCash * .5;
+      bonusFame += Math.round(sr.bonusFame * .5);
+      const tr = state.trophies[tier.id] || (state.trophies[tier.id] = { titles: 0, seasons: 0, bestPos: 99 });
+      tr.seasons++;
+      tr.bestPos = Math.min(tr.bestPos, sr.champPos);
+      if (sr.isTitle) tr.titles++;
+      state.seasons[tier.id] = createSeason(tier, teamInfo.num, ssn.num + 1, rng);
+    }
+  }
+  return { bonusCash, bonusFame, titles, seasonsDone };
+}
