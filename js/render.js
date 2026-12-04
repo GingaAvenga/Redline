@@ -14,32 +14,59 @@ export function makeView(cv) {
   let theme = null, envCache = [], trackArt = null, patterns = { asphalt: null, grass: null, gravel: null };
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 }, drag = null, manualZoom = false;
+  let targetZoom = 1, focusX = 0, focusY = 0, focusInit = false, zoomAnchor = null;
   let miniRect = null;
   // honour the OS "reduce motion" setting: no screen shake or red flash
   let calm = false; try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
 
-  function clampCam() {
-    cam.zoom = Math.max(1, Math.min(16, cam.zoom));
-    if (cam.zoom <= 1.01) { cam.zoom = 1; cam.panX = 0; cam.panY = 0; }
+  function resetCam() {
+    cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
+    cam.follow = false; cam.targetId = 0; manualZoom = false;
+    focusInit = false; zoomAnchor = null;
   }
-  function resetCam() { cam.zoom = 1; cam.panX = 0; cam.panY = 0; cam.follow = false; cam.targetId = 0; manualZoom = false; }
   function setFollow(on) {
+    const wasFollow = cam.follow;
     cam.follow = !!on;
+    if (cam.follow && !wasFollow) {
+      focusX = W / 2 - cam.panX / cam.zoom;
+      focusY = H / 2 - cam.panY / cam.zoom;
+      focusInit = true;
+    }
     if (cam.follow && !manualZoom) {
       const want = G ? Math.max(2.0, Math.min(12, W / (120 * Math.max(0.01, k)))) : Math.max(2.6, Math.min(10, 48 / Math.max(1, tw)));
-      if (cam.zoom < want * .7) cam.zoom = want;
-      clampCam();
+      targetZoom = Math.max(targetZoom, Math.max(1, Math.min(16, want)));
+      if (calm) cam.zoom = targetZoom;
     }
+    if (!cam.follow) focusInit = false;
   }
   function setTarget(id) { cam.targetId = id || 0; }
-  function zoomBy(f) { manualZoom = true; cam.zoom *= f; clampCam(); }
+  function applyZoomStep(factor, anchor) {
+    manualZoom = true;
+    targetZoom = Math.max(1, Math.min(16, targetZoom * factor));
+    zoomAnchor = anchor;
+    if (calm) {
+      const oldZ = cam.zoom;
+      cam.zoom = targetZoom;
+      if (cam.follow && focusInit) {
+        const panBlend = Math.min(1, Math.max(0, (cam.zoom - 1) / 0.35));
+        cam.panX = (W / 2 - focusX) * cam.zoom * panBlend;
+        cam.panY = (H / 2 - focusY) * cam.zoom * panBlend;
+      } else if (!cam.follow) {
+        if (cam.zoom <= 1.01 && targetZoom <= 1.01) {
+          cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
+        } else if (oldZ > 0) {
+          const s = cam.zoom / oldZ;
+          cam.panX = anchor.mx - (anchor.mx - cam.panX) * s;
+          cam.panY = anchor.my - (anchor.my - cam.panY) * s;
+        }
+      }
+    }
+  }
+  function zoomBy(f) { applyZoomStep(f, { mx: 0, my: 0 }); }
   cv.addEventListener('wheel', e => {
     e.preventDefault();
-    manualZoom = true;
     const r = cv.getBoundingClientRect(), mx = e.clientX - r.left - W / 2, my = e.clientY - r.top - H / 2;
-    const oldZ = cam.zoom;
-    cam.zoom *= e.deltaY < 0 ? 1.18 : 1 / 1.18; clampCam();
-    if (!cam.follow && cam.zoom > 1) { const s = cam.zoom / oldZ; cam.panX = mx - (mx - cam.panX) * s; cam.panY = my - (my - cam.panY) * s; }
+    applyZoomStep(e.deltaY < 0 ? 1.18 : 1 / 1.18, { mx, my });
   }, { passive: false });
   cv.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
@@ -59,7 +86,7 @@ export function makeView(cv) {
         } else {
           const wx = (px - miniRect.mox) / miniRect.mk;
           const wy = (py - miniRect.moy) / miniRect.mk;
-          cam.follow = false;
+          cam.follow = false; focusInit = false; targetZoom = cam.zoom;
           cam.panX = (W / 2 - (wx * k + ox)) * cam.zoom;
           cam.panY = (H / 2 - (wy * k + oy)) * cam.zoom;
         }
@@ -69,7 +96,7 @@ export function makeView(cv) {
     drag = { x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY };
     cv.setPointerCapture(e.pointerId);
   });
-  cv.addEventListener('pointermove', e => { if (!drag) return; cam.follow = false; cam.panX = drag.px + (e.clientX - drag.x); cam.panY = drag.py + (e.clientY - drag.y); });
+  cv.addEventListener('pointermove', e => { if (!drag) return; cam.follow = false; focusInit = false; targetZoom = cam.zoom; cam.panX = drag.px + (e.clientX - drag.x); cam.panY = drag.py + (e.clientY - drag.y); });
   cv.addEventListener('pointerup', () => { drag = null; });
   cv.addEventListener('dblclick', resetCam);
 
@@ -89,6 +116,7 @@ export function makeView(cv) {
   }
   function layout() {
     if (!G) return;
+    focusInit = false;
     const fig = cv.parentElement;
     W = Math.max(1, fig.clientWidth); H = Math.max(1, fig.clientHeight); dpr = Math.min(2, window.devicePixelRatio || 1);
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
@@ -311,15 +339,45 @@ export function makeView(cv) {
       const spdFrac = Math.min(1, (tgt.v || 0) / Math.max(1, R.k || 50));
       if (!manualZoom) {
         const baseZoom = Math.max(2.0, Math.min(12, W / (120 * Math.max(0.01, k))));
-        const targetZoom = baseZoom * (1.10 - 0.22 * spdFrac);
-        cam.zoom += (targetZoom - cam.zoom) * Math.min(1, dt * 2.5);
-        clampCam();
+        targetZoom = Math.max(1, Math.min(16, baseZoom * (1.10 - 0.22 * spdFrac)));
       }
       const aheadM = (8 + 26 * spdFrac) * (T.type === 'kart' ? 0.55 : 1);
       const ax = Math.cos(ang) * aheadM * k, ay = Math.sin(ang) * aheadM * k;
-      const tx = (W / 2 - (mq.x + ax)) * cam.zoom, ty = (H / 2 - (mq.y + ay)) * cam.zoom;
-      cam.panX += (tx - cam.panX) * Math.min(1, dt * 10);
-      cam.panY += (ty - cam.panY) * Math.min(1, dt * 10);
+      const wantFX = mq.x + ax, wantFY = mq.y + ay;
+      if (!focusInit) {
+        focusX = wantFX; focusY = wantFY; focusInit = true;
+      } else {
+        const af = calm ? 1 : 1 - Math.exp(-10 * dt);
+        focusX += (wantFX - focusX) * af;
+        focusY += (wantFY - focusY) * af;
+      }
+      const az = calm ? 1 : 1 - Math.exp(-(manualZoom ? 12 : 2.5) * dt);
+      cam.zoom += (targetZoom - cam.zoom) * az;
+      if (Math.abs(targetZoom - cam.zoom) < 0.001) cam.zoom = targetZoom;
+      cam.zoom = Math.max(1, Math.min(16, cam.zoom));
+      const panBlend = Math.min(1, Math.max(0, (cam.zoom - 1) / 0.35));
+      cam.panX = (W / 2 - focusX) * cam.zoom * panBlend;
+      cam.panY = (H / 2 - focusY) * cam.zoom * panBlend;
+    } else if (!cam.follow) {
+      if (Math.abs(targetZoom - cam.zoom) > 0.0005) {
+        const oldZ = cam.zoom;
+        const az = calm ? 1 : 1 - Math.exp(-12 * dt);
+        cam.zoom += (targetZoom - cam.zoom) * az;
+        if (Math.abs(targetZoom - cam.zoom) < 0.002) cam.zoom = targetZoom;
+        cam.zoom = Math.max(1, Math.min(16, cam.zoom));
+        const s = cam.zoom / oldZ;
+        const ax = zoomAnchor ? zoomAnchor.mx : 0, ay = zoomAnchor ? zoomAnchor.my : 0;
+        cam.panX = ax - (ax - cam.panX) * s;
+        cam.panY = ay - (ay - cam.panY) * s;
+        if (targetZoom <= 1.01 && oldZ > 1) {
+          const pull = Math.min(1, Math.max(0, (cam.zoom - 1) / (oldZ - 1)));
+          cam.panX *= pull;
+          cam.panY *= pull;
+        }
+      }
+      if (cam.zoom <= 1.01 && targetZoom <= 1.01) {
+        cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
+      }
     }
     const sx = shake > 0 ? (Math.random() - .5) * 2 * shake * dpr : 0, sy = shake > 0 ? (Math.random() - .5) * 2 * shake * dpr : 0;
     g.save();

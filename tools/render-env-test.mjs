@@ -197,6 +197,33 @@ renderTrack({ ...trackWithEnv, id: 'test-undef', env: undefined });
   assert.ok(tagTexts.some(t => String(t).includes('P1') && String(t).includes('YOU')), 'expected screen-space P1 · YOU tag');
   const minimapRects = mainCalls.filter(c => c.op === 'roundRect' && c.fillStyle === 'rgba(15,18,22,.72)');
   assert.ok(minimapRects.length >= 1, 'expected minimap card roundRect');
+
+  // Regression: smooth follow-camera zoom without viewport jump
+  for (let i = 0; i < 10; i++) view.draw(race, 'gt', [], 0.1);
+  mainCalls.length = 0;
+  view.draw(race, 'gt', [], 0.016);
+  const startZoom = mainCalls.find(c => c.op === 'scale')?.args[0] || 1;
+  assert.ok(startZoom >= 2, `expected settled follow zoom >= 2, got ${startZoom}`);
+  const startTag = mainCalls.find(c => c.op === 'fillText' && String(c.args[0]).includes('P1'));
+  assert.ok(startTag, 'expected P1 tag before zoomBy');
+
+  view.zoomBy(1.5);
+  let prevX = startTag.args[1], prevY = startTag.args[2];
+  const zooms = [];
+  for (let i = 0; i < 15; i++) {
+    mainCalls.length = 0;
+    view.draw(race, 'gt', [], 0.016);
+    const z = mainCalls.find(c => c.op === 'scale')?.args[0];
+    const tag = mainCalls.find(c => c.op === 'fillText' && String(c.args[0]).includes('P1'));
+    assert.ok(z !== undefined && tag, `expected scale and P1 tag on frame ${i}`);
+    zooms.push(z);
+    const jump = Math.hypot(tag.args[1] - prevX, tag.args[2] - prevY);
+    assert.ok(jump < 20, `expected continuous car screen pos (<20px), got ${jump.toFixed(2)}px on frame ${i}`);
+    prevX = tag.args[1];
+    prevY = tag.args[2];
+  }
+  assert.ok(zooms[0] > startZoom && zooms[0] < startZoom * 1.49, `expected smooth zoom on frame 0, got ${zooms[0]}`);
+  assert.ok(zooms[zooms.length - 1] > zooms[0], `expected zoom to continue easing, got ${zooms[zooms.length - 1]} <= ${zooms[0]}`);
 }
 
 console.log('render-env-test: all assertions passed');
