@@ -238,7 +238,15 @@ function sub(R, h, rng, ev) {
       if (c.back > 0) vd *= .9;
       let bg = 1e9, blk = null;
       for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
-      if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
+      if (blk) {
+        if (blk.v < 3.0 && c.recState === 'NORMAL') {
+          c.tgt = blk.d >= 0 ? Math.max(-lim, blk.d - R.W * 1.6) : Math.min(lim, blk.d + R.W * 1.6);
+          const minPass = bg < R.L * 1.02 ? 0 : 6.0;
+          vd = Math.min(vd, Math.max(minPass, blk.v + (bg - R.L * 1.15) * 2.5));
+        } else {
+          vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
+        }
+      }
 
       const Ld = Math.max(R.L * 1.4, Math.min(R.L * 4.5, c.v * 0.45));
       const tp = pose(G, c.s + Ld, c.tgt);
