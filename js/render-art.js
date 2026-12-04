@@ -81,6 +81,14 @@ export function buildTrackArt(G, T) {
             const s = ((apexS - dist) % G.L + G.L) % G.L;
             const bi = Math.floor(s / G.ds) % N;
             if (T.type === 'kart' && G.cn[bi] >= 0.35) continue;
+            const wp = pose(G, s, outsideSide * G.hw * 1.59);
+            const minD2 = (G.hw * 1.35) ** 2;
+            let tooClose = false;
+            for (let j = 0; j < N; j++) {
+              const dx = wp.x - G.cx[j], dy = wp.y - G.cy[j];
+              if (dx * dx + dy * dy < minD2) { tooClose = true; break; }
+            }
+            if (tooClose) continue;
             boards.push({ s, dist, side: outsideSide });
           }
           brakeZones.push({ startIdx, endIdx: i, boards });
@@ -351,12 +359,13 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
   g.textBaseline = 'middle';
   g.fillText('PIT', lb.x, lb.y);
 
-  // 10. 150/100/50 m brake boards when tw * zoom >= 10 and within viewRect
-  if (tw * zoom >= 10 && art?.brakeZones?.length) {
-    const bw = Math.max(2, tw * 0.16), bh = Math.max(3, tw * 0.24);
+  // 10. 150/100/50 m brake boards when tw * zoom >= 18 and within viewRect
+  if (tw * zoom >= 18 && art?.brakeZones?.length) {
+    const bw = tw * 0.13, bh = tw * 0.09;
     for (const bz of art.brakeZones) {
       for (const b of bz.boards) {
-        const wq = pose(G, b.s, b.side * G.hw * 1.35);
+        const d = b.side * (G.hw * 1.50 + (bh * 0.5) / k);
+        const wq = pose(G, b.s, d);
         if (viewRect && (wq.x < viewRect[0] || wq.x > viewRect[2] || wq.y < viewRect[1] || wq.y > viewRect[3])) continue;
         const sx = wq.x * k + ox, sy = wq.y * k + oy;
         const stripes = b.dist === 150 ? 3 : b.dist === 100 ? 2 : 1;
