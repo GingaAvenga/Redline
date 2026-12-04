@@ -42,8 +42,8 @@ function mkCar(o, me, id, st) {
     x: 0, y: 0, theta: 0, vx: 0, vy: 0, omega: 0, segIdx: 0,
     vLon: 0, vLat: 0, beta: 0, axLon: 0, frontSat: 0, rearSat: 0, surface: 'asphalt',
     _syncP: 0, _syncD: 0, _syncV: 0,
-    recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, stallT: 0,
-    pitState: 'none',
+    recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
+    pitState: 'none', aiT: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
 
@@ -60,6 +60,10 @@ export function newRace(tier, track, player, ai, rng) {
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [],
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
+  R.vCorner = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) {
+    R.vCorner[i] = Math.min(G.v[i] * k, maxCornerSpeed(R.veh, G.ks[i], G.bank[i], 1.0));
+  }
   const pc = mkCar(player, true, 0, player.st);
   Object.assign(pc, { mode: player.mode || 'normal', baseMode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1, policy: player.policy || null });
   R.cars.push(pc);
@@ -97,6 +101,7 @@ function syncIfTeleported(R, c) {
     c.x = ps.x; c.y = ps.y; c.theta = ps.a + (c.yaw || 0);
     c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = c.yawV || 0;
     c.segIdx = idx(R.G, c.s);
+    c.aiT = 0;
   }
 }
 
@@ -142,13 +147,16 @@ function sub(R, h, rng, ev) {
           muScale: 0.85,
           bankRad: G.bank[c.segIdx],
           bankSign: Math.sign(G.signedK[c.segIdx]),
+          trackNx: G.nx[c.segIdx],
+          trackNy: G.ny[c.segIdx],
+          kappa: G.ks[c.segIdx],
         });
         const proj = project(G, c.x, c.y, c.segIdx);
         c.segIdx = proj.segIdx; c.s = proj.s; c.d = proj.d;
         c.yaw = wrapA(c.theta - proj.heading); c.yawV = c.omega;
         const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false);
-        if (wRes && wRes.hit && wRes.jn > R.veh.mass * 1.5) {
-          const imp = Math.min(1, wRes.jn / (R.veh.mass * 12));
+        if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
+          const imp = Math.min(1, wRes.imp / (R.veh.mass * 12));
           ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
         }
         if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
@@ -161,7 +169,11 @@ function sub(R, h, rng, ev) {
       }
       continue;
     }
-    if (c.ghost) { c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2); continue; }
+    if (c.ghost) {
+      c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2);
+      const ps = pose(G, c.s, c.d); c.x = ps.x; c.y = ps.y; c.theta = ps.a;
+      continue;
+    }
     if (c.spinT > 0) c.spinT -= h;
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
@@ -189,169 +201,199 @@ function sub(R, h, rng, ev) {
     if (c.p2p > 0 && cn < .1 && A && (c.aheadGap / Math.max(c.v, 1e-6) < 1 || c.threat)) { b += .05; c.p2p = Math.max(0, c.p2p - h); c.boost = 'P2P'; }
     if (R.feat.hybrid && cn > .04 && cn < .4 && G.cn[(i + 3) % G.N] < cn) { b += c.st.hybrid; c.boost = c.boost || 'HYB'; }
     if (R.sc > 0) { b = 0; c.boost = ''; }
-    let vd = G.v[i] * R.k * f * (1 + b);
-    if (c.diveT > 0) vd *= 1.04;
-    if (!R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
-    else c.offTrack = false;
-    c.vFree = vd;
-    // 1. Lookahead braking horizon + Pure Pursuit + counter-steer damping + traction-circle throttle
-    const muEst = Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? 0.65 : 1));
-    const nLook = Math.min(40, Math.floor(G.N * 0.4));
-    const aPlan = Math.max(2, R.veh.maxBrakeG * 9.81 * 0.78 * muEst);
-    let vPlan = R.veh.vmax * f * (1 + b);
-    for (let k = nLook; k >= 0; k--) {
-      const j = (c.segIdx + k) % G.N;
-      const vCap = Math.min(G.v[j] * R.k * f * (1 + b), maxCornerSpeed(R.veh, G.ks[j], G.bank[j], muEst));
-      vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aPlan * G.ds));
-    }
-    vd = Math.min(vd, vPlan);
-    if (R.sc > 0) {
-      if (c === R.scLead) vd = Math.min(vd, R.k * .5);
-      else { const q = c.scAhead; if (q) vd = Math.min(vd, Math.max(0, q.v + (gapOf(R, q, c) - R.L * 2) * 1.5)); }
-    }
-    if (c.spinT > 0) vd = 0;
-    if (c.back > 0) { c.back -= h; vd *= .9; }
-    let bg = 1e9, blk = null;
-    for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
-    if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-
-    const Ld = Math.max(R.L * 1.4, Math.min(R.L * 4.5, c.v * 0.45));
-    const tp = pose(G, c.s + Ld, c.tgt);
-    const alpha = wrapA(Math.atan2(tp.y - c.y, tp.x - c.x) - c.theta);
-    const ppStr = Math.atan2(2 * R.veh.wb * Math.sin(alpha), Ld) / R.veh.maxSteer;
-    const omegaRef = c.v * G.signedK[c.segIdx];
-    const kBeta = 0.65, kOmega = 0.22;
-    const rawStr = ppStr - kBeta * (c.beta || 0) - kOmega * ((c.omega || 0) - omegaRef);
-    c.in.str = clamp(rawStr, -1, 1);
-    c.in.rev = false;
-
-    const vErr = vd - c.v;
-    if (vErr >= 0) {
-      let thr = clamp(vErr / Math.max(2, R.k * 0.12), 0, 1);
-      // Traction-circle throttle modulation
-      const steerLoad = Math.abs(c.in.str);
-      if (steerLoad > 0.35 || (c.rearSat || 0) > 0.8) {
-        thr *= clamp(1 - 0.55 * Math.max(0, steerLoad - 0.35) - 0.5 * Math.max(0, (c.rearSat || 0) - 0.8), 0.15, 1);
-      }
-      c.in.thr = clamp(thr, 0, 1);
-      c.in.brk = 0;
+    if (c.back > 0) c.back -= h;
+    if (c.lockT > 0) c.lockT = Math.max(0, c.lockT - h);
+    if ((c.recState === 'NORMAL' || c.recState === 'REJOINING') && c.vLon < 2.0 && R.t > 3.0 && R.sc <= 0 && c.pitState === 'none') {
+      c.stallT += h;
     } else {
-      c.in.thr = 0;
-      c.in.brk = clamp(-vErr / Math.max(2, R.k * 0.15), 0, 1);
+      c.stallT = 0;
     }
-    // Recovery state machine transitions
-    if (c.vLon < 2.0 && R.t > 3.0 && R.sc <= 0 && c.pitState === 'none') c.stallT += h;
-    else c.stallT = 0;
 
-    if (c.recState === 'NORMAL') {
-      if ((Math.abs(c.beta || 0) > 0.55 || Math.abs(c.omega || 0) > 2.6 || Math.abs(c.yaw || 0) > 1.15) && c.v > 4) {
-        c.recState = 'OUT_OF_CONTROL';
-        if (c.cool <= 0) { c.cool = 6; ev.push({ type: 'spin', c }); }
-      } else if (c.stallT > 0.8) {
-        c.recState = 'RECOVERING';
-        c.recLeg = 0; c.recLegT = 0;
+    c.aiT -= h;
+    if (c.aiT <= 0 || c.pitState === 'box') {
+      c.aiT = 0.05;
+      let vd = G.v[i] * R.k * f * (1 + b);
+      if (c.diveT > 0) vd *= 1.04;
+      if (!R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
+      else c.offTrack = false;
+      c.vFree = vd;
+
+      // 1. Lookahead braking horizon + Pure Pursuit + counter-steer damping + feedforward throttle
+      const muEst = Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? 0.65 : 1));
+      const muSqrt = Math.sqrt(muEst);
+      const nLook = Math.min(60, Math.floor(G.N * 0.4));
+      const aPlan = Math.max(2, R.veh.maxBrakeG * 9.81 * 0.55 * muEst);
+      let vPlan = R.veh.vmax * f * (1 + b);
+      const scale = muSqrt * f * (1 + b);
+      for (let k = nLook; k >= 0; k--) {
+        const j = (c.segIdx + k) % G.N;
+        const vCap = R.vCorner[j] * scale;
+        vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aPlan * G.ds));
       }
-    }
+      vd = Math.min(vd, vPlan);
+      if (R.sc > 0) {
+        if (c === R.scLead) vd = Math.min(vd, R.k * .5);
+        else { const q = c.scAhead; if (q) vd = Math.min(vd, Math.max(0, q.v + (gapOf(R, q, c) - R.L * 2) * 1.5)); }
+      }
+      if (c.back > 0) vd *= .9;
+      let bg = 1e9, blk = null;
+      for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
+      if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
 
-    if (c.recState === 'OUT_OF_CONTROL') {
-      c.spinT = Math.max(c.spinT, 0.2);
-      c.in.thr = 0;
-      c.in.brk = 0.85;
-      c.in.str = clamp(-Math.sign((c.beta || 0) + (c.omega || 0) * 0.3 + (c.yaw || 0) * 0.4), -1, 1);
+      const Ld = Math.max(R.L * 1.4, Math.min(R.L * 4.5, c.v * 0.45));
+      const tp = pose(G, c.s + Ld, c.tgt);
+      const alpha = wrapA(Math.atan2(tp.y - c.y, tp.x - c.x) - c.theta);
+      const ppStr = Math.atan2(2 * R.veh.wb * Math.sin(alpha), Ld) / R.veh.maxSteer;
+      const omegaRef = c.v * G.signedK[c.segIdx];
+      const kBeta = 0.65, kOmega = 0.22;
+      const rawStr = ppStr - kBeta * (c.beta || 0) - kOmega * ((c.omega || 0) - omegaRef);
+      c.in.str = clamp(rawStr, -1, 1);
       c.in.rev = false;
-      if (Math.abs(c.yaw || 0) < 0.35 && Math.abs(c.beta || 0) < 0.25 && Math.abs(c.omega || 0) < 0.8 && !c.offTrack) {
-        c.recState = 'NORMAL';
-      } else if (c.v < 4) {
-        c.recState = 'RECOVERING';
-        c.recLeg = 0; c.recLegT = 0;
-      }
-    } else if (c.recState === 'RECOVERING') {
-      c.recLegT += h;
-      if (c.recLegT > 1.5) { c.recLeg = 1 - c.recLeg; c.recLegT = 0; }
-      const toTrack = -Math.sign(c.d || 1);
-      const yawSign = Math.sign(c.yaw || 1);
-      if (c.recLeg === 0) {
-        // Reverse leg: back away from wall / rotate nose toward track
-        c.in.rev = true;
-        c.in.thr = 0.65;
+
+      const vErr = vd - c.v;
+      if (vErr > 0.8) {
+        c.in.thr = 1.0;
         c.in.brk = 0;
-        c.in.str = clamp(-yawSign, -1, 1);
+      } else if (vErr >= -0.5) {
+        c.in.thr = clamp(0.5 + vErr * 0.65, 0, 1);
+        c.in.brk = 0;
       } else {
-        // Forward leg: steer toward track
-        c.in.rev = false;
-        c.in.thr = 0.65;
-        c.in.brk = 0;
-        c.in.str = clamp(toTrack * 0.9, -1, 1);
+        c.in.thr = 0;
+        c.in.brk = clamp(-vErr / Math.max(2.5, R.k * 0.08), 0, 1);
       }
-      if (Math.abs(c.yaw || 0) < 0.60 && Math.abs(c.d) < R.wall - R.L * 0.6) {
-        c.recState = 'REJOINING';
+      if (c.in.thr > 0 && (c.rearSat || 0) > 0.92) {
+        c.in.thr *= clamp(1 - 0.55 * (c.rearSat - 0.92) / 0.25, 0.35, 1);
       }
-    } else if (c.recState === 'REJOINING') {
-      const rejoinV = Math.min(vd, R.veh.vmax * 0.55);
-      // Yield off-line if oncoming traffic is close
-      const trafficClose = act.some(o => o !== c && Math.abs(gapOf(R, o, c)) < R.L * 3.5 && Math.abs(o.d - lineAt(G, c.s)) < R.W * 2);
-      const rejoinTgt = trafficClose ? Math.sign(c.d || 1) * G.hw * 0.85 : lineAt(G, c.s + R.L * 2);
-      const tpR = pose(G, c.s + Math.max(R.L * 1.4, c.v * 0.45), rejoinTgt);
-      const alphaR = wrapA(Math.atan2(tpR.y - c.y, tpR.x - c.x) - c.theta);
-      c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaR), Math.max(R.L * 1.4, c.v * 0.45)) / R.veh.maxSteer, -1, 1);
-      c.in.rev = false;
-      c.in.thr = c.v < rejoinV ? clamp((rejoinV - c.v) / 4, 0, 0.8) : 0;
-      c.in.brk = c.v > rejoinV ? clamp((c.v - rejoinV) / 4, 0, 0.8) : 0;
-      if (!c.offTrack && Math.abs(c.yaw || 0) < 0.35) c.recState = 'NORMAL';
-    }
-    if (c.lockT > 0) { c.in.brk *= 0.65; c.lockT = Math.max(0, c.lockT - h); }
-    c.braking = c.in.brk > 0.25;
 
-    // Physical pit lane state machine
-    const sRel = sRelOf(G, c.s);
-    if (c.pitReq && c.pitState === 'none' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
-      c.pitState = 'entry'; c.pitReq = false; c.stops++;
-      c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
-      ev.push({ type: 'pitIn', c });
+      // Recovery state machine transitions
+      if (c.recState === 'NORMAL') {
+        if (c.pitState !== 'box' && (Math.abs(c.beta || 0) > 0.70 || Math.abs(c.omega || 0) > 3.2 || Math.abs(c.yaw || 0) > 1.35) && c.v > 4) {
+          c.recState = 'OUT_OF_CONTROL';
+          if (c.cool <= 0) { c.cool = 6; ev.push({ type: 'spin', c }); }
+        } else if (c.stallT > 0.8) {
+          c.recState = 'RECOVERING';
+          c.recLeg = 0; c.recLegT = 0; c.recTotalT = 0;
+        }
+      }
+
+      if (c.recState === 'OUT_OF_CONTROL') {
+        c.spinT = Math.max(c.spinT, 0.2);
+        c.in.thr = 0;
+        c.in.brk = 0.85;
+        c.in.str = clamp(-Math.sign((c.beta || 0) + (c.omega || 0) * 0.3 + (c.yaw || 0) * 0.4), -1, 1);
+        c.in.rev = false;
+        if (Math.abs(c.yaw || 0) < 0.35 && Math.abs(c.beta || 0) < 0.25 && Math.abs(c.omega || 0) < 0.8 && !c.offTrack) {
+          c.recState = 'NORMAL';
+        } else if (c.v < 4) {
+          c.recState = 'RECOVERING';
+          c.recLeg = 0; c.recLegT = 0; c.recTotalT = 0;
+        }
+      } else if (c.recState === 'RECOVERING') {
+        c.recLegT += 0.05;
+        c.recTotalT += 0.05;
+        if (c.recLegT > 1.8 || (c.recLegT > 0.45 && c.v < 0.35)) {
+          c.recLeg = 1 - c.recLeg;
+          c.recLegT = 0;
+        }
+        const wantSign = Math.sign(-c.yaw || 1);
+        if (c.recLeg === 0) {
+          // Reverse leg
+          c.in.rev = true;
+          c.in.thr = 0.65;
+          c.in.brk = 0;
+          c.in.str = -wantSign;
+        } else {
+          // Forward leg
+          c.in.rev = false;
+          c.in.thr = 0.65;
+          c.in.brk = 0;
+          c.in.str = wantSign;
+        }
+        if (Math.abs(c.yaw || 0) < 0.65) {
+          c.recState = 'REJOINING';
+          c.stallT = 0;
+        } else if (c.recTotalT > 12) {
+          retire(R, c, 'Crash', rng, ev);
+        }
+      } else if (c.recState === 'REJOINING') {
+        if (c.stallT > 0.8) {
+          c.recState = 'RECOVERING';
+          c.recLeg = 0; c.recLegT = 0; c.recTotalT = 0;
+        } else {
+          const rejoinV = Math.max(8, Math.min(vd > 2 ? vd : 12, R.veh.vmax * 0.55));
+          const trafficClose = act.some(o => o !== c && Math.abs(gapOf(R, o, c)) < R.L * 3.5 && Math.abs(o.d - lineAt(G, c.s)) < R.W * 2);
+          const rejoinTgt = trafficClose ? Math.sign(c.d || 1) * G.hw * 0.85 : lineAt(G, c.s + R.L * 2);
+          const tpR = pose(G, c.s + Math.max(R.L * 1.4, c.v * 0.45), rejoinTgt);
+          const alphaR = wrapA(Math.atan2(tpR.y - c.y, tpR.x - c.x) - c.theta);
+          c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaR), Math.max(R.L * 1.4, c.v * 0.45)) / R.veh.maxSteer, -1, 1);
+          c.in.rev = false;
+          c.in.thr = c.v < rejoinV ? clamp((rejoinV - c.v) / 4, 0, 0.8) : 0;
+          c.in.brk = c.v > rejoinV ? clamp((c.v - rejoinV) / 4, 0, 0.8) : 0;
+          if (!c.offTrack && Math.abs(c.yaw || 0) < 0.35) c.recState = 'NORMAL';
+        }
+      }
+      if (c.lockT > 0) c.in.brk *= 0.85;
+      c.braking = c.in.brk > 0.25;
+
+      // Physical pit lane state machine
+      const sRel = sRelOf(G, c.s);
+      if (R.pits && c.pitState === 'none' && !c.pitReq && sRel >= G.pit.entryStartS - 45 && sRel < G.pit.entryStartS) {
+        if (evalPitWant(R, c)) {
+          c.twoStop = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : (R.laps - Math.floor(c.p)) < R.laps * .4 && rng() < .5));
+          c.pitReq = true;
+          c.boost = '';
+        }
+      }
+      if (c.pitReq && c.pitState === 'none' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
+        c.pitState = 'entry'; c.pitReq = false; c.stops++;
+        c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
+        ev.push({ type: 'pitIn', c });
+      }
+      if (c.pitState !== 'none') {
+        const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
+        const stallS = G.pit.stalls[c.id % 10];
+        const sRelLook = sRelOf(G, c.s + Math.max(R.L * 1.4, c.v * 0.4));
+        const pitTgtD = pitOffsetAt(G, sRelLook);
+        const tpP = pose(G, c.s + Math.max(R.L * 1.2, c.v * 0.4), pitTgtD);
+        const alphaP = wrapA(Math.atan2(tpP.y - c.y, tpP.x - c.x) - c.theta);
+        c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaP), Math.max(R.L * 1.2, c.v * 0.4)) / R.veh.maxSteer, -1, 1);
+        c.in.rev = false;
+        if (c.pitState === 'entry') {
+          const tgtV = pitLimit * 0.95;
+          c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
+          c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.9) : 0;
+          if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
+        } else if (c.pitState === 'lane') {
+          const distToStall = stallS - sRel;
+          const tgtV = distToStall > 0 ? Math.min(pitLimit * 0.9, Math.sqrt(2 * 3.5 * Math.max(0, distToStall))) : 0;
+          c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 3, 0, 0.6) : 0;
+          c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2, 0, 1.0) : 0;
+          if (((Math.abs(sRel - stallS) < 2.2 || sRel > stallS) && c.v < 1.2) || sRel > stallS + 1.0) {
+            c.pitState = 'box';
+            c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
+          }
+        } else if (c.pitState === 'box') {
+          c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
+          c.pitT -= h;
+          if (c.pitT <= 0) {
+            c.pitT = 0;
+            c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
+            c.damage = 0;
+            c.fuel = R.stint * c.st.fuel;
+            c.pitState = 'exit';
+          }
+        } else if (c.pitState === 'exit') {
+          const tgtV = pitLimit * 0.95;
+          c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.8) : 0;
+          c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
+          if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
+            c.pitState = 'none';
+            ev.push({ type: 'pitOut', c });
+          }
+        }
+      }
     }
     const pitActive = c.pitState !== 'none';
-    if (pitActive) {
-      const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
-      const stallS = G.pit.stalls[c.id % 10];
-      const pitTgtD = pitOffsetAt(G, sRel);
-      const tpP = pose(G, c.s + Math.max(R.L * 1.2, c.v * 0.4), pitTgtD);
-      const alphaP = wrapA(Math.atan2(tpP.y - c.y, tpP.x - c.x) - c.theta);
-      c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaP), Math.max(R.L * 1.2, c.v * 0.4)) / R.veh.maxSteer, -1, 1);
-      c.in.rev = false;
-      if (c.pitState === 'entry') {
-        const tgtV = pitLimit * 0.95;
-        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
-        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.9) : 0;
-        if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
-      } else if (c.pitState === 'lane') {
-        const distToStall = stallS - sRel;
-        const tgtV = distToStall > 0 ? Math.min(pitLimit * 0.9, Math.sqrt(2 * 3.5 * Math.max(0, distToStall))) : 0;
-        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 3, 0, 0.6) : 0;
-        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2, 0, 1.0) : 0;
-        if ((Math.abs(sRel - stallS) < 2.2 || sRel > stallS) && c.v < 1.2) {
-          c.pitState = 'box';
-          c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
-        }
-      } else if (c.pitState === 'box') {
-        c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
-        c.pitT -= h;
-        if (c.pitT <= 0) {
-          c.pitT = 0;
-          c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
-          c.damage = 0;
-          c.fuel = R.stint * c.st.fuel;
-          c.pitState = 'exit';
-        }
-      } else if (c.pitState === 'exit') {
-        const tgtV = pitLimit * 0.95;
-        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.8) : 0;
-        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
-        if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
-          c.pitState = 'none';
-          ev.push({ type: 'pitOut', c });
-        }
-      }
-    }
 
     // 2. Step vehicle physics
     const surf = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
@@ -360,17 +402,22 @@ function sub(R, h, rng, ev) {
       muScale: Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage)),
       bankRad: G.bank[c.segIdx],
       bankSign: Math.sign(G.signedK[c.segIdx]),
+      trackNx: G.nx[c.segIdx],
+      trackNy: G.ny[c.segIdx],
+      kappa: G.ks[c.segIdx],
       driveScale: f * (1 + b),
+      powerScale: Math.pow(f, 1.8) * (1 + b * 2.0) * (c.st.launch || 1),
+      dragScale: 1 / Math.max(0.75, (c.st.top || 1) * (1 + b)),
       speedLimit: (c.pitState === 'lane' || c.pitState === 'exit') ? (R.carKind === 'kart' ? 16.7 : 22.2) : 0,
     });
 
     const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
     if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);
-    if (wRes && wRes.hit && wRes.jn > R.veh.mass * 1.5) {
-      const imp = Math.min(1, wRes.jn / (R.veh.mass * 12));
+    if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
+      const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));
       c.damage = Math.min(0.2, c.damage + imp * 0.08);
-      if (imp > 0.52 && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
-      if (imp > 0.52 && !c.out) retire(R, c, 'Crash', rng, ev);
+      if (imp > 0.85 && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
+      if (imp > 0.85 && !c.out) retire(R, c, 'Crash', rng, ev);
       ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
     }
 
@@ -480,7 +527,7 @@ function resolve(R, act, rng, ev) {
           ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
         }
       } else if (x.cool <= 0 && y.cool <= 0) {
-        const tier = res.jn > mass * 7.0 ? 'shunt' : 'shove';
+        const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
         const sev = clamp(res.jn / (mass * 10), 0.25, 1);
         const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
         x.damage = Math.min(0.14, x.damage + dmg * 0.7);
@@ -502,16 +549,24 @@ function contact(R, a, b, rng, ev, imp = .65, kind = 'rear') {
   const sev = Math.min(1, .25 + rng() * .55 + (tier === 'shunt' ? .3 : 0));
   const dir = Math.sign(b.d - a.d) || (rng() < .5 ? 1 : -1);
   b.spinT = b.spinDur = (.9 + sev * 1.9) * Math.sqrt(b.st.safe) / R.dur;
-  b.v *= tier === 'shunt' ? 0.68 : 0.82;
-  b.vd = dir * R.G.hw * (1.2 + sev * 1.8);
-  b.yawV = dir * (4.0 + sev * 6.5);
+  const bScale = tier === 'shunt' ? 0.68 : 0.82;
+  const bnx = R.G.nx[b.segIdx], bny = R.G.ny[b.segIdx];
+  const latImpB = dir * (2.5 + sev * 4.5);
+  b.vx = b.vx * bScale + bnx * latImpB;
+  b.vy = b.vy * bScale + bny * latImpB;
+  b.omega += dir * (2.5 + sev * 4.0);
+  b.yawV = b.omega;
   b.damage = Math.min(.14, b.damage + sev * (tier === 'shunt' ? .07 : .045) / R.dur);
   if (tier === 'shunt' || (R.dur < .85 && rng() < .35)) {
     a.spinT = a.spinDur = (.3 + rng() * .8) / R.dur;
-    a.yawV = -dir * (2 + rng() * 3);
+    a.omega += -dir * (1.5 + rng() * 2.5);
+    a.yawV = a.omega;
   }
-  a.v *= tier === 'shunt' ? 0.78 : 0.92;
-  a.vd = -dir * R.G.hw * (0.4 + rng() * 0.6);
+  const aScale = tier === 'shunt' ? 0.78 : 0.92;
+  const anx = R.G.nx[a.segIdx], any = R.G.ny[a.segIdx];
+  const latImpA = -dir * (1.0 + rng() * 1.5);
+  a.vx = a.vx * aScale + anx * latImpA;
+  a.vy = a.vy * aScale + any * latImpA;
   a.damage = Math.min(.14, a.damage + rng() * (tier === 'shunt' ? .04 : .015) / R.dur);
   a.cool = b.cool = 6;
   ev.push({ type: 'contact', a, b, sev, tier, kind });
@@ -601,7 +656,21 @@ function maybeCaution(R, k, rng, ev) {
   ev.push({ type: 'sc', name: R.scName });
 }
 function checkEnd(R, ev) {
-  if (R.state === 'racing' && R.cars.every(c => c.done || c.out)) { R.state = 'done'; ev.push({ type: 'end' }); }
+  if (R.state === 'racing' && R.cars.every(c => c.done || c.out)) {
+    for (const c of R.cars) {
+      if (c.out) {
+        c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0; c.yawV = 0;
+        if (c.rec === 'wait' || c.rec === 'work') {
+          c.d = Math.sign(c.d || 1) * R.wall * 1.12;
+          c.fire = Math.min(c.fire, 0.12);
+          c.rec = 'done';
+          ev.push({ type: 'truckClear', c });
+        }
+      }
+    }
+    R.state = 'done';
+    ev.push({ type: 'end' });
+  }
 }
 
 function incidents(R, act, h, rng, ev) {
@@ -626,11 +695,28 @@ function incidents(R, act, h, rng, ev) {
     if (rng() < .0012 * R.crash * risk * cn * h * R.rateScale) {
       const dir = Math.sign(lineAt(G, c.s) || c.d || 1);
       c.spinT = c.spinDur = 1 + rng() * 2; c.damage = Math.min(.12, c.damage + rng() * .02); c.cool = 6;
-      c.vd = -dir * G.hw * (1.0 + rng() * 1.2); c.yawV = -dir * (4 + rng() * 5);
+      const cnx = G.nx[c.segIdx], cny = G.ny[c.segIdx];
+      const latImp = -dir * (2.0 + rng() * 2.5);
+      c.vx += cnx * latImp; c.vy += cny * latImp;
+      c.omega += -dir * (3.0 + rng() * 3.5); c.yawV = c.omega;
       ev.push({ type: 'spin', c });
       maybeCaution(R, .2, rng, ev);
     }
   }
+}
+
+function evalPitWant(R, c) {
+  if (!R.pits) return false;
+  const left = R.laps - Math.floor(c.p);
+  const fuelOut = R.feat.fuel && c.fuel < 1.15 && left >= 1;
+  if (left < 2 && !fuelOut) return false;
+  const sc = R.sc > 0 ? .65 : 1; // stops cost far less while the field is slowed
+  const meWant = c.policy
+    ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
+    : c.pitReq || (c.auto && c.wear >= c.thr * sc);
+  return fuelOut || (c.me
+    ? meWant
+    : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04);
 }
 
 function cross(R, c, ev, rng) {
@@ -667,20 +753,17 @@ function cross(R, c, ev, rng) {
     else c.mode = c.baseMode;
   }
   if (!R.pits) return;
-  const fuelOut = R.feat.fuel && c.fuel < 1.15 && left >= 1;
-  if (left < 2 && !fuelOut) return;
-  const sc = R.sc > 0 ? .65 : 1; // stops cost far less while the field is slowed
-  const meWant = c.policy
-    ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
-    : c.pitReq || (c.auto && c.wear >= c.thr * sc);
-  const want = fuelOut || (c.me
-    ? meWant
-    : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04);
-  if (!want) return;
+  if (!evalPitWant(R, c)) return;
   const two = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : left < R.laps * .4 && rng() < .5));
   c.twoStop = two;
-  c.pitReq = true;
   c.boost = '';
+  if (c.pitState === 'none') {
+    c.pitState = 'lane'; c.pitReq = false; c.stops++;
+    c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
+    ev.push({ type: 'pitIn', c });
+  } else {
+    c.pitReq = true;
+  }
 }
 
 function pitTick(R, c, h, act, ev) {
