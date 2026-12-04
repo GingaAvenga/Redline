@@ -87,7 +87,8 @@ export function grid(R, rng) {
 }
 
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
-const onTrack = c => c.pitT <= 0 && !c.ghost && !c.out;
+const onTrack = c => c.pitState === 'none' && !c.ghost && !c.out;
+const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
 
 function syncIfTeleported(R, c) {
   if (Math.abs(c.p - c._syncP) > 1e-6 || Math.abs(c.d - c._syncD) > 1e-4 || Math.abs(c.v - c._syncV) > 1e-3) {
@@ -160,7 +161,6 @@ function sub(R, h, rng, ev) {
       }
       continue;
     }
-    if (c.pitT > 0) { pitTick(R, c, h, act, ev); continue; }
     if (c.ghost) { c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L; c.d += (c.tgt - c.d) * Math.min(1, h * 2); continue; }
     if (c.spinT > 0) c.spinT -= h;
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
@@ -302,8 +302,58 @@ function sub(R, h, rng, ev) {
     if (c.lockT > 0) { c.in.brk *= 0.65; c.lockT = Math.max(0, c.lockT - h); }
     c.braking = c.in.brk > 0.25;
 
+    // Physical pit lane state machine
+    const sRel = sRelOf(G, c.s);
+    if (c.pitReq && c.pitState === 'none' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
+      c.pitState = 'entry'; c.pitReq = false; c.stops++;
+      c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
+      ev.push({ type: 'pitIn', c });
+    }
+    const pitActive = c.pitState !== 'none';
+    if (pitActive) {
+      const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
+      const stallS = G.pit.stalls[c.id % 10];
+      const pitTgtD = pitOffsetAt(G, sRel);
+      const tpP = pose(G, c.s + Math.max(R.L * 1.2, c.v * 0.4), pitTgtD);
+      const alphaP = wrapA(Math.atan2(tpP.y - c.y, tpP.x - c.x) - c.theta);
+      c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaP), Math.max(R.L * 1.2, c.v * 0.4)) / R.veh.maxSteer, -1, 1);
+      c.in.rev = false;
+      if (c.pitState === 'entry') {
+        const tgtV = pitLimit * 0.95;
+        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
+        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.9) : 0;
+        if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
+      } else if (c.pitState === 'lane') {
+        const distToStall = stallS - sRel;
+        const tgtV = distToStall > 0 ? Math.min(pitLimit * 0.9, Math.sqrt(2 * 3.5 * Math.max(0, distToStall))) : 0;
+        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 3, 0, 0.6) : 0;
+        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2, 0, 1.0) : 0;
+        if ((Math.abs(sRel - stallS) < 2.2 || sRel > stallS) && c.v < 1.2) {
+          c.pitState = 'box';
+          c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
+        }
+      } else if (c.pitState === 'box') {
+        c.in.thr = 0; c.in.brk = 1; c.in.str = 0;
+        c.pitT -= h;
+        if (c.pitT <= 0) {
+          c.pitT = 0;
+          c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
+          c.damage = 0;
+          c.fuel = R.stint * c.st.fuel;
+          c.pitState = 'exit';
+        }
+      } else if (c.pitState === 'exit') {
+        const tgtV = pitLimit * 0.95;
+        c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.8) : 0;
+        c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
+        if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
+          c.pitState = 'none';
+          ev.push({ type: 'pitOut', c });
+        }
+      }
+    }
+
     // 2. Step vehicle physics
-    const pitActive = false;
     const surf = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
     stepVehicle(c, R.veh, h, {
       surface: surf,
@@ -311,6 +361,7 @@ function sub(R, h, rng, ev) {
       bankRad: G.bank[c.segIdx],
       bankSign: Math.sign(G.signedK[c.segIdx]),
       driveScale: f * (1 + b),
+      speedLimit: (c.pitState === 'lane' || c.pitState === 'exit') ? (R.carKind === 'kart' ? 16.7 : 22.2) : 0,
     });
 
     const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
@@ -628,9 +679,8 @@ function cross(R, c, ev, rng) {
   if (!want) return;
   const two = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : left < R.laps * .4 && rng() < .5));
   c.twoStop = two;
-  c.pitReq = false; c.pitDur = c.pitT = R.pitLane + c.st.stop * (two ? .5 : 1); c.stops++;
-  c.v = 0; c.boost = '';
-  ev.push({ type: 'pitIn', c });
+  c.pitReq = true;
+  c.boost = '';
 }
 
 function pitTick(R, c, h, act, ev) {
