@@ -53,6 +53,11 @@ function pointToSegDist(p, a, b) {
     'raceway=pit_lane must be excluded'
   );
   assert.equal(
+    isTrackWayCandidate({ id: 116792873, tags: { highway: 'raceway', name: 'Pit Lane' } }),
+    false,
+    'name=Pit Lane must be excluded'
+  );
+  assert.equal(
     isTrackWayCandidate({ id: 323567529, tags: { highway: 'raceway', sport: 'karting' } }),
     true,
     'highway=raceway + sport=karting must be accepted'

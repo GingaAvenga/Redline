@@ -1,12 +1,14 @@
+import { OSM_TRACKS } from './osm-data.js';
+
 // Circuits. Road and street layouts are hand-traced approximations of the real circuits
 // (control points smoothed with a Catmull-Rom spline); ovals are generated from their proportions.
 // base: lap time in game seconds; wear/crash: multipliers; pit: pit-lane time loss in seconds.
 // corner: share of lap time decided by corner speed (vs straight speed); the speed profile is calibrated to it.
 
 export const TRACKS = {
-  riverside: { corner: 0.6, n: 'Riverside Kart Park', loc: 'Club circuit', type: 'kart', base: 10, wear: 1, crash: 1.2, pit: 3,
+  riverside: { corner: 0.6, n: 'New Castle Motorsports Park', loc: 'Indiana, USA', type: 'kart', base: 10, wear: 1, crash: 1.2, pit: 3,
     cp: [[300,420],[500,420],[560,400],[570,360],[530,340],[480,350],[440,320],[460,280],[520,270],[580,250],[600,200],[560,160],[480,170],[420,200],[360,180],[300,140],[240,160],[230,220],[280,250],[300,290],[260,320],[220,360],[240,400]] },
-  hillcrest: { corner: 0.62, n: 'Hillcrest Kartway', loc: 'Club circuit', type: 'kart', base: 11, wear: 1.1, crash: 1.2, pit: 3,
+  hillcrest: { corner: 0.62, n: 'South Garda Karting', loc: 'Lonato, Italy', type: 'kart', base: 11, wear: 1.1, crash: 1.2, pit: 3,
     cp: [[350,450],[550,450],[620,420],[630,360],[580,330],[600,280],[650,250],[640,190],[580,170],[520,200],[470,260],[420,250],[400,190],[340,160],[270,180],[250,240],[300,290],[260,340],[200,360],[210,420],[270,450]] },
   monza: { corner: 0.33, n: 'Monza', loc: 'Italy', type: 'road', base: 13, wear: .8, crash: 1, pit: 3,
     cp: [[400,520],[650,520],[720,515],[740,500],[755,512],[775,500],[840,470],[880,400],[880,320],[875,280],[862,268],[870,250],[860,200],[830,170],[790,165],[760,180],[700,220],[640,260],[600,275],[585,262],[565,280],[540,285],[400,330],[250,370],[170,400],[130,440],[140,490],[190,515],[280,520]] },
@@ -35,7 +37,13 @@ export const TRACKS = {
   daytona: { corner: 0.05, n: 'Daytona', loc: 'Florida, USA', type: 'oval', draft: 2.2, base: 10, wear: .9, crash: 1.8, pit: 2.5, gen: [.55, 0, .38, .07] },
   talladega: { corner: 0.03, n: 'Talladega', loc: 'Alabama, USA', type: 'oval', draft: 2.6, base: 11, wear: .85, crash: 2.2, pit: 2.5, gen: [.65, 0, .4, .07] },
 };
-for (const [id, t] of Object.entries(TRACKS)) t.id = id;
+for (const [id, t] of Object.entries(TRACKS)) {
+  t.id = id;
+  if (OSM_TRACKS[id]) {
+    t.pts = OSM_TRACKS[id].pts;
+    t.env = OSM_TRACKS[id].env;
+  }
+}
 
 // Centripetal Catmull-Rom: follows tight chicanes without looping or overshooting.
 function catmull(cp, seg) {
@@ -75,5 +83,5 @@ function oval(w, h, r, b) {
 
 const cache = {};
 export function trackPoints(t) {
-  return cache[t.id] || (cache[t.id] = t.gen ? oval(...t.gen) : catmull(t.cp, 16));
+  return cache[t.id] || (cache[t.id] = t.pts || (t.gen ? oval(...t.gen) : catmull(t.cp, 16)));
 }

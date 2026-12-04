@@ -10,7 +10,7 @@ const ENDPOINTS = [
 
 export const VENUES = [
   { id: 'riverside', name: 'New Castle Motorsports Park', discipline: 'kart', bbox: [39.81, -85.45, 39.90, -85.32], envPad: 250 },
-  { id: 'hillcrest', name: 'South Garda Karting', discipline: 'kart', bbox: [45.432, 10.482, 45.446, 10.502], envPad: 250 },
+  { id: 'hillcrest', name: 'South Garda Karting', discipline: 'kart', bbox: [45.420, 10.500, 45.430, 10.512], envPad: 250 },
   { id: 'monza', name: 'Autodromo Nazionale Monza', discipline: 'road', bbox: [45.609, 9.275, 45.635, 9.302], envPad: 400, layout: 'Monza|Grand Prix|GP' },
   { id: 'silverstone', name: 'Silverstone Circuit', discipline: 'road', bbox: [52.062, -1.032, 52.084, -1.004], envPad: 400, layout: 'Grand Prix|GP' },
   { id: 'spa', name: 'Circuit de Spa-Francorchamps', discipline: 'road', bbox: [50.424, 5.956, 50.450, 5.984], envPad: 400 },
@@ -18,14 +18,14 @@ export const VENUES = [
   { id: 'suzuka', name: 'Suzuka Circuit', discipline: 'road', bbox: [34.836, 136.525, 34.852, 136.548], envPad: 400, layout: 'Grand Prix|Full|Suzuka' },
   { id: 'lemans', name: 'Circuit de la Sarthe', discipline: 'road', bbox: [47.926, 0.194, 47.968, 0.244], envPad: 400, layout: '24|Sarthe|Mans' },
   { id: 'sebring', name: 'Sebring International Raceway', discipline: 'road', bbox: [27.444, -81.362, 27.464, -81.338], envPad: 400 },
-  { id: 'daytonarc', name: 'Daytona Road Course', discipline: 'road', bbox: [29.176, -81.080, 29.195, -81.058], envPad: 400, layout: 'Road|24|Rolex|RC' },
+  { id: 'daytonarc', name: 'Daytona Road Course', discipline: 'road', bbox: [29.176, -81.080, 29.195, -81.058], envPad: 400, rel: 5254136, layout: 'Road|24|Rolex|RC' },
   { id: 'longbeach', name: 'Long Beach Street Circuit', discipline: 'street', bbox: [33.758, -118.202, 33.770, -118.183], envPad: 300, layout: 'Long Beach' },
   { id: 'roadamerica', name: 'Road America', discipline: 'road', bbox: [43.788, -88.006, 43.809, -87.982], envPad: 400 },
   { id: 'indy', name: 'Indianapolis Motor Speedway', discipline: 'oval', bbox: [39.779, -86.254, 39.812, -86.216], envPad: 400, rel: 20573682, layout: 'Speedway|Oval' },
   { id: 'iowa', name: 'Iowa Speedway', discipline: 'oval', bbox: [41.670, -93.020, 41.680, -93.008], envPad: 350 },
   { id: 'bristol', name: 'Bristol Motor Speedway', discipline: 'oval', bbox: [36.510, -82.264, 36.521, -82.250], envPad: 350 },
   { id: 'martinsville', name: 'Martinsville Speedway', discipline: 'oval', bbox: [36.628, -79.858, 36.639, -79.844], envPad: 350 },
-  { id: 'daytona', name: 'Daytona International Speedway', discipline: 'oval', bbox: [29.176, -81.080, 29.195, -81.058], envPad: 400, layout: 'Oval|Speedway|Tri-Oval' },
+  { id: 'daytona', name: 'Daytona International Speedway', discipline: 'oval', bbox: [29.176, -81.080, 29.195, -81.058], envPad: 400, rel: 5254137, layout: 'Oval|Tri-Oval' },
   { id: 'talladega', name: 'Talladega Superspeedway', discipline: 'oval', bbox: [33.556, -86.078, 33.577, -86.054], envPad: 400 },
 ];
 
@@ -95,7 +95,7 @@ function distMeters(a, b, lat0) {
 export function isTrackWayCandidate(way) {
   const tags = way?.tags;
   if (!tags) return false;
-  if (tags.barrier || tags.leisure === 'sports_centre' || tags.service === 'pit_lane' || tags.raceway === 'pit_lane' || tags.area === 'yes') {
+  if (tags.barrier || tags.leisure === 'sports_centre' || tags.service === 'pit_lane' || tags.raceway === 'pit_lane' || tags.area === 'yes' || /\bpit\s*lane\b/i.test(tags.name || '')) {
     return false;
   }
   if (tags.highway === 'raceway' || tags.sport === 'karting') return true;
