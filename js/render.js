@@ -410,7 +410,7 @@ export function makeView(cv) {
       paint(g, cam.zoom, viewRect);
       for (const mk of marks) {
         if (viewRect) {
-          const wq = pose(G, mk.s, mk.d);
+          const wq = Number.isFinite(mk.wx) ? { x: mk.wx, y: mk.wy } : pose(G, mk.s, mk.d);
           if (wq.x < viewRect[0] || wq.x > viewRect[2] || wq.y < viewRect[1] || wq.y > viewRect[3]) continue;
         }
         paintMark(g, mk, false);
