@@ -375,18 +375,24 @@ export function buildEnvCache(env) {
   return cache;
 }
 
-function intersectsRect(bbox, rect) {
-  if (!rect) return true;
-  return !(bbox.maxX < rect.minX || bbox.minX > rect.maxX || bbox.maxY < rect.minY || bbox.minY > rect.maxY);
+function intersectsRect(bbox, vMinX, vMinY, vMaxX, vMaxY) {
+  if (vMinX === -Infinity) return true;
+  return !(bbox.maxX < vMinX || bbox.minX > vMaxX || bbox.maxY < vMinY || bbox.minY > vMaxY);
 }
 
 export function paintEnv(g, envCache, theme, patterns, k, ox, oy, zoom = 1, viewRect = null) {
   if (!Array.isArray(envCache) || !envCache.length) return;
   const scale = k * zoom;
+  let vMinX = -Infinity, vMinY = -Infinity, vMaxX = Infinity, vMaxY = Infinity;
+  if (Array.isArray(viewRect)) {
+    vMinX = viewRect[0]; vMinY = viewRect[1]; vMaxX = viewRect[2]; vMaxY = viewRect[3];
+  } else if (viewRect && Number.isFinite(viewRect.minX)) {
+    vMinX = viewRect.minX; vMinY = viewRect.minY; vMaxX = viewRect.maxX; vMaxY = viewRect.maxY;
+  }
 
   for (let i = 0; i < envCache.length; i++) {
     const item = envCache[i];
-    if (!intersectsRect(item.bbox, viewRect)) continue;
+    if (!intersectsRect(item.bbox, vMinX, vMinY, vMaxX, vMaxY)) continue;
     const { f, kind } = item;
 
     if (f.outer) {
@@ -474,7 +480,7 @@ export function paintEnv(g, envCache, theme, patterns, k, ox, oy, zoom = 1, view
           const hiOffY = -SUN.dy * 0.28;
           for (let t = 0; t < item.trees.length; t++) {
             const tr = item.trees[t];
-            if (viewRect && (tr.wx + tr.r < viewRect.minX || tr.wx - tr.r > viewRect.maxX || tr.wy + tr.r < viewRect.minY || tr.wy - tr.r > viewRect.maxY)) continue;
+            if (tr.wx + tr.r < vMinX || tr.wx - tr.r > vMaxX || tr.wy + tr.r < vMinY || tr.wy - tr.r > vMaxY) continue;
             const sx = tr.wx * k + ox;
             const sy = tr.wy * k + oy;
             const r = Math.max(1.5 / zoom, tr.r * k);
@@ -529,7 +535,7 @@ export function paintEnv(g, envCache, theme, patterns, k, ox, oy, zoom = 1, view
           const pr = Math.max(0.9 / zoom, 0.9 * k);
           for (let p = 0; p < item.pebbles.length; p++) {
             const pb = item.pebbles[p];
-            if (viewRect && (pb.wx < viewRect.minX || pb.wx > viewRect.maxX || pb.wy < viewRect.minY || pb.wy > viewRect.maxY)) continue;
+            if (pb.wx < vMinX || pb.wx > vMaxX || pb.wy < vMinY || pb.wy > vMaxY) continue;
             g.fillStyle = pb.light ? theme.gravelLight : theme.gravelDark;
             g.fillRect(pb.wx * k + ox, pb.wy * k + oy, pr, pr);
           }

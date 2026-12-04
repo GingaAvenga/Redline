@@ -140,7 +140,7 @@ export function makeView(cv) {
   const P = (s, d) => { const q = pose(G, s, d); return { x: q.x * k + ox, y: q.y * k + oy, a: q.a }; };
   const pitD = () => G.pitSide * G.hw * 2.2;
   function pitXY(slot) { const s = (-.5 + slot / 9) * G.hw * 22; return P(s, pitD()); }
-  function paint(ctx, zoom = 1, viewRect = null) {
+  function paint(ctx, zoom = 1, viewRect = null, showDrs = false) {
     const street = T.type === 'street';
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, W, H);
@@ -161,7 +161,7 @@ export function makeView(cv) {
       }
     }
     paintEnv(ctx, envCache, theme, patterns, k, ox, oy, zoom, viewRect);
-    paintTrack(ctx, G, T, trackArt, theme, patterns, k, ox, oy, tw, zoom, viewRect);
+    paintTrack(ctx, G, T, trackArt, theme, patterns, k, ox, oy, tw, zoom, viewRect, showDrs);
   }
   const GLOW = { DRS: '#35c27a', OT: '#8b7bff', P2P: '#ff4f4f', HYB: '#f5c518', DRAFT: 'rgba(255,255,255,.5)' };
   function emit(wx, wy, vx, vy, r, col, life, kind = 'smoke') {
@@ -387,7 +387,8 @@ export function makeView(cv) {
       }
       const zoomScale = Math.min(1, 3.5 / Math.max(1, cam.zoom));
       let aheadM = (8 + 26 * spdFrac) * (T.type === 'kart' ? 0.55 : 1) * zoomScale;
-      if (Math.abs(tgt.beta || 0) > 0.25 || tgt.spinT > 0) aheadM *= 0.35;
+      const slideT = tgt.spinT > 0 ? 1 : Math.min(1, Math.max(0, (Math.abs(tgt.beta || 0) - 0.15) / 0.25));
+      aheadM *= 1 - 0.65 * slideT;
       const ax = Math.cos(ang) * aheadM * k, ay = Math.sin(ang) * aheadM * k;
       const wantFX = mq.x + ax, wantFY = mq.y + ay;
       if (!focusInit) {
@@ -444,7 +445,7 @@ export function makeView(cv) {
       if (bg) g.drawImage(bg, 0, 0, W, H);
       if (skids) g.drawImage(skids, 0, 0, W, H);
     } else if (G) {
-      paint(g, cam.zoom, viewRect);
+      paint(g, cam.zoom, viewRect, !!(R?.feat?.drs));
       for (const mk of marks) {
         if (viewRect) {
           const wq = Number.isFinite(mk.wx) ? { x: mk.wx, y: mk.wy } : pose(G, mk.s, mk.d);

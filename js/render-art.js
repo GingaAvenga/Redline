@@ -112,16 +112,16 @@ export function buildTrackArt(G, T) {
   return { kerbs, runoffs, brakeZones, gridBoxes, sectors, pitStalls };
 }
 
-export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 1, viewRect = null) {
+export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 1, viewRect = null, showDrs = false) {
   const N = G.N;
   const oval = T.type === 'oval';
   const street = T.type === 'street';
   const P = (s, d) => { const q = pose(G, s, d); return { x: q.x * k + ox, y: q.y * k + oy, a: q.a }; };
-  const ptI = (i, d) => [(G.cx[i] - Math.sin(G.ang[i]) * d) * k + ox, (G.cy[i] + Math.cos(G.ang[i]) * d) * k + oy];
   const path = d => {
     g.beginPath();
     for (let i = 0; i < N; i++) {
-      const [x, y] = ptI(i, d);
+      const x = (G.cx[i] - Math.sin(G.ang[i]) * d) * k + ox;
+      const y = (G.cy[i] + Math.cos(G.ang[i]) * d) * k + oy;
       i ? g.lineTo(x, y) : g.moveTo(x, y);
     }
     g.closePath();
@@ -164,11 +164,9 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
     g.lineCap = 'butt';
     for (const r of art.runoffs) {
       const d = r.side * G.hw * 1.42;
-      const [ax, ay] = ptI(r.i, d);
-      const [bx, by] = ptI(r.j, d);
       g.beginPath();
-      g.moveTo(ax, ay);
-      g.lineTo(bx, by);
+      g.moveTo((G.cx[r.i] - Math.sin(G.ang[r.i]) * d) * k + ox, (G.cy[r.i] + Math.cos(G.ang[r.i]) * d) * k + oy);
+      g.lineTo((G.cx[r.j] - Math.sin(G.ang[r.j]) * d) * k + ox, (G.cy[r.j] + Math.cos(G.ang[r.j]) * d) * k + oy);
       g.stroke();
     }
     g.lineCap = 'round';
@@ -227,12 +225,43 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
     g.stroke();
   }
 
+  // 6b. Fallback guardrails where OSM has no barrier on road/kart tracks
+  if (!oval && !street && G.wallPos && G.wallNeg && G.wallFromOsm) {
+    g.save();
+    g.strokeStyle = theme?.barrier || '#dce0e6';
+    g.lineWidth = Math.max(0.8 / zoom, 1.3 * k);
+    g.globalAlpha = 0.72;
+    for (const side of [1, -1]) {
+      const bit = side > 0 ? 1 : 2;
+      const arr = side > 0 ? G.wallPos : G.wallNeg;
+      let open = false;
+      g.beginPath();
+      for (let i = 0; i < N; i++) {
+        const sRel = ((((i * G.ds + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+        const inPitOpen = side === G.pitSide && sRel >= G.pit.entryStartS - 5 && sRel <= G.pit.exitEndS + 5;
+        const need = !(G.wallFromOsm[i] & bit) && !inPitOpen;
+        if (need) {
+          const d = side * arr[i];
+          const x = (G.cx[i] - Math.sin(G.ang[i]) * d) * k + ox;
+          const y = (G.cy[i] + Math.cos(G.ang[i]) * d) * k + oy;
+          if (!open) { g.moveTo(x, y); open = true; }
+          else g.lineTo(x, y);
+        } else {
+          open = false;
+        }
+      }
+      g.stroke();
+    }
+    g.restore();
+  }
+
   // 7. Dark rubber racing groove along G.line + darker braking streaks
   g.strokeStyle = 'rgba(10,12,15,0.32)';
   g.lineWidth = tw * 0.28;
   g.beginPath();
   for (let i = 0; i < N; i++) {
-    const [x, y] = ptI(i, G.line[i]);
+    const x = (G.cx[i] - Math.sin(G.ang[i]) * G.line[i]) * k + ox;
+    const y = (G.cy[i] + Math.cos(G.ang[i]) * G.line[i]) * k + oy;
     i ? g.lineTo(x, y) : g.moveTo(x, y);
   }
   g.closePath();
@@ -246,7 +275,8 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
       let idx = bz.startIdx;
       let first = true;
       for (let step = 0; step < N; step++) {
-        const [x, y] = ptI(idx, G.line[idx]);
+        const x = (G.cx[idx] - Math.sin(G.ang[idx]) * G.line[idx]) * k + ox;
+        const y = (G.cy[idx] + Math.cos(G.ang[idx]) * G.line[idx]) * k + oy;
         first ? g.moveTo(x, y) : g.lineTo(x, y);
         first = false;
         if (idx === bz.endIdx) break;
@@ -265,11 +295,9 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
     for (const kb of art.kerbs) {
       g.strokeStyle = (kb.i >> 1) % 2 ? kerbA : kerbB;
       const d = kb.side * G.hw * 1.04;
-      const [ax, ay] = ptI(kb.i, d);
-      const [bx, by] = ptI(kb.j, d);
       g.beginPath();
-      g.moveTo(ax, ay);
-      g.lineTo(bx, by);
+      g.moveTo((G.cx[kb.i] - Math.sin(G.ang[kb.i]) * d) * k + ox, (G.cy[kb.i] + Math.cos(G.ang[kb.i]) * d) * k + oy);
+      g.lineTo((G.cx[kb.j] - Math.sin(G.ang[kb.j]) * d) * k + ox, (G.cy[kb.j] + Math.cos(G.ang[kb.j]) * d) * k + oy);
       g.stroke();
     }
     g.lineCap = 'round';
@@ -352,6 +380,30 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText('PIT', lb.x, lb.y);
+
+  // 9b. F1-style DRS detection & activation zone markers
+  if (showDrs && T.drsZones?.length && tw * zoom >= 12) {
+    g.save();
+    for (const z of T.drsZones) {
+      const dq = P(z.detect * G.L, 0);
+      g.strokeStyle = 'rgba(120,230,255,0.75)';
+      g.lineWidth = Math.max(0.8 / zoom, tw * 0.06);
+      g.setLineDash([tw * 0.14, tw * 0.10]);
+      g.beginPath();
+      g.moveTo(dq.x - Math.sin(dq.a) * G.hw * k, dq.y + Math.cos(dq.a) * G.hw * k);
+      g.lineTo(dq.x + Math.sin(dq.a) * G.hw * k, dq.y - Math.cos(dq.a) * G.hw * k);
+      g.stroke();
+      g.setLineDash([]);
+      const sq = P(z.start * G.L, 0);
+      g.strokeStyle = '#35c27a';
+      g.lineWidth = Math.max(1.0 / zoom, tw * 0.08);
+      g.beginPath();
+      g.moveTo(sq.x - Math.sin(sq.a) * G.hw * k, sq.y + Math.cos(sq.a) * G.hw * k);
+      g.lineTo(sq.x + Math.sin(sq.a) * G.hw * k, sq.y - Math.cos(sq.a) * G.hw * k);
+      g.stroke();
+    }
+    g.restore();
+  }
 
   // 10. 150/100/50 m brake boards when tw * zoom >= 18 and within viewRect
   if (tw * zoom >= 18 && art?.brakeZones?.length) {

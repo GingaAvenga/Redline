@@ -87,7 +87,7 @@ export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
 }
 
 export const RULES = {
-  drs: 'DRS: finish a lap within 1 second of the car ahead and your rear wing opens on the straights next lap.',
+  drs: 'DRS: pass a circuit detection point within 1 second of the car ahead (from lap 2) to open your rear wing in the following DRS zone.',
   om: 'Overtake Mode: within 1 second of the car ahead at the line, you get extra electrical power next lap while the battery lasts. Active aero opens the wings on every straight.',
   aa: '',
   p2p: 'Push-to-pass: a limited number of boost seconds per race, used when attacking or defending. Not used on ovals.',

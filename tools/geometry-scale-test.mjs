@@ -58,4 +58,32 @@ for (const t of Object.values(TRACKS)) {
   assert.ok(rLemans.W < rLemans.G.hw, `Le Mans Hyper R.W=${rLemans.W} should be < G.hw=${rLemans.G.hw}`);
 }
 
+// IRL barrier geometry checks across all 18 tracks
+{
+  for (const t of Object.values(TRACKS)) {
+    const G = geo(t);
+    assert.equal(G.wallPos.length, G.N, `${t.id} wallPos length`);
+    assert.equal(G.wallNeg.length, G.N, `${t.id} wallNeg length`);
+    assert.equal(G.wallFromOsm.length, G.N, `${t.id} wallFromOsm length`);
+    for (let i = 0; i < G.N; i++) {
+      if (t.type === 'street') {
+        assert.ok(Math.abs(G.wallPos[i] - G.hw * 1.16) < 1e-6 && Math.abs(G.wallNeg[i] - G.hw * 1.16) < 1e-6, `${t.id} street wall mismatch`);
+      } else if (t.type === 'oval') {
+        const outer = G.pitSide > 0 ? G.wallNeg[i] : G.wallPos[i];
+        const inner = G.pitSide > 0 ? G.wallPos[i] : G.wallNeg[i];
+        assert.ok(Math.abs(outer - G.hw * 1.12) < 1e-6, `${t.id} oval outer wall mismatch`);
+        assert.ok(inner >= G.hw * 1.55 - 1e-6, `${t.id} oval inner wall too close: ${inner}`);
+      } else {
+        assert.ok(G.wallPos[i] >= G.hw + 2.0 - 1e-6 && G.wallNeg[i] >= G.hw + 2.0 - 1e-6, `${t.id} road/kart wall too close`);
+      }
+    }
+  }
+  for (const id of ['spa', 'sebring']) {
+    const G = geo(TRACKS[id]);
+    let covered = 0;
+    for (let i = 0; i < G.N; i++) if (G.wallFromOsm[i] !== 0) covered++;
+    assert.ok(covered / G.N > 0.5, `${id} expected >50% OSM barrier coverage, got ${(100 * covered / G.N).toFixed(1)}%`);
+  }
+}
+
 console.log('geometry-scale-test: all assertions passed');

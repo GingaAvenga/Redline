@@ -143,4 +143,21 @@ test('9. Pit-active car at d = G.pit.laneD (-24.2 m) on Bristol has hit === fals
   assert(res.hit === false, `expected hit === false in pit lane, got hit=${res.hit}, pen=${res.pen}`);
 });
 
+test('10. Road-course runoff allows off-track driving before hitting wallPos', () => {
+  const G = {
+    N: 4, ds: 10, L: 40, hw: 7.5, pitSide: 1,
+    pit: { laneD: 16.5, halfW: 3.375 },
+    cx: [0, 10, 20, 30], cy: [0, 0, 0, 0],
+    nx: [0, 0, 0, 0], ny: [1, 1, 1, 1],
+    wallPos: [21, 21, 21, 21],
+    wallNeg: [21, 21, 21, 21],
+  };
+  const cRunoff = makeCar({ x: 5, y: 7.5 * 1.4, theta: 0, vx: 25, vy: 0, s: 5 });
+  const r1 = resolveCarWallCollision(cRunoff, 2.4, 1.0, 800, 1400, G, 21, false);
+  assert(r1.hit === false, `expected no wall hit on runoff d=${7.5 * 1.4}, got hit=${r1.hit}`);
+  const cWall = makeCar({ x: 5, y: 21.2, theta: 0, vx: 25, vy: 5, s: 5 });
+  const r2 = resolveCarWallCollision(cWall, 2.4, 1.0, 800, 1400, G, 21, false);
+  assert(r2.hit === true, 'expected wall hit at wallPos');
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

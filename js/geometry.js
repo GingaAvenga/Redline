@@ -174,8 +174,88 @@ export function geo(t) {
     stalls,
   };
 
+  // per-segment barrier distances (+d and -d) matched to IRL OSM barriers where available
+  const wallPos = new Float64Array(N);
+  const wallNeg = new Float64Array(N);
+  const wallFromOsm = new Uint8Array(N);
+  if (t.type === 'street') {
+    wallPos.fill(hw * 1.16);
+    wallNeg.fill(hw * 1.16);
+  } else if (t.type === 'oval') {
+    const outerD = hw * 1.12, innerD = hw * 2.0;
+    wallPos.fill(pitSide > 0 ? innerD : outerD);
+    wallNeg.fill(pitSide < 0 ? innerD : outerD);
+  } else if (t.type === 'kart') {
+    wallPos.fill(hw * 2.4);
+    wallNeg.fill(hw * 2.4);
+  } else {
+    for (let i = 0; i < N; i++) {
+      wallPos[i] = gravelSide[i] > 0 ? hw * 3.4 : hw * 2.8;
+      wallNeg[i] = gravelSide[i] < 0 ? hw * 3.4 : hw * 2.8;
+    }
+  }
+  if (t.type !== 'street') {
+    const maxSearch = hw * 5.0;
+    const minClear = t.type === 'oval' ? hw * 1.55 : hw + 2.0;
+    const osmPos = new Float64Array(N).fill(Infinity);
+    const osmNeg = new Float64Array(N).fill(Infinity);
+    const pitWallLim = Math.abs(pit.laneD) + pit.halfW + 1.5;
+    for (const f of t.env || []) {
+      if (f.kind !== 'barrier') continue;
+      const bpts = f.line || f.outer;
+      if (!bpts || bpts.length < 2) continue;
+      for (let k = 0; k + 1 < bpts.length; k++) {
+        const [bx0, by0] = bpts[k], [bx1, by1] = bpts[k + 1];
+        const segL = Math.hypot(bx1 - bx0, by1 - by0);
+        const steps = Math.max(1, Math.ceil(segL / 4));
+        for (let st = 0; st <= steps; st++) {
+          const frac = st / steps;
+          const px = bx0 + (bx1 - bx0) * frac, py = by0 + (by1 - by0) * frac;
+          if (px < x0 - maxSearch || px > x1 + maxSearch || py < y0 - maxSearch || py > y1 + maxSearch) continue;
+          let bestD2 = maxSearch * maxSearch, bestI = -1;
+          for (let i = 0; i < N; i++) {
+            const dx = px - cx[i];
+            if (dx > maxSearch || dx < -maxSearch) continue;
+            const dy = py - cy[i];
+            if (dy > maxSearch || dy < -maxSearch) continue;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) { bestD2 = d2; bestI = i; }
+          }
+          if (bestI < 0) continue;
+          const d = (px - cx[bestI]) * nx[bestI] + (py - cy[bestI]) * ny[bestI];
+          if (Math.abs(d) < minClear) continue;
+          if (t.type === 'oval' && Math.sign(d) !== pitSide) continue;
+          const sRel = ((((bestI * ds + L * 0.5) % L) + L) % L) - L * 0.5;
+          if (Math.sign(d) === pitSide && sRel >= pit.entryStartS - 15 && sRel <= pit.exitEndS + 15 && Math.abs(d) < pitWallLim) continue;
+          for (let o = -1; o <= 1; o++) {
+            const idxO = (bestI + o + N) % N;
+            if (d > 0 && d < osmPos[idxO]) osmPos[idxO] = d;
+            if (d < 0 && -d < osmNeg[idxO]) osmNeg[idxO] = -d;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      if (osmPos[i] < Infinity) { wallPos[i] = Math.max(minClear, Math.min(maxSearch, osmPos[i])); wallFromOsm[i] |= 1; }
+      if (osmNeg[i] < Infinity) { wallNeg[i] = Math.max(minClear, Math.min(maxSearch, osmNeg[i])); wallFromOsm[i] |= 2; }
+    }
+    const taper = (arr, floor) => {
+      const stepMax = ds * 0.55;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = N - 1; i >= 0; i--) arr[i] = Math.min(arr[i], arr[(i + 1) % N] + stepMax);
+        for (let i = 0; i < N; i++) arr[(i + 1) % N] = Math.min(arr[(i + 1) % N], arr[i] + stepMax);
+      }
+      const tmp = new Float64Array(arr);
+      for (let i = 0; i < N; i++) {
+        arr[i] = Math.max(floor, 0.25 * tmp[(i - 1 + N) % N] + 0.5 * tmp[i] + 0.25 * tmp[(i + 1) % N]);
+      }
+    };
+    if (t.type === 'oval') taper(pitSide > 0 ? wallPos : wallNeg, minClear);
+    else { taper(wallPos, minClear); taper(wallNeg, minClear); }
+  }
+
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, gravelSide, pit, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
@@ -235,6 +315,7 @@ export function surfaceAt(G, s, d, segIdx, inPit = false) {
   if (inPit || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
     return 'pit';
   }
+  if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
   if (Math.abs(d) <= hw) return 'asphalt';
   if (Math.abs(d) <= hw + 1.5) return 'kerb';
   if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';

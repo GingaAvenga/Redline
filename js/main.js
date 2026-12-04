@@ -450,6 +450,7 @@ function sysStat(t, me) {
   if (t.feat.draft) return ['Draft', me.boost === 'DRAFT' ? 'In the draft' : 'Clean air'];
   return ['Top speed', Math.round(t.vmax * Math.pow(comp(me.st), .35)) + ' km/h'];
 }
+let lastBoardHtml = '', lastFeedHtml = '';
 function hud() {
   if (!R) return;
   const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
@@ -484,7 +485,7 @@ function hud() {
   const avg = R.cars.slice(1).reduce((a, c) => a + comp(c.st), 0) / (R.cars.length - 1), pv = (comp(me.st) * me.ballast / avg - 1) * 100;
   $('s-pace').textContent = (pv >= 0 ? '+' : '') + pv.toFixed(1) + '%'; $('s-pace').style.color = pv >= 0 ? 'var(--green)' : 'var(--red)';
   updateGarage();
-  $('board').innerHTML = order.map((c, i) => {
+  const boardHtml = order.map((c, i) => {
     let g;
     if (phase === 'grid' || phase === 'lights') g = 'Grid';
     else if (c.out) g = 'DNF';
@@ -495,16 +496,18 @@ function hud() {
     const lf = Math.round((1 - c.wear) * 100), sel = c.id === view.getCam().targetId && !c.me;
     return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
+  if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
   const fb = document.querySelector('[data-cam="follow"]');
   if (fb) fb.setAttribute('aria-pressed', view.getCam().follow);
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
-  $('feed').innerHTML = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
   const cd = $('cd'); if (cd) cd.textContent = S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space';
   if (DEV) $('devspeed').textContent = speed + '×';
 }
 
 /* ---------- loop ---------- */
-let lt = performance.now(), acc = 0;
+let lt = performance.now(), acc = 0, lastThr = -1, lastBrk = -1, lastStr = -1;
 function loop(now) {
   const rawDt = Math.min(.1, (now - lt) / 1000); lt = now;
   if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
@@ -535,13 +538,19 @@ function loop(now) {
     handle(evs); view.onEvents(evs, R);
   }
   if (phase === 'done' && S.autoStart) { doneT -= rawDt; if (doneT <= 0) { setupRace(); startRace(); } }
-  for (const f of floaters) f.t += rawDt; floaters = floaters.filter(f => f.t < 1.4);
+  if (floaters.length) {
+    for (const f of floaters) f.t += rawDt;
+    floaters = floaters.filter(f => f.t < 1.4);
+  }
   view.draw(R, tier().car, floaters, rawDt);
   if (R) {
     const tgt = R.cars[view.getCam().targetId] || R.cars[0];
-    $('t-thr').style.width = Math.round((tgt.in?.thr || 0) * 100) + '%';
-    $('t-brk').style.width = Math.round((tgt.in?.brk || 0) * 100) + '%';
-    $('t-str').style.left = (50 + (tgt.in?.str || 0) * 44) + '%';
+    const thr = Math.round((tgt.in?.thr || 0) * 100);
+    const brk = Math.round((tgt.in?.brk || 0) * 100);
+    const str = Math.round((50 + (tgt.in?.str || 0) * 44) * 10) / 10;
+    if (thr !== lastThr) { lastThr = thr; $('t-thr').style.width = thr + '%'; }
+    if (brk !== lastBrk) { lastBrk = brk; $('t-brk').style.width = brk + '%'; }
+    if (str !== lastStr) { lastStr = str; $('t-str').style.left = str + '%'; }
   }
   acc += rawDt; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();

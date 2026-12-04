@@ -386,22 +386,31 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
 export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {
   const N = G.N;
   const s = ((c.s || 0) % G.L + G.L) % G.L;
-  const i = Math.floor(s / G.ds) % N;
-  const cx = G.cx[i], cy = G.cy[i];
-  const nx = G.nx[i], ny = G.ny[i];
+  const u = s / G.ds;
+  const i = Math.floor(u) % N;
+  const j = (i + 1) % N;
+  const f = u - Math.floor(u);
+  const cx = G.cx[i] + (G.cx[j] - G.cx[i]) * f;
+  const cy = G.cy[i] + (G.cy[j] - G.cy[i]) * f;
+  const nxRaw = G.nx[i] + (G.nx[j] - G.nx[i]) * f;
+  const nyRaw = G.ny[i] + (G.ny[j] - G.ny[i]) * f;
+  const nLen = Math.hypot(nxRaw, nyRaw) || 1;
+  const nx = nxRaw / nLen, ny = nyRaw / nLen;
   const pitSide = G.pitSide || 1;
   const pitOuter = G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW + 1.5 : wallDist + 16;
+  const basePos = G.wallPos ? G.wallPos[i] + (G.wallPos[j] - G.wallPos[i]) * f : wallDist;
+  const baseNeg = G.wallNeg ? G.wallNeg[i] + (G.wallNeg[j] - G.wallNeg[i]) * f : wallDist;
 
   fillOBBCorners(c, halfL, halfW, _cAx, _cAy);
   let maxPen = 0;
   let hitX = 0, hitY = 0;
   let hitSign = 0;
 
+  const limitPos = (pitActive && pitSide > 0) ? Math.max(basePos, pitOuter) : basePos;
+  const limitNeg = (pitActive && pitSide < 0) ? Math.max(baseNeg, pitOuter) : baseNeg;
   for (let k = 0; k < 4; k++) {
     const px = _cAx[k], py = _cAy[k];
     const d = (px - cx) * nx + (py - cy) * ny;
-    const limitPos = (pitActive && pitSide > 0) ? pitOuter : wallDist;
-    const limitNeg = (pitActive && pitSide < 0) ? pitOuter : wallDist;
     if (d > limitPos) {
       const pen = d - limitPos;
       if (pen > maxPen) {

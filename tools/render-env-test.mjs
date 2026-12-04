@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildEnvCache, paintEnv, themeFor } from '../js/render-env.js';
 import { makeView } from '../js/render.js';
 
 function makeMockCtx(calls) {
@@ -284,6 +285,19 @@ renderTrack({ ...trackWithEnv, id: 'test-undef', env: undefined });
   for (let i = 0; i < 60; i++) gv.view.draw(gpRace, 'gt', [], 0.016);
   const camAtMax = gv.view.getCam();
   assert.ok(Math.abs(camAtMax.zoom - gMax) < 0.05, `expected zoom to reach maxZoom (${gMax}), got ${camAtMax.zoom}`);
+}
+
+// Regression: paintEnv must cull off-screen features when passed array viewRect [minX, minY, maxX, maxY]
+{
+  const envCache = buildEnvCache([
+    { kind: 'building', z: 80, outer: [[-500, -500], [-480, -500], [-480, -480], [-500, -480]] },
+    { kind: 'building', z: 80, outer: [[0, 0], [20, 0], [20, 20], [0, 20]] },
+  ]);
+  const calls = [];
+  const ctx = makeMockCtx(calls);
+  paintEnv(ctx, envCache, themeFor({ id: 'monza', type: 'road' }), {}, 1, 0, 0, 2, [-10, -10, 30, 30]);
+  const fills = calls.filter(c => c.op === 'fill');
+  assert.equal(fills.length, 2, `expected 1 culled and 1 drawn building (2 fills with shadow), got ${fills.length}`);
 }
 
 console.log('render-env-test: all assertions passed');

@@ -56,7 +56,8 @@ const baseSt = {
   grid(R, rng);
   R.state = 'racing';
   const c = R.cars[0];
-  c.p = 0.25; c.s = 0.25 * R.G.L; c.d = R.wall * 0.92; c.v = 0.5;
+  const wLocal = R.G.wallPos ? R.G.wallPos[Math.floor(c.s / R.G.ds) % R.G.N] : R.wall;
+  c.p = 0.25; c.s = 0.25 * R.G.L; c.d = wLocal * 0.92; c.v = 0.5;
   c.yaw = 2.2; // facing backwards near wall
   step(R, 0.01, rng); // trigger syncIfTeleported
   let sawRev = false;
@@ -157,4 +158,36 @@ const baseSt = {
   assert.ok(sawBox, 'Expected recovered pit-lane car to reach box');
   assert.equal(c.pitState, 'none', `Expected car to exit pit lane cleanly, got ${c.pitState}`);
   console.log('6. Pit-lane wall-stall recovery (RECOVERING -> box -> exit -> none): PASS');
+}
+
+// 7. Per-track DRS detection points & activation zones
+{
+  for (const t of Object.values(TRACKS)) {
+    if (t.type === 'road' || t.type === 'street') {
+      assert.ok(Array.isArray(t.drsZones) && t.drsZones.length >= 1, `${t.id} must define drsZones`);
+      for (const z of t.drsZones) {
+        assert.ok(z.detect >= 0 && z.detect < 1 && z.start >= 0 && z.start < 1 && z.end >= 0 && z.end < 1, `${t.id} invalid drsZone`);
+      }
+    }
+  }
+  const f2 = TIERS.find(t => t.id === 'f2');
+  const rng = mulberry32(707);
+  const R = newRace(f2, TRACKS.monza, { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt }, [{ name: 'A0', num: 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G, z = TRACKS.monza.drsZones[1]; // { detect: 0.48, start: 0.53, end: 0.67 }
+  const lead = R.cars[1], trail = R.cars[0];
+  lead.p = 1 + z.detect + 0.005; lead.s = (lead.p % 1) * G.L; lead.v = 65;
+  trail.p = 1 + z.detect - 0.002; trail.s = (trail.p % 1) * G.L; trail.v = 65; // ~0.6s behind
+  let armed = false, activeInZone = false;
+  for (let i = 0; i < 500; i++) {
+    step(R, 0.05, rng);
+    if (trail.drsOn) armed = true;
+    if (trail.boost === 'DRS') activeInZone = true;
+    if ((trail.s / G.L) > z.end + 0.02) break;
+  }
+  assert.ok(armed, 'Expected trailing car within 1s at detection point to arm DRS');
+  assert.ok(activeInZone, 'Expected DRS boost to activate inside DRS zone');
+  assert.equal(trail.drsOn, false, 'Expected DRS to disarm after leaving zone');
+  console.log('7. Per-track DRS detection points & activation zones: PASS');
 }
