@@ -16,8 +16,9 @@ function makeMockCtx(calls) {
   const methods = [
     'setTransform', 'save', 'restore', 'beginPath', 'closePath',
     'moveTo', 'lineTo', 'rect', 'roundRect', 'arc', 'ellipse',
-    'fill', 'stroke', 'clip', 'fillRect', 'clearRect',
-    'translate', 'rotate', 'fillText',
+    'fill', 'stroke', 'clip', 'fillRect', 'strokeRect', 'clearRect',
+    'translate', 'rotate', 'scale', 'setLineDash', 'fillText',
+    'quadraticCurveTo', 'drawImage',
   ];
   for (const op of methods) {
     ctx[op] = (...args) => {
@@ -30,6 +31,10 @@ function makeMockCtx(calls) {
       });
     };
   }
+  ctx.measureText = txt => ({ width: String(txt).length * 6 });
+  ctx.createPattern = () => null;
+  ctx.createLinearGradient = () => ({ addColorStop: () => {} });
+  ctx.createRadialGradient = () => ({ addColorStop: () => {} });
   return ctx;
 }
 
@@ -56,7 +61,7 @@ function renderTrack(track) {
   };
   const view = makeView(cv);
   view.setTrack(track);
-  return created[0].calls;
+  return created.find(c => c.width === 800 && c.height === 600).calls;
 }
 
 // Closed ~200x120m loop
@@ -143,5 +148,55 @@ assert.ok(strokeAfterClip, 'expected grandstand tier stroke after clip');
 // 5. Empty or missing env completes without error
 renderTrack({ ...trackWithEnv, id: 'test-empty', env: [] });
 renderTrack({ ...trackWithEnv, id: 'test-undef', env: undefined });
+
+// 6. Overview dot LOD, zoomed follow vector skids, minimap, and screen-space tags
+{
+  const created = [];
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.document = {
+    createElement() {
+      const calls = [];
+      const ctx = makeMockCtx(calls);
+      const canvas = { width: 0, height: 0, getContext: () => ctx, calls };
+      created.push(canvas);
+      return canvas;
+    },
+  };
+  const mainCalls = [];
+  const mainCtx = makeMockCtx(mainCalls);
+  const cv = {
+    width: 0,
+    height: 0,
+    parentElement: { clientWidth: 800, clientHeight: 600 },
+    getContext: () => mainCtx,
+    addEventListener: () => {},
+  };
+  const view = makeView(cv);
+  view.setTrack(trackWithEnv);
+  const race = {
+    L: 2.0,
+    k: 60,
+    sc: 0,
+    cars: [
+      { id: 0, me: true, s: 10, d: 0, v: 45, yaw: 0, p: 100, out: 0, pitT: 0, c1: '#e3261b', c2: '#fff', num: 1 },
+      { id: 1, me: false, s: 2, d: 2, v: 44, yaw: 0, p: 92, out: 0, pitT: 0, c1: '#2673e3', c2: '#fff', num: 2 },
+    ],
+    trucks: [],
+  };
+  // Overview zoom (zoom = 1) -> dot LOD (arc calls, no car number)
+  view.draw(race, 'gt', [], 0.016);
+  const overviewArcs = mainCalls.filter(c => c.op === 'arc').length;
+  assert.ok(overviewArcs >= 2, 'expected overview dot LOD arcs');
+
+  // Zoomed follow -> vector skids, minimap, and screen-space tags
+  mainCalls.length = 0;
+  view.onEvents([{ type: 'lockup', s: 10, d: 0, c: race.cars[0] }], race);
+  view.setFollow(true);
+  view.draw(race, 'gt', [], 1.0);
+  const tagTexts = mainCalls.filter(c => c.op === 'fillText').map(c => c.args[0]);
+  assert.ok(tagTexts.some(t => String(t).includes('P1') && String(t).includes('YOU')), 'expected screen-space P1 · YOU tag');
+  const minimapRects = mainCalls.filter(c => c.op === 'roundRect' && c.fillStyle === 'rgba(15,18,22,.72)');
+  assert.ok(minimapRects.length >= 1, 'expected minimap card roundRect');
+}
 
 console.log('render-env-test: all assertions passed');

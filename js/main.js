@@ -105,7 +105,7 @@ function setupRace() {
   view.setTrack(tr); view.resetFx();
   showOv('grid'); renderGrid(); hud();
 }
-function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; showOv('lights'); }
+function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; view.setFollow(true); showOv('lights'); }
 function showOv(which) { for (const k of ['grid', 'lights', 'res']) $('ov-' + k).classList.toggle('on', k === which); }
 
 function log(text, mine) {

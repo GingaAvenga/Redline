@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const MODULES = ['data', 'osm-data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'season', 'sim', 'render', 'main'];
+const MODULES = ['data', 'osm-data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'season', 'sim', 'render-env', 'render-art', 'render', 'main'];
 const modId = s => s.replace(/-/g, '_');
 
 function bundleModule(name) {

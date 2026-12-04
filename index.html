@@ -25,7 +25,7 @@ main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:18px;
 .col{display:grid;gap:18px;align-content:start}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#16211a;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}
@@ -169,7 +169,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       <div class="fig" id="fig">
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
-        <div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Reset</button></div>
+        <div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>
