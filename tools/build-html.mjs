@@ -1,14 +1,15 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'season', 'sim', 'render', 'main'];
+const MODULES = ['data', 'osm-data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'season', 'sim', 'render', 'main'];
+const modId = s => s.replace(/-/g, '_');
 
 function bundleModule(name) {
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
   const exports = [];
 
   // Rewrite relative imports from './foo.js' -> const { ... } = __m.foo;
-  src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/(\w+)\.js['"];\s*$/gm, (_, names, mod) => {
-    return `const {${names}} = __m.${mod};`;
+  src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm, (_, names, mod) => {
+    return `const {${names}} = __m.${modId(mod)};`;
   });
 
   // Rewrite `export function name(`
@@ -32,7 +33,7 @@ function bundleModule(name) {
     return '';
   });
 
-  return `__m.${name} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`;
+  return `__m.${modId(name)} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`;
 }
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');

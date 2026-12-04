@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
+import { geo } from '../js/geometry.js';
 import { DNF_SHARE, finishMoney, lapMoney, nodeCost } from '../js/economy.js';
 import { reqMet, treeFor, treeProgress, playerStats, aiStats, driverTraits, ARCHETYPES } from '../js/skills.js';
 const ARCHS = Object.keys(ARCHETYPES);
@@ -203,6 +204,47 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   assert.equal(state.seasons[t.id].num, 2);
   assert.equal(state.seasons[t.id].round, 4);
   assert.ok(res.seasonsDone === 1 && res.bonusCash > 0 && res.bonusFame > 0);
+}
+
+// Batch 1 OSM circuits: pts, env, finite geo(t), and deterministic race completion
+{
+  const BATCH1 = ['riverside', 'hillcrest', 'indy', 'iowa', 'bristol', 'martinsville', 'daytona', 'talladega', 'daytonarc'];
+  for (let idx = 0; idx < BATCH1.length; idx++) {
+    const id = BATCH1[idx];
+    const t = TRACKS[id];
+    assert.ok(t, `Missing track ${id}`);
+    assert.ok(Array.isArray(t.pts) && t.pts.length >= 20, `${id} must have t.pts array with >= 20 points`);
+    for (const [x, y] of t.pts) {
+      assert.ok(Number.isFinite(x) && Number.isFinite(y), `${id} pts must be finite`);
+    }
+    assert.ok(Array.isArray(t.env), `${id} must have t.env array`);
+
+    const G = geo(t);
+    assert.ok(Number.isFinite(G.L) && G.L > 0, `${id} G.L must be finite > 0`);
+    assert.ok(Number.isFinite(G.hw) && G.hw > 0, `${id} G.hw must be finite > 0`);
+    assert.ok(Number.isFinite(G.T) && G.T > 0, `${id} G.T must be finite > 0`);
+    assert.ok(G.N >= 80, `${id} G.N must be >= 80`);
+    for (const b of G.bounds) assert.ok(Number.isFinite(b), `${id} G.bounds must be finite`);
+
+    const tier = t.type === 'kart' ? TIER.kart : t.type === 'oval' ? (id === 'indy' ? TIER.indy : TIER.cup) : TIER.gt3;
+    let seed = (idx + 1) * 313;
+    const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const st = playerStats(tier, {});
+    const ai = Array.from({ length: 9 }, (_, i) => {
+      const ast = aiStats(tier, rng, i);
+      return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(tier, ast, ARCHS[i % ARCHS.length], rng) };
+    });
+    const R = newRace(tier, t, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(tier, st, 'Balanced', rng), mode: 'normal', ballast: 1 }, ai, rng);
+    grid(R, rng);
+    R.state = 'racing';
+    for (let k = 0; k < 24000 && R.state === 'racing'; k++) {
+      step(R, .05, rng);
+      for (const c of R.cars) {
+        assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw), `${id} non-finite car state`);
+      }
+    }
+    assert.equal(R.state, 'done', `${id} race should finish`);
+  }
 }
 
 console.log('check: all assertions passed');
