@@ -291,4 +291,27 @@ function pointToSegDist(p, a, b) {
   assert.equal(VENUES.length, 18);
 }
 
+// 6. route=raceway / type=route+sport=motor selection & near-closed open-chain closing
+{
+  const pts = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 11) * 2 * Math.PI * 0.99;
+    pts.push(makeNode(1000 + i, 43.735 + 0.004 * Math.sin(a), 7.425 + 0.004 * Math.cos(a)));
+  }
+  const data = {
+    elements: [
+      ...pts,
+      { type: 'way', id: 5001, nodes: pts.map(p => p.id), tags: { highway: 'primary' } },
+      { type: 'relation', id: 9001, tags: { type: 'route', route: 'raceway', name: 'Route Raceway' }, members: [{ type: 'way', ref: 5001, role: '' }] },
+      { type: 'relation', id: 9002, tags: { type: 'route', route: 'road', sport: 'motor', name: 'Motor Route' }, members: [{ type: 'way', ref: 5001, role: '' }] },
+    ],
+  };
+  const idx = indexElements(data);
+  assert.equal(selectTrackWays(idx, { relId: 9001 }).ways.length, 1);
+  assert.equal(selectTrackWays(idx, { relId: 9002 }).ways.length, 1);
+  const { loop, lengthM } = extractPrimaryLoopFromGraph(selectTrackWays(idx, { relId: 9001 }).ways, idx.nodes);
+  assert.equal(loop.length, 12);
+  assert.ok(lengthM > 400);
+}
+
 console.log('osm-test: all assertions passed');

@@ -14,12 +14,12 @@ export const VENUES = [
   { id: 'monza', name: 'Autodromo Nazionale Monza', discipline: 'road', bbox: [45.609, 9.275, 45.635, 9.302], envPad: 400, layout: 'Monza|Grand Prix|GP' },
   { id: 'silverstone', name: 'Silverstone Circuit', discipline: 'road', bbox: [52.062, -1.032, 52.084, -1.004], envPad: 400, layout: 'Grand Prix|GP' },
   { id: 'spa', name: 'Circuit de Spa-Francorchamps', discipline: 'road', bbox: [50.424, 5.956, 50.450, 5.984], envPad: 400 },
-  { id: 'monaco', name: 'Circuit de Monaco', discipline: 'street', bbox: [43.729, 7.416, 43.743, 7.434], envPad: 300, layout: 'Monaco' },
+  { id: 'monaco', name: 'Circuit de Monaco', discipline: 'street', bbox: [43.729, 7.416, 43.743, 7.434], envPad: 300, rel: 148194, layout: 'Monaco' },
   { id: 'suzuka', name: 'Suzuka Circuit', discipline: 'road', bbox: [34.836, 136.525, 34.852, 136.548], envPad: 400, layout: 'Grand Prix|Full|Suzuka' },
-  { id: 'lemans', name: 'Circuit de la Sarthe', discipline: 'road', bbox: [47.926, 0.194, 47.968, 0.244], envPad: 400, layout: '24|Sarthe|Mans' },
+  { id: 'lemans', name: 'Circuit de la Sarthe', discipline: 'road', bbox: [47.926, 0.194, 47.968, 0.244], envPad: 400, rel: 2126739, layout: '24|Sarthe|Mans' },
   { id: 'sebring', name: 'Sebring International Raceway', discipline: 'road', bbox: [27.444, -81.362, 27.464, -81.338], envPad: 400 },
   { id: 'daytonarc', name: 'Daytona Road Course', discipline: 'road', bbox: [29.176, -81.080, 29.195, -81.058], envPad: 400, rel: 5254136, layout: 'Road|24|Rolex|RC' },
-  { id: 'longbeach', name: 'Long Beach Street Circuit', discipline: 'street', bbox: [33.758, -118.202, 33.770, -118.183], envPad: 300, layout: 'Long Beach' },
+  { id: 'longbeach', name: 'Long Beach Street Circuit', discipline: 'street', bbox: [33.758, -118.202, 33.770, -118.183], envPad: 300, rel: 18052024, layout: 'Long Beach' },
   { id: 'roadamerica', name: 'Road America', discipline: 'road', bbox: [43.788, -88.006, 43.809, -87.982], envPad: 400 },
   { id: 'indy', name: 'Indianapolis Motor Speedway', discipline: 'oval', bbox: [39.779, -86.254, 39.812, -86.216], envPad: 400, rel: 20573682, layout: 'Speedway|Oval' },
   { id: 'iowa', name: 'Iowa Speedway', discipline: 'oval', bbox: [41.670, -93.020, 41.680, -93.008], envPad: 350 },
@@ -104,7 +104,9 @@ export function isTrackWayCandidate(way) {
 }
 
 export function selectTrackWays(idx, { relId = null, layout = null, discipline = 'road' } = {}) {
-  const circuitRels = idx.relations.filter(r => r.tags?.type === 'circuit' || r.tags?.highway === 'raceway');
+  const circuitRels = idx.relations.filter(
+    r => r.tags?.type === 'circuit' || r.tags?.highway === 'raceway' || r.tags?.route === 'raceway' || (r.tags?.type === 'route' && r.tags?.sport === 'motor')
+  );
   let chosenRel = null;
 
   if (relId != null) {
@@ -203,6 +205,23 @@ export function extractPrimaryLoopFromGraph(wayList, nodes) {
     ...closedWays.map(w => w.nodes.slice(0, -1)),
     ...stitched.loops,
   ];
+
+  if (candidates.length === 0) {
+    for (const chain of stitched.openChains) {
+      if (chain.length < 10) continue;
+      const head = nodes.get(chain[0]), tail = nodes.get(chain[chain.length - 1]);
+      if (!head || !tail) continue;
+      const gap = distMeters(head, tail, head.lat);
+      if (gap <= 50) {
+        let len = gap;
+        for (let i = 0; i < chain.length - 1; i++) {
+          const a = nodes.get(chain[i]), b = nodes.get(chain[i + 1]);
+          if (a && b) len += distMeters(a, b, a.lat);
+        }
+        if (len >= 400) candidates.push(chain);
+      }
+    }
+  }
 
   if (candidates.length === 0) {
     const adj = new Map();
@@ -516,14 +535,31 @@ export function pruneEnvironment(features, trackPts, { minBuildingArea = 40, far
   });
 }
 
+async function fetchRelationFull(cacheDir, cacheKey, relId, refresh = false) {
+  mkdirSync(cacheDir, { recursive: true });
+  const cachePath = join(cacheDir, `${cacheKey}.json`);
+  if (!refresh && existsSync(cachePath)) {
+    return JSON.parse(readFileSync(cachePath, 'utf8'));
+  }
+  const res = await fetch(`https://api.openstreetmap.org/api/0.6/relation/${relId}/full.json`, {
+    headers: { 'User-Agent': 'Redline-OSM-Importer/1.0' },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from OSM relation/${relId}/full.json`);
+  const data = await res.json();
+  writeFileSync(cachePath, JSON.stringify(data), 'utf8');
+  return data;
+}
+
 async function processVenue(v, opts) {
   const [s, w, n, e] = v.bbox;
-  const trackQuery = `[out:json][timeout:45];(way["highway"="raceway"](${s},${w},${n},${e});relation["type"="circuit"](${s},${w},${n},${e});relation["highway"="raceway"](${s},${w},${n},${e});way["sport"="karting"](${s},${w},${n},${e});way["leisure"="track"]["sport"~"kart|motor"](${s},${w},${n},${e}););(._;>;);out body;`;
-  const trackData = await fetchOverpass(opts.cacheDir, `raw-${v.id}-track`, trackQuery, opts.refresh);
-  const idx = indexElements(trackData);
-
   const relId = opts.relId ?? v.rel ?? null;
   const layout = opts.layout ?? v.layout ?? null;
+  const trackQuery = `[out:json][timeout:45];(way["highway"="raceway"](${s},${w},${n},${e});relation["type"="circuit"](${s},${w},${n},${e});relation["highway"="raceway"](${s},${w},${n},${e});relation["route"="raceway"](${s},${w},${n},${e});relation["type"="route"]["sport"="motor"](${s},${w},${n},${e});way["sport"="karting"](${s},${w},${n},${e});way["leisure"="track"]["sport"~"kart|motor"](${s},${w},${n},${e}););(._;>;);out body;`;
+  const trackData = relId != null
+    ? await fetchRelationFull(opts.cacheDir, `raw-${v.id}-track`, relId, opts.refresh)
+    : await fetchOverpass(opts.cacheDir, `raw-${v.id}-track`, trackQuery, opts.refresh);
+  const idx = indexElements(trackData);
   const { ways: selectedWays, selectionSource, chosenRel } = selectTrackWays(idx, {
     relId,
     layout,

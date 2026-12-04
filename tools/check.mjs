@@ -206,13 +206,13 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   assert.ok(res.seasonsDone === 1 && res.bonusCash > 0 && res.bonusFame > 0);
 }
 
-// Batch 1 OSM circuits: pts, env, finite geo(t), and deterministic race completion
+// All 18 OSM circuits: pts, env, finite geo(t), and deterministic race completion
 {
-  const BATCH1 = ['riverside', 'hillcrest', 'indy', 'iowa', 'bristol', 'martinsville', 'daytona', 'talladega', 'daytonarc'];
-  for (let idx = 0; idx < BATCH1.length; idx++) {
-    const id = BATCH1[idx];
-    const t = TRACKS[id];
-    assert.ok(t, `Missing track ${id}`);
+  const tracks = Object.values(TRACKS);
+  assert.equal(tracks.length, 18, 'expected 18 tracks in TRACKS');
+  for (let idx = 0; idx < tracks.length; idx++) {
+    const t = tracks[idx];
+    const id = t.id;
     assert.ok(Array.isArray(t.pts) && t.pts.length >= 20, `${id} must have t.pts array with >= 20 points`);
     for (const [x, y] of t.pts) {
       assert.ok(Number.isFinite(x) && Number.isFinite(y), `${id} pts must be finite`);
@@ -226,7 +226,7 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
     assert.ok(G.N >= 80, `${id} G.N must be >= 80`);
     for (const b of G.bounds) assert.ok(Number.isFinite(b), `${id} G.bounds must be finite`);
 
-    const tier = t.type === 'kart' ? TIER.kart : t.type === 'oval' ? (id === 'indy' ? TIER.indy : TIER.cup) : TIER.gt3;
+    const tier = t.type === 'kart' ? TIER.kart : t.type === 'oval' ? (id === 'indy' ? TIER.indy : TIER.cup) : t.type === 'street' ? TIER.f2 : TIER.gt3;
     let seed = (idx + 1) * 313;
     const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
     const st = playerStats(tier, {});
