@@ -187,6 +187,13 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
           </div>
           <button class="btn" id="box">Box this lap</button>
         </div>
+        <div class="ctl" id="speedrow">
+          <div class="seg" role="group" aria-label="Simulation speed">
+            <button class="btn" data-speed="1">1×</button><button class="btn" data-speed="2">2×</button><button class="btn" data-speed="5">5×</button><button class="btn" data-speed="10">10×</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="autoslow"> Auto-slow</label>
+          <span class="polnote" id="slownote" hidden></span>
+        </div>
         <div class="ctl">
           <span class="ctl" id="autorow">
             <label class="chk"><input type="checkbox" id="auto"> Auto-pit at</label>
@@ -212,7 +219,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
           <div class="stat"><small id="s-sysl">Top speed</small><b class="num" id="s-sys">–</b></div>
           <div class="stat"><small>Pace vs field</small><b class="num" id="s-pace">–</b></div>
         </div>
-        <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
+        <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, [ · ] for speed, B to box, F to follow, Space to start.</p>
       </div>
     </section>
     <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>
@@ -237,7 +244,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
     <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
   </div>
 </main>
-<footer><span>Prototype v0.5 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<footer><span>Prototype v0.5 · circuit layouts from OpenStreetMap · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
 <div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/main.js"></script>

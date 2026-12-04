@@ -1,11 +1,11 @@
 // Game shell: economy, saving, race lifecycle and UI. Simulation lives in sim.js, drawing in render.js.
 import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
-import { newRace, grid, step, standings, raceLaps } from './sim.js';
+import { newRace, grid, step, standings, raceLaps, lapTime, isExciting } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
 import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
-import { nodeCost, lapMoney, finishMoney } from './economy.js';
+import { nodeCost, lapMoney, finishMoney, sectorMoney } from './economy.js';
 import { DEFAULT_POLICY, createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
 
@@ -26,7 +26,7 @@ const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, round: {}, unlocked: ['kart'], lv: {}, ballast: {},
   policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, simSpeed: 1, autoSlow: true, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 let S = fresh(), migrated = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
@@ -49,6 +49,7 @@ try {
   }
   if (!TIER[S.tier]) S.tier = 'kart';
 } catch (e) { }
+S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
 
 /* ---------- derived ---------- */
@@ -85,7 +86,8 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
-let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = 1, raceClean = true;
+const SPEEDS = [1, 2, 5, 10];
+let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
 
 function aiField() {
   return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
@@ -99,7 +101,7 @@ function setupRace() {
   const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
   R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
-  phase = 'grid'; playerDnfT = 0; raceClean = true; feed = []; floaters = [];
+  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
   view.setTrack(tr); view.resetFx();
   showOv('grid'); renderGrid(); hud();
 }
@@ -114,11 +116,11 @@ function log(text, mine) {
 function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
-    if (e.type === 'lap' && me) {
-      const base = lapPrize(R.laps), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
+    if ((e.type === 'sector' || e.type === 'lap') && me) {
+      const base = sectorMoney(tier(), R.laps, mult()), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
       if (sb > 0) renderSponsor();
-      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+' + usd(g), t: 0 });
-      const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt;
+      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: (e.type === 'sector' ? `S${e.sector} ` : '') + '+' + usd(g), t: 0 });
+      if (e.type === 'lap') { const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt; }
     } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
@@ -190,7 +192,7 @@ function away(sec) {
   sec = Math.min(sec, 8 * 3600);
   const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
   let pos = 1; for (let k = 0; k < 9; k++) if (1.06 - .155 * k / 9 > eff) pos++; // the graded AI field
-  const races = sec / (laps * tr.base * 1.12 / Math.max(.6, eff) + 20), whole = Math.floor(races), pts = PTS[pos - 1] || 0;
+  const races = sec / (laps * lapTime(t, tr) * 1.12 / Math.max(.6, eff) + 20), whole = Math.floor(races), pts = PTS[pos - 1] || 0;
   let cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
   if (whole > 0) {
     const off = advanceOffline(S, t, team(), whole, pos, laps * lapPrize(laps) * .5, t.purse * mult() * .5, Math.random);
@@ -217,7 +219,7 @@ function renderGrid() {
   if (t.feat.bop) rules.push(`Your success ballast: ${ballastN()} (${(ballastN() * 1.2).toFixed(1)}% slower).`);
   const ssn = seasonOf(t.id);
   $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Season ${ssn.num} · Round ${ssn.round + 1}/${ssn.total}</small><h3>${esc(tr.n)}</h3>
-  <p>${esc(tr.loc)} · ${laps} laps · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
+  <p>${esc(tr.loc)} · ${laps} laps · ~${secs(lapTime(t, tr))}/lap · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
   <label class="sel">Circuit <select id="trk">${t.tracks.map(id => `<option value="${id}"${id === tr.id ? ' selected' : ''}>${esc(TRACKS[id].n)}</option>`).join('')}</select></label>
   <p class="hint">Purse: ${usd(racePrize(1, false))} to win, ${usd(racePrize(3, false))} for P3, ${usd(racePrize(6, false))} for P6, ${usd(racePrize(10, false))} for P10, plus ${usd(lapPrize(laps))} a lap.</p>
   <p class="hint">${character(tr)}</p>
@@ -285,7 +287,10 @@ $('garage').addEventListener('click', e => {
 });
 
 /* ---------- static UI ---------- */
+function setSimSpeed(v) { speed = S.simSpeed = SPEEDS.includes(v) ? v : 1; slowHold = 0; slowReason = ''; save(); hud(); }
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.mode; hud(); }));
+document.querySelectorAll('[data-speed]').forEach(b => b.addEventListener('click', () => setSimSpeed(+b.dataset.speed)));
+$('autoslow').addEventListener('change', e => { S.autoSlow = e.target.checked; if (!S.autoSlow) { slowHold = 0; slowReason = ''; } save(); hud(); });
 document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
 const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitT > 0 || me.done) return; me.pitReq = !me.pitReq; hud(); };
 $('box').addEventListener('click', toggleBox);
@@ -320,6 +325,7 @@ document.addEventListener('keydown', e => {
   if (k === '1') S.mode = 'conserve'; else if (k === '2') S.mode = 'normal'; else if (k === '3') S.mode = 'push';
   else if (k === 'b') toggleBox();
   else if (k === 'f') view.setFollow(!view.getCam().follow);
+  else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
   hud();
@@ -399,7 +405,7 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
+  S = fresh(); speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
 function syncControls() {
   const p = policyOf(S.tier);
@@ -407,6 +413,8 @@ function syncControls() {
   $('scpit').checked = p.scPit; $('scthr').value = p.scWear; $('scthrv').textContent = p.scWear + '%';
   $('pushlast').value = String(p.pushLast); $('conswear').value = String(p.conserveWear);
   $('astart').checked = S.autoStart;
+  $('autoslow').checked = S.autoSlow;
+  document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
 }
 
 // developer panel: open the page with #dev
@@ -440,6 +448,9 @@ function hud() {
   $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
   $('tpct').textContent = Math.round(life * 100) + '%';
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
+  document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
+  const sn = $('slownote'), slowing = racing && !(me.out && playerDnfT <= 0) && S.autoSlow && speed > 1 && slowHold > 0;
+  sn.hidden = !slowing; if (slowing) sn.textContent = `1× · ${slowReason}`;
   const box = $('box');
   box.disabled = !t.pits || !racing || me.pitT > 0 || me.done;
   box.textContent = !t.pits ? 'No pit stops here' : me.pitT > 0 ? `In the pits ${me.pitT.toFixed(1)}s` : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap';
@@ -483,18 +494,36 @@ function hud() {
 /* ---------- loop ---------- */
 let lt = performance.now(), acc = 0;
 function loop(now) {
-  const rawDt = Math.min(.1, (now - lt) / 1000);
+  const rawDt = Math.min(.1, (now - lt) / 1000); lt = now;
   if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
-  const dt = rawDt * speed * (R && R.cars[0].out && phase === 'racing' && playerDnfT <= 0 ? 4 : 1); lt = now;
+  let effSpeed = speed;
+  if (phase === 'racing') {
+    if (R.cars[0].out && playerDnfT <= 0) effSpeed = Math.max(speed, 4);
+    else if (S.autoSlow && speed > 1) {
+      const pre = isExciting(R);
+      if (pre) { slowHold = 2.5; slowReason = pre; }
+      else if (slowHold > 0) slowHold = Math.max(0, slowHold - rawDt);
+      if (slowHold > 0) effSpeed = 1;
+    }
+  }
+  const dt = rawDt * effSpeed;
   if (phase === 'lights') {
-    lightT += dt;
+    lightT += rawDt;
     const n = Math.min(5, Math.floor(lightT / .55) + 1);
     document.querySelectorAll('#ov-lights i').forEach((l, i) => l.classList.toggle('on', i < n && lightT < goAt));
     if (lightT >= goAt) { phase = 'racing'; R.state = 'racing'; setTimeout(() => { if (phase !== 'grid') showOv(null); }, 450); }
   }
-  if (phase === 'racing') { syncPlayer(); const evs = step(R, dt, Math.random); handle(evs); view.onEvents(evs, R); }
-  if (phase === 'done' && S.autoStart) { doneT -= dt; if (doneT <= 0) { setupRace(); startRace(); } }
-  for (const f of floaters) f.t += dt / speed; floaters = floaters.filter(f => f.t < 1.4);
+  if (phase === 'racing') {
+    syncPlayer();
+    const evs = step(R, dt, Math.random);
+    if (S.autoSlow && speed > 1 && !(R.cars[0].out && playerDnfT <= 0)) {
+      const post = isExciting(R, evs);
+      if (post) { slowHold = 2.5; slowReason = post; }
+    }
+    handle(evs); view.onEvents(evs, R);
+  }
+  if (phase === 'done' && S.autoStart) { doneT -= rawDt; if (doneT <= 0) { setupRace(); startRace(); } }
+  for (const f of floaters) f.t += rawDt; floaters = floaters.filter(f => f.t < 1.4);
   view.draw(R, tier().car, floaters, rawDt);
   if (R) {
     const tgt = R.cars[view.getCam().targetId] || R.cars[0];
@@ -502,7 +531,7 @@ function loop(now) {
     $('t-brk').style.width = Math.round((tgt.in?.brk || 0) * 100) + '%';
     $('t-str').style.left = (50 + (tgt.in?.str || 0) * 44) + '%';
   }
-  acc += dt / speed; if (acc > .2) { acc = 0; hud(); }
+  acc += rawDt; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);
 }
