@@ -108,12 +108,18 @@ export const ARCHETYPES = {
 const clamp01 = v => Math.max(.2, Math.min(1, v));
 export function driverTraits(tier, st, arch = 'Balanced', rng = Math.random) {
   const a = ARCHETYPES[arch] || ARCHETYPES.Balanced, d = (tier?.depth || 0) * .06;
+  const skill = clamp01(.45 + d + (st.craft || .5) * .35 + a.skill);
+  const composure = clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure);
+  const patBias = arch === 'Smooth' ? .14 : arch === 'Aggressive' ? -.14 : arch === 'Late Braker' ? -.08 : arch === 'Rookie' ? -.06 : 0;
+  const conBias = arch === 'Smooth' ? .08 : arch === 'Rookie' ? -.10 : 0;
   return {
     arch,
-    skill: clamp01(.45 + d + (st.craft || .5) * .35 + a.skill),
+    skill,
     braking: clamp01(.5 + d + (1 - (st.safe || 1) * .35) * .25 + a.braking),
     aggression: clamp01(.45 + (st.craft || .5) * .25 + a.aggression),
-    composure: clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure),
+    composure,
+    patience: clamp01(.35 + composure * .45 + patBias),
+    consistency: clamp01(.32 + skill * .42 + composure * .24 + conBias),
     lineBias: (rng() - .5) * .24,
   };
 }

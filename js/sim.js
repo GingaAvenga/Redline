@@ -36,8 +36,9 @@ function mkCar(o, me, id, st) {
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null,
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
     vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
-    latV: 0, defT: 0, defSide: 0, diveT: 0, diveCool: 0, rubCool: 0, draftT: 0,
-    drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, lineBias: 0 },
+    latV: 0, defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, draftT: 0,
+    intent: 'CLEAN_AIR', intentT: 0, reactT: 0,
+    drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 },
     rivalId: o.rivalId || null, policy: null,
     x: 0, y: 0, theta: 0, vx: 0, vy: 0, omega: 0, segIdx: 0,
     vLon: 0, vLat: 0, beta: 0, axLon: 0, frontSat: 0, rearSat: 0, surface: 'asphalt',
@@ -52,7 +53,7 @@ export function newRace(tier, track, player, ai, rng) {
   const G = geo(track), laps = raceLaps(tier, track), dim = CAR[tier.car] || { lm: 4.8, w: .45 };
   const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const base = lapTime(tier, track), k = tier.vmax / 3.6, rateScale = Math.min(1, track.base / base);
-  const R = { tier: tier.id, track: track.id, carKind: tier.car, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh: buildSpec(tier),
     wall: track.type === 'street' ? G.hw * 1.06 : track.type === 'oval' ? G.hw * 1.08 : G.hw * 1.34, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
@@ -175,6 +176,8 @@ function sub(R, h, rng, ev) {
       continue;
     }
     if (c.spinT > 0) c.spinT -= h;
+    if (c.intentT > 0) c.intentT = Math.max(0, c.intentT - h);
+    if (c.reactT > 0) c.reactT = Math.max(0, c.reactT - h);
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     // target speed: corner profile × car pace × tires × line penalty × boosts
@@ -236,15 +239,33 @@ function sub(R, h, rng, ev) {
         else { const q = c.scAhead; if (q) vd = Math.min(vd, Math.max(0, q.v + (gapOf(R, q, c) - R.L * 2) * 1.5)); }
       }
       if (c.back > 0) vd *= .9;
+      if (c.intent === 'SWITCHBACK') vd *= .95;
+      // Lower-consistency drivers occasionally miss a braking point slightly under pressure
+      const underPressure = c.mode === 'push' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING';
+      if (underPressure && (c.drv?.consistency ?? .6) < .75 && G.cn[idx(G, c.s + R.L * 3)] > .25 && rng() < (1 - (c.drv?.consistency ?? .6)) * .08) {
+        vd *= 1.06;
+      }
+      // Predictive braking: project nearby cars forward along s
+      const aSafe = Math.max(4, (R.veh.mu || 1.2) * 9.81 * 0.72);
+      const lap1 = c.p < 0.35;
+      const hairpin = G.cn[c.segIdx] > 0.45 || G.cn[idx(G, c.s + R.L * 3)] > 0.45;
+      const buf = R.L * (lap1 ? 1.85 : hairpin ? 1.45 : 1.15);
       let bg = 1e9, blk = null;
-      for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
+      for (const o of act) {
+        if (o === c) continue;
+        const g = gapOf(R, o, c);
+        if (g > 0 && g < R.L * 7 && g < bg && Math.abs(o.d - c.d) < R.W * 1.12) { bg = g; blk = o; }
+      }
       if (blk) {
+        const stopDist = c.v > blk.v ? (c.v * c.v - blk.v * blk.v) / (2 * aSafe) : 0;
+        const dynGap = stopDist + buf;
         if (blk.v < 3.0 && c.recState === 'NORMAL') {
           c.tgt = blk.d >= 0 ? Math.max(-lim, blk.d - R.W * 1.6) : Math.min(lim, blk.d + R.W * 1.6);
           const minPass = bg < R.L * 1.02 ? 0 : 6.0;
           vd = Math.min(vd, Math.max(minPass, blk.v + (bg - R.L * 1.15) * 2.5));
-        } else {
-          vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
+        } else if (bg < dynGap) {
+          const safeV = Math.max(0, blk.v + (bg - buf) * (lap1 || hairpin ? 1.8 : 2.3));
+          vd = Math.min(vd, safeV);
         }
       }
 
@@ -267,7 +288,19 @@ function sub(R, h, rng, ev) {
         c.in.brk = 0;
       } else {
         c.in.thr = 0;
-        c.in.brk = clamp(-vErr / Math.max(2.5, R.k * 0.08), 0, 1);
+        // Threshold braking: modulate around peak grip just below frontSat = 1.0
+        const rawDemand = clamp(-vErr / Math.max(2.5, R.k * 0.08), 0, 1);
+        const gripEst = (1 - tireLoss(c.wear) * 0.5) * (c.surface !== 'asphalt' ? 0.72 : 1.0);
+        const tierPrec = clamp((R.tierDepth || 0) / 5, 0, 1);
+        const drvPrec = clamp(((c.drv?.skill ?? .6) + (c.drv?.braking ?? .6) + (c.drv?.consistency ?? .6)) / 3, 0.2, 1);
+        const prec = 0.45 * tierPrec + 0.55 * drvPrec;
+        const press = (c.mode === 'push' ? 0.14 : 0) + (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING' ? 0.08 : 0);
+        const overshoot = (1 - prec) * (0.28 + press * 1.4);
+        const sat = c.frontSat || 0;
+        let peakBrk = rawDemand * clamp(0.86 + prec * 0.10, 0.78, 0.96) * clamp(gripEst, 0.65, 1.0);
+        if (sat > 0.92) peakBrk *= clamp(1 - (sat - 0.92) * (1.6 + prec * 1.4), 0.55, 1.0);
+        if (rng() < overshoot * 0.35 && rawDemand > 0.55) peakBrk = Math.min(1.0, peakBrk + 0.18 + overshoot * 0.25);
+        c.in.brk = clamp(peakBrk, 0, 1);
       }
       if (c.in.thr > 0 && (c.rearSat || 0) > 0.92) {
         c.in.thr *= clamp(1 - 0.55 * (c.rearSat - 0.92) / 0.25, 0.35, 1);
@@ -449,8 +482,8 @@ function sub(R, h, rng, ev) {
 
     if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + Math.max(0, deltaS) / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
 
-    // 4. Emit lockup on front tire saturation
-    if (c.frontSat >= 0.98 && c.in.brk > 0.65 && c.lockT <= 0 && R.sc <= 0) {
+    // 4. Emit lockup on genuine front tire saturation
+    if (c.frontSat >= 1.0 && c.in.brk > 0.55 && c.lockT <= 0 && R.sc <= 0) {
       c.lockT = 0.6;
       c.wear = Math.min(1, c.wear + 0.006);
       ev.push({ type: 'lockup', c, s: c.s, d: c.d });
@@ -471,40 +504,31 @@ function sub(R, h, rng, ev) {
 // Decide where on the track to be: racing line, a passing lane, or making room.
 function think(R, c, act, rng, lim) {
   const G = R.G;
-  if (c.spinT > 0) { c.tgt = Math.sign(c.d || 1) * lim; return; }
+  if (c.spinT > 0) { c.intent = 'AVOIDING'; c.tgt = Math.sign(c.d || 1) * lim; return; }
   const look = c.s + R.L * (2.6 + c.drv.skill * 1.2);
   let tgt = lineAt(G, look) + (G.cn[idx(G, look)] > 0.2 ? c.drv.lineBias * G.hw : 0);
-  let A = null, ag = 1e9, lapper = false; c.threat = false;
+  let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);
     if (g > 0 && g < R.L * 6 && g < ag && Math.abs(o.d - c.d) < R.W * 2) { A = o; ag = g; }
+    if (g > 0 && g < R.L * 5.5 && g < hg && (o.spinT > 0 || o.recState === 'OUT_OF_CONTROL' || o.recState === 'RECOVERING' || o.v < 6)) { haz = o; hg = g; }
     if (g < 0 && g > -R.L * 4) { if (o.p > c.p + .5) lapper = true; if (-g < R.L * 2.5 && o.p < c.p + .5) c.threat = true; }
   }
   c.ahead = A; c.aheadGap = ag;
   const agg = modeAgg(c);
+  const pat = c.drv?.patience ?? .6;
   let apex = 0, best = .2;
   for (let k = 1; k <= 9; k++) { const s = c.s + R.L * k, j = idx(G, s); if (G.cn[j] > best) { best = G.cn[j]; apex = lineAt(G, s); } }
-  if (lapper && R.sc <= 0) tgt = (lineAt(G, look) > 0 ? -1 : 1) * lim * .9; // blue flag: move off the line
-  else if (R.sc > 0) { /* no overtaking under the safety car */ }
-  else if (A && (c.vFree > A.v * 1.003 || ag < R.L * 1.5 || A.spinT > 0) && (A.spinT > 0 || rng() < .25 + c.st.craft * .45 + agg * .25)) {
-    const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
-    if (opts.length) {
-      const goal = apex ? Math.sign(apex) * lim : c.d;
-      tgt = opts.sort((x, y) => Math.abs(x - goal) - Math.abs(y - goal))[0];
-    }
-    if (!R.oval && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
-      const diveChance = (agg * .55 + (c.drv.arch === 'Late Braker' ? .25 : 0)) * (1 - c.wear * .5);
-      if (rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
-    }
-  } else if (c.threat && best > .22 && !A) {
-    if (c.defT <= 0 && rng() < agg * (.35 + c.st.craft * .35)) {
-      c.defSide = Math.sign(apex || lineAt(G, look) || 1);
-      c.defT = 1.6;
-    }
-    if (c.defT > 0) tgt = c.defSide * lim * .72;
+  if (!c.threat || best <= .15) c.defMoved = false;
+
+  // Sudden-event reaction buffer (120-250ms scaled by skill)
+  const sudden = haz || (A && (A.lockT > 0 || A.intent === 'DEFENDING'));
+  if (sudden && c.intent !== 'AVOIDING' && c.reactT <= 0) {
+    c.reactT = 0.25 - 0.13 * (c.drv?.skill ?? .6);
   }
-  // leave a car's width to anyone alongside; if there's no room left, back out
+
+  // Check lateral overlap first for SIDE_BY_SIDE discipline
   let lo = -lim, hi = lim, beside = false;
   for (const o of act) {
     if (o === c) continue;
@@ -513,6 +537,77 @@ function think(R, c, act, rng, lim) {
     if (g > 0) beside = true;
     if (o.d >= c.d) hi = Math.min(hi, o.d - R.W * 1.12); else lo = Math.max(lo, o.d + R.W * 1.12);
   }
+
+  if (haz && c.reactT <= 0) {
+    const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
+    tgt = leftClr >= rightClr ? Math.max(-lim, haz.d - R.W * 1.8) : Math.min(lim, haz.d + R.W * 1.8);
+    c.intent = 'AVOIDING';
+    c.intentT = 0.22;
+  } else if (beside) {
+    c.intent = 'SIDE_BY_SIDE';
+    c.intentT = 0.15;
+  } else if (lapper && R.sc <= 0) {
+    tgt = (lineAt(G, look) > 0 ? -1 : 1) * lim * .9; // blue flag: move off the line
+    c.intent = 'CLEAN_AIR';
+  } else if (R.sc > 0) {
+    c.intent = 'CLEAN_AIR'; // no overtaking under the safety car
+  } else if (c.intentT <= 0) {
+    c.intentT = 0.15 + rng() * 0.10;
+    if (A && ag < R.L * 6) {
+      const defWide = A.intent === 'DEFENDING' || A.defT > 0 || (best > .25 && Math.abs(A.d - apex) > R.W * 0.9);
+      if (defWide && best > .22 && ag < R.L * 3.0) {
+        c.intent = 'SWITCHBACK';
+        tgt = apex ? Math.sign(apex) * lim * .65 : lineAt(G, look);
+      } else if (best <= .22 && ag > R.L * 1.6 && c.vFree <= A.v * 1.015) {
+        c.intent = 'DRAFTING';
+        tgt = A.d;
+      } else if (c.vFree > A.v * 1.003 || ag < R.L * 1.8) {
+        const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
+        if (opts.length) {
+          const goal = apex ? Math.sign(apex) * lim : c.d;
+          tgt = opts.sort((x, y) => Math.abs(x - goal) - Math.abs(y - goal))[0];
+          const insideSign = Math.sign(apex || lineAt(G, look) || 1);
+          if (best <= .22) c.intent = 'PEEKING';
+          else c.intent = Math.sign(tgt) === insideSign ? 'ATTACK_INSIDE' : 'ATTACK_OUTSIDE';
+        } else {
+          c.intent = 'DRAFTING';
+        }
+        if (!R.oval && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
+          const diveChance = (agg * .50 + (c.drv?.skill ?? .6) * .15 + (c.drv.arch === 'Late Braker' ? .22 : 0) - pat * .20) * (1 - c.wear * .5);
+          if (opts.length && rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
+        }
+      } else {
+        c.intent = 'DRAFTING';
+      }
+    } else if (c.threat && best > .22 && !A) {
+      if (!c.defMoved && c.defT <= 0 && rng() < agg * (.35 + c.st.craft * .35)) {
+        c.defSide = Math.sign(apex || lineAt(G, look) || 1);
+        c.defT = 1.6;
+        c.defMoved = true;
+      }
+      if (c.defT > 0) {
+        tgt = c.defSide * lim * .72;
+        c.intent = 'DEFENDING';
+      } else {
+        c.intent = 'CLEAN_AIR';
+      }
+    } else {
+      c.intent = 'CLEAN_AIR';
+    }
+  } else if (c.intent === 'DEFENDING' && c.defT > 0) {
+    tgt = c.defSide * lim * .72;
+  } else if (c.intent === 'DRAFTING' && A) {
+    tgt = A.d;
+  } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE') && A) {
+    const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
+    if (opts.length) {
+      const goal = apex ? Math.sign(apex) * lim : c.d;
+      tgt = opts.sort((x, y) => Math.abs(x - goal) - Math.abs(y - goal))[0];
+    }
+  } else if (c.intent === 'SWITCHBACK') {
+    tgt = apex ? Math.sign(apex) * lim * .65 : lineAt(G, look);
+  }
+
   if (lo > hi) { c.tgt = c.d; c.back = .5; return; }
   // squeezed on the outside into a corner while not ahead: lift and tuck in behind
   if ((tgt < lo || tgt > hi) && beside && G.cn[idx(G, c.s + R.L * 2)] > .3 && rng() > c.st.craft * (c.mode === 'conserve' ? .6 : 1)) c.back = .4;
