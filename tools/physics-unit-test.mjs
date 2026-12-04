@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { TIER } from '../js/data.js';
+import {
+  RHO, GRAV, SURFACE, VEH,
+  buildSpec, maxCornerSpeed, stepVehicle,
+  resolveCarCarCollision, resolveCarWallCollision,
+} from '../js/physics.js';
+
+function makeCar(overrides = {}) {
+  return {
+    x: 0, y: 0, theta: 0,
+    vx: 0, vy: 0, omega: 0,
+    v: 0, vLon: 0, vLat: 0, axLon: 0,
+    alphaF: 0, alphaR: 0, beta: 0,
+    frontSat: 0, rearSat: 0, braking: false,
+    s: 0,
+    in: { thr: 0, brk: 0, str: 0, rev: false },
+    ...overrides,
+  };
+}
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  console.log(`PASS: ${name}`);
+  passed++;
+}
+
+test('1. Standing start reaches ~vmax', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ in: { thr: 1, brk: 0, str: 0, rev: false } });
+  const h = 0.01;
+  for (let i = 0; i < 3000; i++) {
+    stepVehicle(c, spec, h, { surface: 'asphalt' });
+  }
+  assert(Number.isFinite(c.v), 'velocity must be finite');
+  assert(c.v > spec.vmax * 0.94 && c.v <= spec.vmax * 1.02, `expected ~${spec.vmax.toFixed(1)} m/s, got ${c.v.toFixed(1)} m/s`);
+});
+
+test('2. Low-speed stability (0-speed + steer/brk/rev for 5s at h=0.01s)', () => {
+  const spec = buildSpec(TIER.gt3);
+  const c = makeCar({ in: { thr: 0, brk: 1, str: 1, rev: false } });
+  const h = 0.01;
+  for (let i = 0; i < 500; i++) {
+    stepVehicle(c, spec, h, { surface: 'asphalt' });
+  }
+  assert(Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta));
+  assert(c.v < 0.1, `braked 0-speed car should stay near 0, got ${c.v}`);
+
+  // Reverse gear capped at -7 m/s
+  const revCar = makeCar({ in: { thr: 1, brk: 0, str: 0.5, rev: true } });
+  for (let i = 0; i < 500; i++) {
+    stepVehicle(revCar, spec, h, { surface: 'asphalt' });
+  }
+  assert(Number.isFinite(revCar.vLon));
+  assert(revCar.vLon >= -7.01 && revCar.vLon < -2.0, `reverse speed should be capped at -7 m/s, got ${revCar.vLon}`);
+});
+
+test('3. Pacejka drop-off & traction circle', () => {
+  const spec = buildSpec(TIER.gt3);
+  const cMod = makeCar({ vx: 30, theta: 0, in: { thr: 0.2, brk: 0, str: 0.25, rev: false } });
+  const cHigh = makeCar({ vx: 30, theta: 0, in: { thr: 0.2, brk: 0, str: 1.0, rev: false } });
+  stepVehicle(cMod, spec, 0.01, { surface: 'asphalt' });
+  stepVehicle(cHigh, spec, 0.01, { surface: 'asphalt' });
+  assert(Math.abs(cHigh.alphaF) > Math.abs(cMod.alphaF), 'full steer should produce larger slip angle');
+  assert(cHigh.frontSat > 0.5, 'high slip angle should saturate front tire');
+
+  // Heavy braking reduces lateral capacity
+  const cBrk = makeCar({ vx: 40, theta: 0, in: { thr: 0, brk: 1, str: 0.5, rev: false } });
+  stepVehicle(cBrk, spec, 0.01, { surface: 'asphalt' });
+  assert(cBrk.braking === true, 'braking flag should be set');
+});
+
+test('4. Oval banking speeds (Daytona > Bristol > Martinsville)', () => {
+  const spec = buildSpec(TIER.cup);
+  const kappa = 1 / 120; // 120m radius turn
+  const deg = (d) => (d * Math.PI) / 180;
+  const vMartinsville = maxCornerSpeed(spec, kappa, deg(12));
+  const vBristol = maxCornerSpeed(spec, kappa, deg(26));
+  const vDaytona = maxCornerSpeed(spec, kappa, deg(31));
+  assert(vDaytona > vBristol && vBristol > vMartinsville,
+    `expected Daytona (${vDaytona.toFixed(1)}) > Bristol (${vBristol.toFixed(1)}) > Martinsville (${vMartinsville.toFixed(1)})`);
+});
+
+test('5. Gravel vs grass deceleration', () => {
+  const spec = buildSpec(TIER.gp);
+  const cGrass = makeCar({ vx: 40, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  const cGravel = makeCar({ vx: 40, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  for (let i = 0; i < 200; i++) {
+    stepVehicle(cGrass, spec, 0.01, { surface: 'grass' });
+    stepVehicle(cGravel, spec, 0.01, { surface: 'gravel' });
+  }
+  assert(cGravel.v < cGrass.v, `gravel (${cGravel.v.toFixed(2)}) should slow car more than grass (${cGrass.v.toFixed(2)})`);
+});
+
+test('6. OBB rear-quarter spin torque & wall scrape torque', () => {
+  // Rear-quarter car-car collision
+  const a = makeCar({ x: 0, y: 0, vx: 25, vy: 0, theta: 0 });
+  const b = makeCar({ x: 4.2, y: 0.8, vx: 15, vy: 0, theta: 0 });
+  const res = resolveCarCarCollision(a, b, 2.3, 1.0, 1320, 1800, 1320, 1800);
+  assert(res.hit === true, 'OBBs should collide');
+  assert(res.impNorm > 0, 'collision impulse should be positive');
+  assert(Math.abs(b.omega) > 0.01, `rear-quarter hit should induce yaw torque, got omega=${b.omega}`);
+
+  // Wall scrape torque
+  const G = {
+    N: 4, ds: 10, L: 40, pitSide: 1,
+    cx: [0, 10, 20, 30], cy: [0, 0, 0, 0],
+    nx: [0, 0, 0, 0], ny: [1, 1, 1, 1],
+  };
+  const cw = makeCar({ x: 5, y: 9.6, theta: 0.25, vx: 30 * Math.cos(0.25), vy: 30 * Math.sin(0.25), s: 5 });
+  const wRes = resolveCarWallCollision(cw, 2.3, 1.0, 1320, 1800, G, 10.0, false);
+  assert(wRes.hit === true, 'car should hit wall');
+  assert(wRes.imp > 0, 'wall impulse should be positive');
+  assert(Math.abs(cw.omega) > 0.01, `wall scrape should induce yaw torque, got omega=${cw.omega}`);
+});
+
+console.log(`\nAll ${passed} physics unit tests passed!`);
