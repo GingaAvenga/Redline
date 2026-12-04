@@ -222,7 +222,7 @@ function sub(R, h, rng, ev) {
       const muEst = Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? 0.65 : 1));
       const muSqrt = Math.sqrt(muEst);
       const nLook = Math.min(60, Math.floor(G.N * 0.4));
-      const aPlan = Math.max(2, R.veh.maxBrakeG * 9.81 * 0.55 * muEst);
+      const aPlan = Math.max(2, R.veh.maxBrakeG * 9.81 * 0.62 * muEst);
       let vPlan = R.veh.vmax * f * (1 + b);
       const scale = muSqrt * f * (1 + b);
       for (let k = nLook; k >= 0; k--) {
