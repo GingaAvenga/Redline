@@ -80,9 +80,12 @@ export function stepVehicle(c, spec, h, env = {}) {
   const delta = str * spec.maxSteer;
 
   // Aerodynamics
+  const dragScale = env.dragScale ?? 1;
+  const downforceScale = env.downforceScale ?? 1;
+  const powerScale = env.powerScale ?? env.driveScale ?? 1;
   const q = 0.5 * RHO * v * v;
-  const Fdrag = q * spec.CdA;
-  const Fdown = q * spec.ClA;
+  const Fdrag = q * spec.CdA * dragScale;
+  const Fdown = q * spec.ClA * downforceScale;
   const FdownF = Fdown * spec.aeroBal;
   const FdownR = Fdown * (1 - spec.aeroBal);
 
@@ -95,7 +98,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   // Normal loads with longitudinal weight transfer from previous step's axLon
   const axPrev = c.axLon || 0;
   const dFz = (m * axPrev * spec.hcg) / spec.wb;
-  const FzStatic = m * GRAV * cosB;
+  const FzStatic = m * (GRAV * cosB + vLon * vLon * Math.abs(env.kappa || 0) * sinB);
   const FzF = Math.max(50, FzStatic * spec.wf + FdownF - dFz);
   const FzR = Math.max(50, FzStatic * (1 - spec.wf) + FdownR + dFz);
 
@@ -121,7 +124,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     FxReq = -vLon * m * 20;
   } else if (thr > 0.01) {
     const vEff = Math.max(v, 3.0);
-    const Fpower = spec.P0 / vEff;
+    const Fpower = (spec.P0 * powerScale) / vEff;
     const FgripMax = m * GRAV * spec.maxDriveG;
     FxReq = thr * Math.min(Fpower, FgripMax);
   }
@@ -138,27 +141,43 @@ export function stepVehicle(c, spec, h, env = {}) {
 
   const maxFxF = muF * FzF;
   const maxFxR = muR * FzR;
-  FxF = clamp(FxF, -maxFxF, maxFxF);
-  FxR = clamp(FxR, -maxFxR, maxFxR);
+  const FxReqF = FxF;
+  const FxReqR = FxR;
 
-  // Remaining lateral capacity
-  const FyMaxF = Math.sqrt(Math.max(0, maxFxF * maxFxF - FxF * FxF));
-  const FyMaxR = Math.sqrt(Math.max(0, maxFxR * maxFxR - FxR * FxR));
+  let FyMaxF, FyMaxR;
+  if (Math.abs(FxReqF) > maxFxF) {
+    FxF = Math.sign(FxReqF) * 0.86 * maxFxF;
+    FyMaxF = 0.18 * maxFxF;
+  } else {
+    FyMaxF = Math.sqrt(Math.max(0, maxFxF * maxFxF - FxF * FxF));
+  }
+  if (Math.abs(FxReqR) > maxFxR) {
+    FxR = Math.sign(FxReqR) * 0.86 * maxFxR;
+    FyMaxR = 0.18 * maxFxR;
+  } else {
+    FyMaxR = Math.sqrt(Math.max(0, maxFxR * maxFxR - FxR * FxR));
+  }
 
-  // Slip angles with low-speed regularization
-  const vDenom = Math.max(Math.abs(vLon), 2.5);
-  const alphaF = Math.atan2(vLat + spec.lf * c.omega, vDenom) - delta;
-  const alphaR = Math.atan2(vLat - spec.lr * c.omega, vDenom);
+  // Wheel-frame front slip angle + tire relaxation
+  const cosD = Math.cos(delta), sinD = Math.sin(delta);
+  const vfLat = vLat + spec.lf * c.omega;
+  const uwF = vLon * cosD + vfLat * sinD;
+  const vwF = -vLon * sinD + vfLat * cosD;
+  const alphaF_ss = Math.atan2(vwF, Math.hypot(uwF, 2.0));
+  const alphaR_ss = Math.atan2(vLat - spec.lr * c.omega, Math.hypot(vLon, 2.0));
+
+  const relK = 1 - Math.exp(-Math.hypot(vLon, 1.5) * h / Math.max(0.1, spec.relaxLen || 0.25));
+  const alphaF = (c.alphaF || 0) + (alphaF_ss - (c.alphaF || 0)) * relK;
+  const alphaR = (c.alphaR || 0) + (alphaR_ss - (c.alphaR || 0)) * relK;
 
   let FyF = pacejkaLat(alphaF, FyMaxF, spec.B, spec.C, spec.E);
   let FyR = pacejkaLat(alphaR, FyMaxR, spec.B, spec.C, spec.E);
 
-  // Low-speed semi-implicit damping below 4 m/s for unconditional stability at h = 0.01s
-  const lowSpeedFactor = clamp(v / 4.0, 0, 1);
-  if (v < 4.0) {
-    FyF *= lowSpeedFactor;
-    FyR *= lowSpeedFactor;
-  }
+  // Low-speed fade below 1.0 m/s + semi-implicit stability scale below 5.0 m/s
+  const fade = v < 1.0 ? v : 1.0;
+  const stab = v < 5.0 ? 1 / (1 + 12 * h * (1 - v / 5.0)) : 1;
+  FyF *= fade * stab;
+  FyR *= fade * stab;
 
   // Rolling resistance + aero drag
   const Froll = crrSurf * (FzF + FzR);
@@ -183,9 +202,9 @@ export function stepVehicle(c, spec, h, env = {}) {
   vLat += ayLat * h;
   c.omega += alphaYaw * h;
 
-  // Low-speed lateral & yaw damping so 0-speed + steer/brake/rev is rock-solid
-  if (v < 4.0) {
-    const damp = Math.exp(-8.0 * (1 - lowSpeedFactor) * h);
+  // Gentle zero-speed damping ONLY below 0.8 m/s
+  if (v < 0.8) {
+    const damp = Math.exp(-8 * (1 - v / 0.8) * h);
     vLat *= damp;
     c.omega *= damp;
     if (brk > 0.01 && thr < 0.01 && Math.abs(vLon) < 0.5) {
@@ -216,85 +235,84 @@ export function stepVehicle(c, spec, h, env = {}) {
   c.alphaF = alphaF;
   c.alphaR = alphaR;
   c.beta = Math.atan2(vLat, Math.max(Math.abs(vLon), 0.5));
-  c.frontSat = FyMaxF > 1 ? clamp(Math.abs(FyF) / FyMaxF, 0, 1) : 0;
-  c.rearSat = FyMaxR > 1 ? clamp(Math.abs(FyR) / FyMaxR, 0, 1) : 0;
+  c.frontSat = Math.hypot(FxReqF, FyF) / Math.max(1, maxFxF);
+  c.rearSat = Math.hypot(FxReqR, FyR) / Math.max(1, maxFxR);
   c.braking = braking;
 }
 
-function getOBBAxes(c) {
-  const cos = Math.cos(c.theta);
-  const sin = Math.sin(c.theta);
-  return [
-    { x: cos, y: sin },
-    { x: -sin, y: cos },
-  ];
-}
+// Reusable zero-allocation scratch buffers for OBB narrowphase
+const _cAx = new Float64Array(4);
+const _cAy = new Float64Array(4);
+const _cBx = new Float64Array(4);
+const _cBy = new Float64Array(4);
+const _axX = new Float64Array(4);
+const _axY = new Float64Array(4);
 
-function getOBBCorners(c, halfL, halfW) {
+function fillOBBCorners(c, halfL, halfW, outX, outY) {
   const cos = Math.cos(c.theta);
   const sin = Math.sin(c.theta);
   const lx = cos * halfL, ly = sin * halfL;
   const wx = -sin * halfW, wy = cos * halfW;
-  return [
-    { x: c.x + lx + wx, y: c.y + ly + wy },
-    { x: c.x + lx - wx, y: c.y + ly - wy },
-    { x: c.x - lx - wx, y: c.y - ly - wy },
-    { x: c.x - lx + wx, y: c.y - ly + wy },
-  ];
+  outX[0] = c.x + lx + wx; outY[0] = c.y + ly + wy;
+  outX[1] = c.x + lx - wx; outY[1] = c.y + ly - wy;
+  outX[2] = c.x - lx - wx; outY[2] = c.y - ly - wy;
+  outX[3] = c.x - lx + wx; outY[3] = c.y - ly + wy;
+  return cos;
 }
 
 export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB) {
-  const axesA = getOBBAxes(a);
-  const axesB = getOBBAxes(b);
-  const axes = [axesA[0], axesA[1], axesB[0], axesB[1]];
-  const cornersA = getOBBCorners(a, halfL, halfW);
-  const cornersB = getOBBCorners(b, halfL, halfW);
+  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
+  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+  _axX[0] = cosA;  _axY[0] = sinA;
+  _axX[1] = -sinA; _axY[1] = cosA;
+  _axX[2] = cosB;  _axY[2] = sinB;
+  _axX[3] = -sinB; _axY[3] = cosB;
+
+  fillOBBCorners(a, halfL, halfW, _cAx, _cAy);
+  fillOBBCorners(b, halfL, halfW, _cBx, _cBy);
 
   let minPen = Infinity;
   let nx = 0, ny = 0;
 
-  for (const ax of axes) {
+  for (let k = 0; k < 4; k++) {
+    const ax = _axX[k], ay = _axY[k];
     let minA = Infinity, maxA = -Infinity;
-    for (const p of cornersA) {
-      const proj = p.x * ax.x + p.y * ax.y;
-      if (proj < minA) minA = proj;
-      if (proj > maxA) maxA = proj;
-    }
     let minB = Infinity, maxB = -Infinity;
-    for (const p of cornersB) {
-      const proj = p.x * ax.x + p.y * ax.y;
-      if (proj < minB) minB = proj;
-      if (proj > maxB) maxB = proj;
+    for (let i = 0; i < 4; i++) {
+      const pA = _cAx[i] * ax + _cAy[i] * ay;
+      if (pA < minA) minA = pA;
+      if (pA > maxA) maxA = pA;
+      const pB = _cBx[i] * ax + _cBy[i] * ay;
+      if (pB < minB) minB = pB;
+      if (pB > maxB) maxB = pB;
     }
-    const pen = Math.min(maxA, maxB) - Math.max(minA, minB);
+    const pen = (maxA < maxB ? maxA : maxB) - (minA > minB ? minA : minB);
     if (pen <= 0) {
       return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0 };
     }
     if (pen < minPen) {
       minPen = pen;
-      nx = ax.x;
-      ny = ax.y;
+      nx = ax;
+      ny = ay;
     }
   }
 
   // Ensure normal points from A to B
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  if (dx * nx + dy * ny < 0) {
+  if ((b.x - a.x) * nx + (b.y - a.y) * ny < 0) {
     nx = -nx;
     ny = -ny;
   }
 
-  // Contact point: deepest corner of B into A or vice versa
+  // Contact point: deepest corner of B into A
   let px = (a.x + b.x) * 0.5;
   let py = (a.y + b.y) * 0.5;
   let bestProj = Infinity;
-  for (const p of cornersB) {
-    const proj = (p.x - a.x) * nx + (p.y - a.y) * ny;
+  for (let i = 0; i < 4; i++) {
+    const proj = (_cBx[i] - a.x) * nx + (_cBy[i] - a.y) * ny;
     if (proj < bestProj) {
       bestProj = proj;
-      px = p.x;
-      py = p.y;
+      px = _cBx[i];
+      py = _cBy[i];
     }
   }
 
@@ -333,14 +351,12 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   const denomN = invMassSum + (rACrossN * rACrossN) / IzA + (rBCrossN * rBCrossN) / IzB;
   const jn = -(1 + e) * relVn / denomN;
 
-  // Tangent
   const tx = -ny, ty = nx;
   const relVt = rvx * tx + rvy * ty;
   const rACrossT = rAx * ty - rAy * tx;
   const rBCrossT = rBx * ty - rBy * tx;
   const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
-  let jt = -relVt / denomT;
-  jt = clamp(jt, -muBody * jn, muBody * jn);
+  const jt = clamp(-relVt / denomT, -muBody * jn, muBody * jn);
 
   const jx = jn * nx + jt * tx;
   const jy = jn * ny + jt * ty;
@@ -374,68 +390,53 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const cx = G.cx[i], cy = G.cy[i];
   const nx = G.nx[i], ny = G.ny[i];
   const pitSide = G.pitSide || 1;
+  const pitOuter = G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW + 1.5 : wallDist + 16;
 
-  const corners = getOBBCorners(c, halfL, halfW);
+  fillOBBCorners(c, halfL, halfW, _cAx, _cAy);
   let maxPen = 0;
-  let hitCorner = null;
+  let hitX = 0, hitY = 0;
   let hitSign = 0;
 
-  for (const p of corners) {
-    const d = (p.x - cx) * nx + (p.y - cy) * ny;
-    if (d > wallDist) {
-      if (!(pitActive && pitSide > 0)) {
-        const pen = d - wallDist;
-        if (pen > maxPen) {
-          maxPen = pen;
-          hitCorner = p;
-          hitSign = 1;
-        }
-      } else if (d > wallDist + 8) {
-        const pen = d - (wallDist + 8);
-        if (pen > maxPen) {
-          maxPen = pen;
-          hitCorner = p;
-          hitSign = 1;
-        }
+  for (let k = 0; k < 4; k++) {
+    const px = _cAx[k], py = _cAy[k];
+    const d = (px - cx) * nx + (py - cy) * ny;
+    const limitPos = (pitActive && pitSide > 0) ? pitOuter : wallDist;
+    const limitNeg = (pitActive && pitSide < 0) ? pitOuter : wallDist;
+    if (d > limitPos) {
+      const pen = d - limitPos;
+      if (pen > maxPen) {
+        maxPen = pen;
+        hitX = px; hitY = py;
+        hitSign = 1;
       }
-    } else if (d < -wallDist) {
-      if (!(pitActive && pitSide < 0)) {
-        const pen = -wallDist - d;
-        if (pen > maxPen) {
-          maxPen = pen;
-          hitCorner = p;
-          hitSign = -1;
-        }
-      } else if (d < -(wallDist + 8)) {
-        const pen = -(wallDist + 8) - d;
-        if (pen > maxPen) {
-          maxPen = pen;
-          hitCorner = p;
-          hitSign = -1;
-        }
+    } else if (d < -limitNeg) {
+      const pen = -limitNeg - d;
+      if (pen > maxPen) {
+        maxPen = pen;
+        hitX = px; hitY = py;
+        hitSign = -1;
       }
     }
   }
 
-  if (!hitCorner || maxPen <= 0) {
-    return { hit: false, imp: 0, px: 0, py: 0, pen: 0 };
+  if (maxPen <= 0) {
+    return { hit: false, imp: 0, jn: 0, px: 0, py: 0, pen: 0 };
   }
 
-  // Normal pointing inward from wall toward track
   const wnx = -hitSign * nx;
   const wny = -hitSign * ny;
 
   c.x += wnx * maxPen;
   c.y += wny * maxPen;
 
-  const rx = hitCorner.x - c.x;
-  const ry = hitCorner.y - c.y;
+  const rx = hitX - c.x;
+  const ry = hitY - c.y;
   const vxP = c.vx - c.omega * ry;
   const vyP = c.vy + c.omega * rx;
   const vn = vxP * wnx + vyP * wny;
 
   if (vn >= 0) {
-    return { hit: true, imp: 0, px: hitCorner.x, py: hitCorner.y, pen: maxPen };
+    return { hit: true, imp: 0, jn: 0, px: hitX, py: hitY, pen: maxPen };
   }
 
   const e = 0.22;
@@ -457,11 +458,13 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   c.vy += jy / mass;
   c.omega += (rx * jy - ry * jx) / Iz;
 
+  const imp = Math.hypot(jx, jy);
   return {
     hit: true,
-    imp: Math.hypot(jx, jy),
-    px: hitCorner.x,
-    py: hitCorner.y,
+    imp,
+    jn: imp,
+    px: hitX,
+    py: hitY,
     pen: maxPen,
   };
 }

@@ -115,4 +115,32 @@ test('6. OBB rear-quarter spin torque & wall scrape torque', () => {
   assert(Math.abs(cw.omega) > 0.01, `wall scrape should induce yaw torque, got omega=${cw.omega}`);
 });
 
+test('7. Reverse steering sign (rev=true, thr=0.5, str=+1 -> omega < 0)', () => {
+  const spec = buildSpec(TIER.gt3);
+  const c = makeCar({ vx: -3.0, theta: 0, in: { thr: 0.5, brk: 0, str: 1, rev: true } });
+  for (let i = 0; i < 20; i++) {
+    stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  }
+  assert(c.omega < -0.01, `expected negative omega when reversing with +1 steer, got ${c.omega}`);
+});
+
+test('8. Straight-line brake lockup produces frontSat >= 1.0', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 50, theta: 0, in: { thr: 0, brk: 1, str: 0, rev: false } });
+  stepVehicle(c, spec, 0.01, { surface: 'asphalt', muScale: 0.5 });
+  assert(c.frontSat >= 1.0, `expected frontSat >= 1.0 under heavy braking on low grip, got ${c.frontSat}`);
+});
+
+test('9. Pit-active car at d = G.pit.laneD (-24.2 m) on Bristol has hit === false', () => {
+  const G = {
+    N: 4, ds: 10, L: 40, pitSide: -1,
+    pit: { laneD: -24.2, halfW: 3.0 },
+    cx: [0, 10, 20, 30], cy: [0, 0, 0, 0],
+    nx: [0, 0, 0, 0], ny: [1, 1, 1, 1],
+  };
+  const c = makeCar({ x: 5, y: -24.2, theta: 0, vx: 15, vy: 0, s: 5 });
+  const res = resolveCarWallCollision(c, 2.3, 1.0, 1500, 2150, G, 10.0, true);
+  assert(res.hit === false, `expected hit === false in pit lane, got hit=${res.hit}, pen=${res.pen}`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);
