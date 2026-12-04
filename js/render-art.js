@@ -1,4 +1,4 @@
-import { pose } from './geometry.js';
+import { pose, pitOffsetAt } from './geometry.js';
 import { CAR } from './data.js';
 
 const SUN_DX = 0.65, SUN_DY = 0.76;
@@ -107,10 +107,7 @@ export function buildTrackArt(G, T) {
   }
 
   const sectors = [G.L / 3, (2 * G.L) / 3];
-  const pitStalls = [];
-  for (let slot = 0; slot < 10; slot++) {
-    pitStalls.push((-0.5 + slot / 9) * G.hw * 22);
-  }
+  const pitStalls = G.pit.stalls.slice();
 
   return { kerbs, runoffs, brakeZones, gridBoxes, sectors, pitStalls };
 }
@@ -135,17 +132,14 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
   g.lineJoin = 'round';
 
   // 1. Pit lane with tapered entry/exit blend lines, pit stall boxes, and PIT label
-  const pitD = s => {
-    const u = Math.abs(s) / (G.hw * 11);
-    return G.pitSide * G.hw * (u <= 1 ? 2.2 : 2.2 - 1.2 * Math.min(1, (u - 1) * 2.5));
-  };
   g.strokeStyle = theme?.pit || '#2b2f36';
-  g.lineWidth = tw * 0.45;
+  g.lineWidth = G.pit.halfW * 2 * k;
   g.beginPath();
-  for (let j = -14; j <= 14; j++) {
-    const s = j * G.hw;
-    const q = P(s, pitD(s));
-    j === -14 ? g.moveTo(q.x, q.y) : g.lineTo(q.x, q.y);
+  const pitSteps = 32;
+  for (let j = 0; j <= pitSteps; j++) {
+    const s = G.pit.entryStartS + (G.pit.exitEndS - G.pit.entryStartS) * (j / pitSteps);
+    const q = P(s, pitOffsetAt(G, s));
+    j === 0 ? g.moveTo(q.x, q.y) : g.lineTo(q.x, q.y);
   }
   g.stroke();
 
@@ -154,7 +148,7 @@ export function paintTrack(g, G, T, art, theme, patterns, k, ox, oy, tw, zoom = 
     g.lineWidth = Math.max(0.5 / zoom, tw * 0.04);
     const boxL = tw * 0.38, boxW = tw * 0.24;
     for (const s of art.pitStalls) {
-      const q = P(s, G.pitSide * G.hw * 2.2);
+      const q = P(s, G.pit.laneD);
       g.save();
       g.translate(q.x, q.y);
       g.rotate(q.a);

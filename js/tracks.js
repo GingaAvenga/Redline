@@ -17,12 +17,12 @@ export const TRACKS = {
   daytonarc: { corner: 0.32, n: 'Daytona Road Course', loc: 'Florida, USA', type: 'road', base: 15, wear: 1, crash: 1.2, pit: 3 },
   longbeach: { corner: 0.58, n: 'Long Beach', loc: 'California, USA', type: 'street', base: 12, wear: .9, crash: 1.5, pit: 3.5 },
   roadamerica: { corner: 0.4, n: 'Road America', loc: 'Wisconsin, USA', type: 'road', base: 16, wear: 1, crash: 1, pit: 3 },
-  indy: { corner: 0.1, n: 'Indianapolis', loc: 'Indiana, USA', type: 'oval', base: 9, wear: .8, crash: 1.2, pit: 2.5 },
-  iowa: { corner: 0.2, n: 'Iowa Speedway', loc: 'Iowa, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.3, pit: 2.5 },
-  bristol: { corner: 0.38, n: 'Bristol', loc: 'Tennessee, USA', type: 'oval', base: 6, wear: 1.3, crash: 1.6, pit: 2.5 },
-  martinsville: { corner: 0.48, n: 'Martinsville', loc: 'Virginia, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.5, pit: 2.5 },
-  daytona: { corner: 0.05, n: 'Daytona', loc: 'Florida, USA', type: 'oval', draft: 2.2, base: 10, wear: .9, crash: 1.8, pit: 2.5 },
-  talladega: { corner: 0.03, n: 'Talladega', loc: 'Alabama, USA', type: 'oval', draft: 2.6, base: 11, wear: .85, crash: 2.2, pit: 2.5 },
+  indy: { corner: 0.1, n: 'Indianapolis', loc: 'Indiana, USA', type: 'oval', base: 9, wear: .8, crash: 1.2, pit: 2.5, bank: 9 },
+  iowa: { corner: 0.2, n: 'Iowa Speedway', loc: 'Iowa, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.3, pit: 2.5, bank: 14 },
+  bristol: { corner: 0.38, n: 'Bristol', loc: 'Tennessee, USA', type: 'oval', base: 6, wear: 1.3, crash: 1.6, pit: 2.5, bank: 26 },
+  martinsville: { corner: 0.48, n: 'Martinsville', loc: 'Virginia, USA', type: 'oval', base: 7, wear: 1.2, crash: 1.5, pit: 2.5, bank: 12 },
+  daytona: { corner: 0.05, n: 'Daytona', loc: 'Florida, USA', type: 'oval', draft: 2.2, base: 10, wear: .9, crash: 1.8, pit: 2.5, bank: 31 },
+  talladega: { corner: 0.03, n: 'Talladega', loc: 'Alabama, USA', type: 'oval', draft: 2.6, base: 11, wear: .85, crash: 2.2, pit: 2.5, bank: 33 },
 };
 for (const [id, t] of Object.entries(TRACKS)) {
   t.id = id;
