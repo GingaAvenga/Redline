@@ -85,11 +85,24 @@ export function geo(t) {
   const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
 
   // curvature of the racing line -> corner speeds -> braking and acceleration passes
-  const head = new Float64Array(N), kap = new Float64Array(N), v = new Float64Array(N);
+  const head = new Float64Array(N), kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
   for (let i = 0; i < N; i++) head[i] = Math.atan2(py(i + 1) - py(i - 1), px(i + 1) - px(i - 1));
-  for (let i = 0; i < N; i++) kap[i] = Math.abs(wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N])) / (2 * ds);
-  const ks = new Float64Array(N);
-  for (let i = 0; i < N; i++) { let k = 0; for (let j = -2; j <= 2; j++) k += kap[(i + j + N) % N]; ks[i] = k / 5; }
+  for (let i = 0; i < N; i++) {
+    const sk = wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N]) / (2 * ds);
+    signedKap[i] = sk;
+    kap[i] = Math.abs(sk);
+  }
+  const ks = new Float64Array(N), signedK = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    let k = 0, sk = 0;
+    for (let j = -2; j <= 2; j++) {
+      const idxJ = (i + j + N) % N;
+      k += kap[idxJ];
+      sk += signedKap[idxJ];
+    }
+    ks[i] = k / 5;
+    signedK[i] = sk / 5;
+  }
   const cn = new Float64Array(N);
   let T = 0, Tc = 0;
   const profile = R0 => {
@@ -116,9 +129,53 @@ export function geo(t) {
   // pit lane side: outside for road courses, infield for ovals
   let mx = 0, my = 0; for (let i = 0; i < N; i++) { mx += cx[i]; my += cy[i]; } mx /= N; my /= N;
   const out = Math.hypot(cx[0] + nx[0] * hw - mx, cy[0] + ny[0] * hw - my) > Math.hypot(cx[0] - nx[0] * hw - mx, cy[0] - ny[0] * hw - my) ? 1 : -1;
+  const pitSide = t.type === 'oval' ? -out : out;
+
+  // banking angle in radians (>= 0)
+  const bank = new Float64Array(N);
+  if (t.bank > 0) {
+    const kThresh = 0.0012, kRef = 0.0032, rawBank = new Float64Array(N), scale = t.bank * Math.PI / 180;
+    for (let i = 0; i < N; i++) rawBank[i] = ks[i] <= kThresh ? 0 : Math.min(1, (ks[i] - kThresh) / (kRef - kThresh));
+    for (let i = 0; i < N; i++) {
+      let s = 0;
+      for (let j = -2; j <= 2; j++) s += rawBank[(i + j + N) % N];
+      bank[i] = (s / 5) * scale;
+    }
+  }
+
+  // gravel runoffs on road/kart tracks at outside of corner exits
+  const gravelSide = new Int8Array(N);
+  if (t.type !== 'oval' && t.type !== 'street') {
+    for (let i = 0; i < N; i++) {
+      const prev1 = (i - 1 + N) % N, prev2 = (i - 2 + N) % N;
+      if (cn[i] >= 0.22 && cn[i] < 0.6 && cn[prev1] >= 0.4 && cn[prev2] > cn[i]) {
+        const turnDir = signedK[i] >= 0 ? 1 : -1;
+        const side = -turnDir;
+        for (let j = -2; j <= 2; j++) gravelSide[(i + j + N) % N] = side;
+      }
+    }
+  }
+
+  // pit lane geometry
+  const halfSpan = Math.min(hw * 11, L * 0.16);
+  const blendLen = Math.min(hw * 5, L * 0.07);
+  const stalls = [];
+  for (let slot = 0; slot < 10; slot++) stalls.push((-0.5 + slot / 9) * (halfSpan * 2));
+  const pit = {
+    halfSpan,
+    blendLen,
+    side: pitSide,
+    laneD: pitSide * hw * 2.2,
+    halfW: hw * 0.45,
+    entryStartS: -(halfSpan + blendLen),
+    limitStartS: -halfSpan,
+    limitEndS: halfSpan,
+    exitEndS: halfSpan + blendLen,
+    stalls,
+  };
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, line, v, cn, T, cornerShare: Tc / T, pitSide: t.type === 'oval' ? -out : out, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, gravelSide, pit, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
@@ -127,4 +184,59 @@ export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
+}
+
+export function project(G, x, y, hintIdx = -1) {
+  const { N, cx, cy, ang, ds, L, hw } = G;
+  let bestI = 0, bestT = 0, bestDist2 = Infinity;
+  const checkSeg = i => {
+    const j = (i + 1) % N;
+    const dx = cx[j] - cx[i], dy = cy[j] - cy[i];
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cx[i]) * dx + (y - cy[i]) * dy) / len2)) : 0;
+    const qx = cx[i] + dx * t, qy = cy[i] + dy * t;
+    const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+    if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+  };
+  if (hintIdx >= 0) {
+    for (let k = -16; k <= 16; k++) checkSeg(((hintIdx + k) % N + N) % N);
+  }
+  if (hintIdx < 0 || bestDist2 > (hw * 4) ** 2) {
+    for (let i = 0; i < N; i++) checkSeg(i);
+  }
+  const j = (bestI + 1) % N;
+  const qx = cx[bestI] + (cx[j] - cx[bestI]) * bestT;
+  const qy = cy[bestI] + (cy[j] - cy[bestI]) * bestT;
+  const a = ang[bestI] + wrapA(ang[j] - ang[bestI]) * bestT;
+  const nx = -Math.sin(a), ny = Math.cos(a);
+  const d = (x - qx) * nx + (y - qy) * ny;
+  const s = ((bestI + bestT) * ds) % L;
+  return { segIdx: bestI, s, d, heading: a, nx, ny, dist2: bestDist2 };
+}
+
+export function pitOffsetAt(G, sRel) {
+  const { pit, hw } = G;
+  const edgeD = pit.side * hw * 0.72;
+  if (sRel <= pit.entryStartS || sRel >= pit.exitEndS) return edgeD;
+  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return pit.laneD;
+  if (sRel < pit.limitStartS) {
+    const u = (sRel - pit.entryStartS) / (pit.limitStartS - pit.entryStartS);
+    const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    return edgeD + (pit.laneD - edgeD) * b;
+  }
+  const u = (sRel - pit.limitEndS) / (pit.exitEndS - pit.limitEndS);
+  const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+  return pit.laneD + (edgeD - pit.laneD) * b;
+}
+
+export function surfaceAt(G, s, d, segIdx, inPit = false) {
+  const { L, hw, pit, gravelSide } = G;
+  const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
+  if (inPit || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
+    return 'pit';
+  }
+  if (Math.abs(d) <= hw) return 'asphalt';
+  if (Math.abs(d) <= hw + 1.5) return 'kerb';
+  if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';
+  return 'grass';
 }

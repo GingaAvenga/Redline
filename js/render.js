@@ -164,13 +164,14 @@ export function makeView(cv) {
   function paintMark(sg, m, useDpr = true) {
     sg.save();
     if (useDpr) sg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const q = Number.isFinite(m.wx) && Number.isFinite(m.wy) ? { x: m.wx * k + ox, y: m.wy * k + oy } : P(m.s, m.d);
     if (m.kind === 'skid') {
-      const q = P(m.s, m.d), w = m.w * k, len = m.len * k;
+      const w = m.w * k, len = m.len * k;
       const nx = -Math.sin(m.a) * w, ny = Math.cos(m.a) * w, dx = Math.cos(m.a) * len, dy = Math.sin(m.a) * len;
       sg.strokeStyle = m.col; sg.lineWidth = Math.max(useDpr ? 1.2 : 0.7 / cam.zoom, tw * .07); sg.lineCap = 'round';
       for (const sgn of [-1, 1]) { sg.beginPath(); sg.moveTo(q.x + nx * sgn - dx, q.y + ny * sgn - dy); sg.lineTo(q.x + nx * sgn + dx, q.y + ny * sgn + dy); sg.stroke(); }
     } else {
-      const q = P(m.s, m.d), rad = Math.max(useDpr ? 4 : 2 / cam.zoom, m.r * k);
+      const rad = Math.max(useDpr ? 4 : 2 / cam.zoom, m.r * k);
       const gr = sg.createRadialGradient(q.x, q.y, 1, q.x, q.y, rad);
       gr.addColorStop(0, 'rgba(10,10,10,.75)'); gr.addColorStop(1, 'rgba(10,10,10,0)');
       sg.fillStyle = gr; ell(sg, q.x, q.y, rad, rad); sg.fill();
@@ -183,7 +184,14 @@ export function makeView(cv) {
     if (skids) paintMark(skids.getContext('2d'), m, true);
   }
   function skidMark(s, d, a, w, col, len) { addMark({ kind: 'skid', s, d, a, w, col, len }); }
+  function skidMarkWorld(wx, wy, a, w, col, len) { addMark({ kind: 'skid', wx, wy, a, w, col, len }); }
   function scorchMark(s, d, r) { addMark({ kind: 'scorch', s, d, r }); }
+  function carWorldPose(c) {
+    if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
+      return { x: c.x, y: c.y, a: c.theta };
+    }
+    return c.pitT > 0 ? pose(G, G.pit.stalls[c.id % 10], G.pit.laneD) : pose(G, c.s, c.d);
+  }
   function onEvents(evs, R) {
     if (!G || !R) return;
     const u = G.hw;
@@ -269,7 +277,7 @@ export function makeView(cv) {
     const dots = [];
     const sorted = [...R.cars].sort((a, b) => (a.me - b.me) || (a.id === cam.targetId ? 1 : 0));
     for (const c of sorted) {
-      const wq = c.pitT > 0 ? pose(G, (-.5 + c.id / 9) * G.hw * 22, pitD()) : pose(G, c.s, c.d);
+      const wq = carWorldPose(c);
       const dx = wq.x * mk + mox, dy = wq.y * mk + moy;
       dots.push({ id: c.id, x: dx, y: dy });
       const rad = c.me ? 3.5 : 2.3;
@@ -290,7 +298,7 @@ export function makeView(cv) {
     const rankOf = new Map();
     ranked.forEach((c, i) => rankOf.set(c.id, i + 1));
     const refCar = tgt || R.cars.find(c => c.me) || R.cars[0];
-    const refPos = refCar.pitT > 0 ? pose(G, (-.5 + refCar.id / 9) * G.hw * 22, pitD()) : pose(G, refCar.s, refCar.d);
+    const refPos = carWorldPose(refCar);
     const placed = [];
     g.save();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -299,7 +307,7 @@ export function makeView(cv) {
     g.textBaseline = 'middle';
     for (const c of ranked) {
       if (c.out && !c.me && c.id !== cam.targetId) continue;
-      const wq = c.pitT > 0 ? pose(G, (-.5 + c.id / 9) * G.hw * 22, pitD()) : pose(G, c.s, c.d);
+      const wq = carWorldPose(c);
       const dist = Math.hypot(wq.x - refPos.x, wq.y - refPos.y);
       if (!c.me && c.id !== cam.targetId && dist > 22) continue;
       const sx = ((wq.x * k + ox) - W / 2) * cam.zoom + W / 2 + cam.panX;
@@ -330,9 +338,10 @@ export function makeView(cv) {
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     if (cam.follow && tgt && G) {
-      const mq = tgt.pitT > 0 ? pitXY(tgt.id) : P(tgt.s, tgt.d);
+      const wq = carWorldPose(tgt);
+      const mq = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
       let ang = mq.a;
-      if (tgt.pitT <= 0) {
+      if (tgt.pitT <= 0 && !Number.isFinite(tgt.theta)) {
         const ra = P(tgt.s - R.L * .35, tgt.d), fa = P(tgt.s + R.L * .35, tgt.d + (tgt.in?.str || 0) * G.hw * .12);
         ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + tgt.yaw;
       }
@@ -420,16 +429,18 @@ export function makeView(cv) {
 
     const cars = [...R.cars].sort((a, b) => (a.out - b.out) || (a.ghost - b.ghost) || (a.me - b.me));
     for (const c of cars) {
-      const q = c.pitT > 0 ? pitXY(c.id) : P(c.s, c.d);
-      const wq = c.pitT > 0 ? null : pose(G, c.s, c.d);
+      const wq = carWorldPose(c);
+      const q = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
       let ang = q.a;
-      if (c.pitT <= 0) {
+      if (c.pitT <= 0 && !Number.isFinite(c.theta)) {
         const ra = P(c.s - R.L * .35, c.d), fa = P(c.s + R.L * .35, c.d + (c.in?.str || 0) * G.hw * .12);
         ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + c.yaw;
       }
       if (c.pitT <= 0 && !c.out && wq) {
-        if (c.spinT > 0 && Math.random() < .5) { skidMark(c.s, c.d, ang, R.L * .18, 'rgba(15,15,15,.32)', R.L * .16); emit(wq.x, wq.y, (Math.random() - .5) * u * 1.2, (Math.random() - .5) * u * 1.2, u * .25, 'rgba(230,230,230,.45)', .5); }
-        if (c.offTrack && Math.random() < .45) emit(wq.x, wq.y, (Math.random() - .5) * u * 1.5, (Math.random() - .5) * u * 1.5, u * .22, 'rgba(166,138,98,.55)', .45);
+        const highSlip = c.frontSat > 0.98 || c.rearSat > 0.98 || Math.abs(c.beta || 0) > 0.24;
+        if ((c.spinT > 0 || highSlip) && Math.random() < .5) { skidMarkWorld(wq.x, wq.y, ang, R.L * .18, 'rgba(15,15,15,.32)', R.L * .16); emit(wq.x, wq.y, (Math.random() - .5) * u * 1.2, (Math.random() - .5) * u * 1.2, u * .25, 'rgba(230,230,230,.45)', .5); }
+        if ((c.surface === 'grass' || c.offTrack) && Math.random() < .45) emit(wq.x, wq.y, (Math.random() - .5) * u * 1.5, (Math.random() - .5) * u * 1.5, u * .22, 'rgba(166,138,98,.55)', .45);
+        if (c.surface === 'gravel' && Math.random() < .55) emit(wq.x, wq.y, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * .2, 'rgba(195,182,155,.7)', .4);
       }
       if (c.fire > 0 && wq) {
         if (Math.random() < .65) emit(wq.x + (Math.random() - .5) * u * .4, wq.y + (Math.random() - .5) * u * .4, (Math.random() - .5) * u * .9, -u * (1.2 + Math.random()), u * (.22 + c.fire * .35), 'rgba(40,42,46,.55)', .75);
