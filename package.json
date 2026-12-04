@@ -12,6 +12,7 @@
     "calibrate": "node tools/calibrate.mjs",
     "check": "node tools/check.mjs",
     "osm:test": "node tools/osm-test.mjs",
+    "render:test": "node tools/render-env-test.mjs",
     "build": "node tools/build-html.mjs"
   }
 }

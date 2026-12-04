@@ -11,6 +11,169 @@ function shade(hex, f) {
   return 'rgb(' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f)).join(',') + ')';
 }
 
+const ENV_FILL = {
+  farmland: '#1c261b',
+  grass: '#1b2b20',
+  forest: '#132217',
+  water: '#142a3a',
+  gravel: '#5c5548',
+  asphalt_paddock: '#2a2e35',
+  building: '#323740',
+  grandstand: '#3d434f',
+};
+const ENV_OUTLINE = {
+  water: ['#1e3d52', 1.2],
+  building: ['#454c57', 1],
+  grandstand: ['#5a6270', 1],
+  asphalt_paddock: ['rgba(255,255,255,.06)', 1],
+};
+const CANOPY_COLS = ['#1a3320', '#1f3b25', '#162b1b'];
+
+function hash2(x, y) {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function inRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function inPoly(x, y, outer, holes) {
+  if (!inRing(x, y, outer)) return false;
+  if (holes) for (const h of holes) if (inRing(x, y, h)) return false;
+  return true;
+}
+
+function traceRing(g, ring, k, ox, oy) {
+  for (let i = 0; i < ring.length; i++) {
+    const x = ring[i][0] * k + ox, y = ring[i][1] * k + oy;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath();
+}
+
+function tracePoly(g, f, k, ox, oy) {
+  g.beginPath();
+  traceRing(g, f.outer, k, ox, oy);
+  if (f.holes) for (const h of f.holes) traceRing(g, h, k, ox, oy);
+}
+
+function bboxOf(ring) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of ring) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return [minX, minY, maxX, maxY];
+}
+
+function paintEnv(g, env, k, ox, oy) {
+  if (!Array.isArray(env) || !env.length) return;
+  const sorted = [...env].sort((a, b) => (a.z || 0) - (b.z || 0));
+  g.save();
+  for (const f of sorted) {
+    if (f.line && f.line.length >= 2) {
+      g.beginPath();
+      for (let i = 0; i < f.line.length; i++) {
+        const x = f.line[i][0] * k + ox, y = f.line[i][1] * k + oy;
+        i ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      if (f.kind === 'service_road') {
+        g.strokeStyle = '#2d3138';
+        g.lineWidth = Math.max(1.5, Math.min(6, 4.5 * k));
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+      } else {
+        g.strokeStyle = '#7c838e';
+        g.lineWidth = Math.max(1, Math.min(3, 1.5 * k));
+        g.lineCap = 'butt';
+        g.lineJoin = 'miter';
+      }
+      g.stroke();
+      continue;
+    }
+    if (!f.outer || f.outer.length < 3) continue;
+    tracePoly(g, f, k, ox, oy);
+    g.fillStyle = ENV_FILL[f.kind] || '#24292e';
+    g.fill('evenodd');
+    const out = ENV_OUTLINE[f.kind];
+    if (out) {
+      g.strokeStyle = out[0];
+      g.lineWidth = out[1] === 1.2 ? Math.max(1, k * 1.2) : out[1];
+      g.stroke();
+    }
+    if (f.kind === 'forest' || f.kind === 'gravel') {
+      const [minX, minY, maxX, maxY] = bboxOf(f.outer);
+      const isForest = f.kind === 'forest';
+      const maxCells = isForest ? 400 : 300;
+      let step = isForest ? Math.max(5, 6 / k) : Math.max(3, 4 / k);
+      const areaCells = ((maxX - minX) / step) * ((maxY - minY) / step);
+      if (areaCells > maxCells) step *= Math.sqrt(areaCells / maxCells);
+      const ix0 = Math.floor(minX / step), ix1 = Math.floor(maxX / step);
+      const iy0 = Math.floor(minY / step), iy1 = Math.floor(maxY / step);
+      for (let iy = iy0; iy <= iy1; iy++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const wx = (ix + 0.15 + hash2(ix, iy) * 0.7) * step;
+          const wy = (iy + 0.15 + hash2(ix + 17, iy + 31) * 0.7) * step;
+          if (!inPoly(wx, wy, f.outer, f.holes)) continue;
+          const sx = wx * k + ox, sy = wy * k + oy;
+          if (isForest) {
+            const ci = Math.floor(hash2(ix + 11, iy + 7) * CANOPY_COLS.length);
+            const r = Math.max(1.8, (0.38 + hash2(ix + 53, iy + 97) * 0.28) * step * k);
+            g.fillStyle = CANOPY_COLS[ci];
+            g.beginPath();
+            g.arc(sx, sy, r, 0, Math.PI * 2);
+            g.fill();
+          } else {
+            g.fillStyle = hash2(ix + 23, iy + 41) < 0.5 ? 'rgba(255,248,230,.18)' : 'rgba(20,16,12,.22)';
+            g.fillRect(sx, sy, 1.5, 1.5);
+          }
+        }
+      }
+    } else if (f.kind === 'grandstand') {
+      let bestLen = 0, ux = 1, uy = 0;
+      for (let i = 0; i < f.outer.length; i++) {
+        const a = f.outer[i], b = f.outer[(i + 1) % f.outer.length];
+        const dx = (b[0] - a[0]) * k, dy = (b[1] - a[1]) * k;
+        const len = Math.hypot(dx, dy);
+        if (len > bestLen) { bestLen = len; ux = dx / len; uy = dy / len; }
+      }
+      const vx = -uy, vy = ux;
+      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+      for (const [px, py] of f.outer) {
+        const sx = px * k + ox, sy = py * k + oy;
+        const u = sx * ux + sy * uy, v = sx * vx + sy * vy;
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      }
+      const tierStep = Math.max(3, (vMax - vMin) / 5);
+      g.save();
+      tracePoly(g, f, k, ox, oy);
+      g.clip('evenodd');
+      g.strokeStyle = 'rgba(255,255,255,.14)';
+      g.lineWidth = 1;
+      for (let v = vMin + tierStep; v < vMax - 1; v += tierStep) {
+        g.beginPath();
+        g.moveTo(uMin * ux + v * vx, uMin * uy + v * vy);
+        g.lineTo(uMax * ux + v * vx, uMax * uy + v * vy);
+        g.stroke();
+      }
+      g.restore();
+    }
+  }
+  g.restore();
+}
+
 import { CAR } from './data.js';
 
 // Car centred on the origin, nose pointing +x.
@@ -139,6 +302,7 @@ export function makeView(cv) {
     g.fillStyle = street ? '#22252b' : '#16211a'; g.fillRect(0, 0, W, H);
     if (street) { g.fillStyle = 'rgba(255,255,255,.035)'; for (let x = 6; x < W; x += 54) for (let y = 6; y < H; y += 42) g.fillRect(x, y, 44, 32); }
     else { g.fillStyle = 'rgba(255,255,255,.022)'; for (let x = -H; x < W; x += 40) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 20, 0); g.lineTo(x + 20 + H, H); g.lineTo(x + H, H); g.fill(); } }
+    paintEnv(g, T.env, k, ox, oy);
     const path = d => { g.beginPath(); for (let i = 0; i < N; i++) { const [x, y] = ptI(i, d); i ? g.lineTo(x, y) : g.moveTo(x, y); } g.closePath(); };
     g.lineCap = 'round'; g.lineJoin = 'round';
     // pit lane
