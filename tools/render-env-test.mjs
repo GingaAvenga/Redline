@@ -226,4 +226,64 @@ renderTrack({ ...trackWithEnv, id: 'test-undef', env: undefined });
   assert.ok(zooms[zooms.length - 1] > zooms[0], `expected zoom to continue easing, got ${zooms[zooms.length - 1]} <= ${zooms[0]}`);
 }
 
+// 5. Dynamic maxZoom across kart, oval, and GP tracks + crisp high-zoom rendering
+{
+  const makeTestView = (track) => {
+    globalThis.window = { devicePixelRatio: 1 };
+    globalThis.document = {
+      createElement() {
+        const calls = [];
+        const ctx = makeMockCtx(calls);
+        return { width: 0, height: 0, getContext: () => ctx, calls };
+      },
+    };
+    const mainCalls = [];
+    const mainCtx = makeMockCtx(mainCalls);
+    const cv = {
+      width: 0, height: 0,
+      parentElement: { clientWidth: 800, clientHeight: 600 },
+      getContext: () => mainCtx,
+      addEventListener: () => {},
+    };
+    const view = makeView(cv);
+    view.setTrack(track);
+    return { view, mainCalls };
+  };
+
+  const kartTrack = { ...trackWithEnv, id: 'kart-test', type: 'kart', base: 8 };
+  const gpTrack = {
+    ...trackWithEnv, id: 'gp-test', type: 'road', base: 14,
+    pts: [[-600, -360], [600, -360], [720, -240], [720, 240], [600, 360], [-600, 360], [-720, 240], [-720, -240]],
+  };
+  const ovalTrack = { ...trackWithEnv, id: 'oval-test', type: 'oval', base: 14 };
+
+  const kv = makeTestView(kartTrack);
+  const gv = makeTestView(gpTrack);
+  const ov = makeTestView(ovalTrack);
+
+  kv.view.draw({ L: 2.0, W: 1.4, k: 22, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 18, me: true, p: 1, c1: '#e22', c2: '#fff', num: 1, in: {} }] }, 'kart', [], 0.016);
+  gv.view.draw({ L: 5.0, W: 2.0, k: 85, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 60, me: true, p: 1, c1: '#28e', c2: '#fff', num: 2, in: {} }] }, 'gt', [], 0.016);
+  ov.view.draw({ L: 5.0, W: 2.0, k: 90, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 70, me: true, p: 1, c1: '#ea2', c2: '#111', num: 3, in: {} }] }, 'stock', [], 0.016);
+
+  const kMax = kv.view.getCam().maxZoom;
+  const gMax = gv.view.getCam().maxZoom;
+  const oMax = ov.view.getCam().maxZoom;
+  assert.ok(kMax >= 18 && kMax <= 120, `kart maxZoom out of [18,120]: ${kMax}`);
+  assert.ok(gMax >= 18 && gMax <= 120, `GP maxZoom out of [18,120]: ${gMax}`);
+  assert.ok(oMax >= 18 && oMax <= 120, `oval maxZoom out of [18,120]: ${oMax}`);
+  assert.ok(gMax > oMax, `expected long GP maxZoom (${gMax}) > short oval maxZoom (${oMax})`);
+
+  // Zoom all the way in to maxZoom on GP track and render with lockup/debris
+  gv.view.setFollow(true);
+  gv.view.zoomBy(200);
+  const gpRace = {
+    L: 5.0, W: 2.0, k: 85,
+    cars: [{ id: 1, s: 10, d: 0, yaw: 0, v: 40, me: true, p: 1, c1: '#28e', c2: '#fff', num: 2, frontSat: 1.05, in: { brk: 0.8 } }],
+  };
+  gv.view.onEvents([{ type: 'contact', a: gpRace.cars[0], b: gpRace.cars[0], sev: 0.6, tier: 'shunt' }], gpRace);
+  for (let i = 0; i < 60; i++) gv.view.draw(gpRace, 'gt', [], 0.016);
+  const camAtMax = gv.view.getCam();
+  assert.ok(Math.abs(camAtMax.zoom - gMax) < 0.05, `expected zoom to reach maxZoom (${gMax}), got ${camAtMax.zoom}`);
+}
+
 console.log('render-env-test: all assertions passed');
