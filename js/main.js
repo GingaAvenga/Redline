@@ -294,13 +294,13 @@ $('autoslow').addEventListener('change', e => { S.autoSlow = e.target.checked; i
 document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
 const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitT > 0 || me.done) return; me.pitReq = !me.pitReq; hud(); };
 $('box').addEventListener('click', toggleBox);
-$('auto').addEventListener('change', e => { policyOf(S.tier).autoPit = e.target.checked; save(); });
-$('thr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).pitWear = v; $('thrv').textContent = v + '%'; save(); });
-$('scpit').addEventListener('change', e => { policyOf(S.tier).scPit = e.target.checked; save(); });
-$('scthr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).scWear = v; $('scthrv').textContent = v + '%'; save(); });
+$('auto').addEventListener('change', e => { policyOf(S.tier).autoPit = e.target.checked; updateStratSummary(); save(); });
+$('thr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).pitWear = v; $('thrv').textContent = v + '%'; updateStratSummary(); save(); });
+$('scpit').addEventListener('change', e => { policyOf(S.tier).scPit = e.target.checked; updateStratSummary(); save(); });
+$('scthr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).scWear = v; $('scthrv').textContent = v + '%'; updateStratSummary(); save(); });
 $('pushlast').addEventListener('change', e => { policyOf(S.tier).pushLast = +e.target.value; hud(); save(); });
 $('conswear').addEventListener('change', e => { policyOf(S.tier).conserveWear = +e.target.value; hud(); save(); });
-$('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; save(); });
+$('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; updateStratSummary(); save(); });
 $('fig').addEventListener('click', e => {
   if (e.target.id === 'go') startRace();
   if (e.target.id === 'next') setupRace();
@@ -407,6 +407,16 @@ $('reset').addEventListener('click', () => {
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
   S = fresh(); speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
+function updateStratSummary() {
+  const t = tier(), pol = policyOf(S.tier), parts = [];
+  if (t.pits && pol.autoPit) parts.push(`Auto-pit ${pol.pitWear}%`);
+  if (t.pits && pol.scPit) parts.push(`SC ${pol.scWear}%`);
+  if (t.feat.twotire && R?.cars[0]?.st?.twoTire) parts.push(`${pol.tires} tires`);
+  if (pol.pushLast) parts.push(`Push last ${pol.pushLast}L`);
+  if (pol.conserveWear) parts.push(`Conserve ${pol.conserveWear}%`);
+  if (S.autoStart) parts.push('Auto-start');
+  $('stratsum').textContent = parts.length ? parts.join(' · ') : 'Manual';
+}
 function syncControls() {
   const p = policyOf(S.tier);
   $('auto').checked = p.autoPit; $('thr').value = p.pitWear; $('thrv').textContent = p.pitWear + '%';
@@ -415,6 +425,7 @@ function syncControls() {
   $('astart').checked = S.autoStart;
   $('autoslow').checked = S.autoSlow;
   document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
+  updateStratSummary();
 }
 
 // developer panel: open the page with #dev
@@ -460,6 +471,7 @@ function hud() {
   document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === policyOf(S.tier).tires));
   const pn = $('polnote'), ovr = racing && me.mode !== S.mode;
   pn.hidden = !ovr; if (ovr) pn.textContent = `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`;
+  updateStratSummary();
   const pos = order.indexOf(me) + 1;
   $('s-pos').textContent = phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`;
   $('s-lap').textContent = `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`;
