@@ -133,28 +133,29 @@ function sub(R, h, rng, ev) {
     if (c.diveCool > 0) c.diveCool -= h;
     if (c.out) {
       if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
-      if (c.v > 0.01 || Math.abs(c.vd) > 0.01 || Math.abs(c.yawV) > 0.01) {
-        if (c.why === 'Crash') {
-          c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
-          c.d += c.vd * h; c.yaw += c.yawV * h;
-          c.v *= Math.exp(-3.2 * h); c.vd *= Math.exp(-4.0 * h); c.yawV *= Math.exp(-3.5 * h);
-          if (Math.abs(c.d) >= R.wall && c.d * c.vd > 0) wallSlam(R, c, rng, ev);
-        } else {
-          const tgtD = Math.sign(c.d || 1) * R.wall * 0.95;
-          c.d += (tgtD - c.d) * Math.min(1, h * 2.2);
-          c.p += c.v * h / G.L; c.s = (((c.p % 1) + 1) % 1) * G.L;
-          c.v = Math.max(0, c.v - R.k * 0.45 * h); c.vd = 0; c.yawV = 0;
+      if (c.v >= 0.05) {
+        c.in.thr = 0; c.in.brk = 0.35; c.in.str = 0; c.in.rev = false;
+        const surf = surfaceAt(G, c.s, c.d, c.segIdx, false);
+        stepVehicle(c, R.veh, h, {
+          surface: surf,
+          muScale: 0.85,
+          bankRad: G.bank[c.segIdx],
+          bankSign: Math.sign(G.signedK[c.segIdx]),
+        });
+        const proj = project(G, c.x, c.y, c.segIdx);
+        c.segIdx = proj.segIdx; c.s = proj.s; c.d = proj.d;
+        c.yaw = wrapA(c.theta - proj.heading); c.yawV = c.omega;
+        const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false);
+        if (wRes && wRes.hit && wRes.jn > R.veh.mass * 1.5) {
+          const imp = Math.min(1, wRes.jn / (R.veh.mass * 12));
+          ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
         }
-        if (c.v <= 0.01 && Math.abs(c.vd) <= 0.01 && Math.abs(c.yawV) <= 0.01) { c.v = 0; c.vd = 0; c.yawV = 0; }
+        if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
       }
-      // No safety car to send a truck (none called, or the race has used its two): marshals push
-      // the wreck off the racing surface after a few seconds instead of leaving it there all race.
-      if (c.rec === 'wait' && R.sc <= 0 && c.v <= 0.01) {
+      if (c.rec === 'wait' && R.sc <= 0 && c.v < 0.05) {
         c.recT = (c.recT || 0) + h;
         if (c.recT > 4) {
-          const off = Math.sign(c.d || 1) * R.wall * 1.12;
-          c.d += (off - c.d) * Math.min(1, h * 1.5);
-          if (Math.abs(off - c.d) < R.G.hw * .05) { c.d = off; c.fire = Math.min(c.fire, 0.12); c.rec = 'done'; ev.push({ type: 'truckClear', c }); }
+          c.fire = Math.min(c.fire, 0.12); c.rec = 'done'; ev.push({ type: 'truckClear', c });
         }
       }
       continue;
@@ -238,6 +239,66 @@ function sub(R, h, rng, ev) {
       c.in.thr = 0;
       c.in.brk = clamp(-vErr / Math.max(2, R.k * 0.15), 0, 1);
     }
+    // Recovery state machine transitions
+    if (c.vLon < 2.0 && R.t > 3.0 && R.sc <= 0 && c.pitState === 'none') c.stallT += h;
+    else c.stallT = 0;
+
+    if (c.recState === 'NORMAL') {
+      if ((Math.abs(c.beta || 0) > 0.55 || Math.abs(c.omega || 0) > 2.6 || Math.abs(c.yaw || 0) > 1.15) && c.v > 4) {
+        c.recState = 'OUT_OF_CONTROL';
+        if (c.cool <= 0) { c.cool = 6; ev.push({ type: 'spin', c }); }
+      } else if (c.stallT > 0.8) {
+        c.recState = 'RECOVERING';
+        c.recLeg = 0; c.recLegT = 0;
+      }
+    }
+
+    if (c.recState === 'OUT_OF_CONTROL') {
+      c.spinT = Math.max(c.spinT, 0.2);
+      c.in.thr = 0;
+      c.in.brk = 0.85;
+      c.in.str = clamp(-Math.sign((c.beta || 0) + (c.omega || 0) * 0.3 + (c.yaw || 0) * 0.4), -1, 1);
+      c.in.rev = false;
+      if (Math.abs(c.yaw || 0) < 0.35 && Math.abs(c.beta || 0) < 0.25 && Math.abs(c.omega || 0) < 0.8 && !c.offTrack) {
+        c.recState = 'NORMAL';
+      } else if (c.v < 4) {
+        c.recState = 'RECOVERING';
+        c.recLeg = 0; c.recLegT = 0;
+      }
+    } else if (c.recState === 'RECOVERING') {
+      c.recLegT += h;
+      if (c.recLegT > 1.5) { c.recLeg = 1 - c.recLeg; c.recLegT = 0; }
+      const toTrack = -Math.sign(c.d || 1);
+      const yawSign = Math.sign(c.yaw || 1);
+      if (c.recLeg === 0) {
+        // Reverse leg: back away from wall / rotate nose toward track
+        c.in.rev = true;
+        c.in.thr = 0.65;
+        c.in.brk = 0;
+        c.in.str = clamp(-yawSign, -1, 1);
+      } else {
+        // Forward leg: steer toward track
+        c.in.rev = false;
+        c.in.thr = 0.65;
+        c.in.brk = 0;
+        c.in.str = clamp(toTrack * 0.9, -1, 1);
+      }
+      if (Math.abs(c.yaw || 0) < 0.60 && Math.abs(c.d) < R.wall - R.L * 0.6) {
+        c.recState = 'REJOINING';
+      }
+    } else if (c.recState === 'REJOINING') {
+      const rejoinV = Math.min(vd, R.veh.vmax * 0.55);
+      // Yield off-line if oncoming traffic is close
+      const trafficClose = act.some(o => o !== c && Math.abs(gapOf(R, o, c)) < R.L * 3.5 && Math.abs(o.d - lineAt(G, c.s)) < R.W * 2);
+      const rejoinTgt = trafficClose ? Math.sign(c.d || 1) * G.hw * 0.85 : lineAt(G, c.s + R.L * 2);
+      const tpR = pose(G, c.s + Math.max(R.L * 1.4, c.v * 0.45), rejoinTgt);
+      const alphaR = wrapA(Math.atan2(tpR.y - c.y, tpR.x - c.x) - c.theta);
+      c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaR), Math.max(R.L * 1.4, c.v * 0.45)) / R.veh.maxSteer, -1, 1);
+      c.in.rev = false;
+      c.in.thr = c.v < rejoinV ? clamp((rejoinV - c.v) / 4, 0, 0.8) : 0;
+      c.in.brk = c.v > rejoinV ? clamp((c.v - rejoinV) / 4, 0, 0.8) : 0;
+      if (!c.offTrack && Math.abs(c.yaw || 0) < 0.35) c.recState = 'NORMAL';
+    }
     if (c.lockT > 0) { c.in.brk *= 0.65; c.lockT = Math.max(0, c.lockT - h); }
     c.braking = c.in.brk > 0.25;
 
@@ -251,6 +312,16 @@ function sub(R, h, rng, ev) {
       bankSign: Math.sign(G.signedK[c.segIdx]),
       driveScale: f * (1 + b),
     });
+
+    const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
+    if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);
+    if (wRes && wRes.hit && wRes.jn > R.veh.mass * 1.5) {
+      const imp = Math.min(1, wRes.jn / (R.veh.mass * 12));
+      c.damage = Math.min(0.2, c.damage + imp * 0.08);
+      if (imp > 0.52 && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
+      if (imp > 0.52 && !c.out) retire(R, c, 'Crash', rng, ev);
+      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
+    }
 
     // 3. Project (x, y) back to track coordinates
     const prevS = c.s;
@@ -340,60 +411,39 @@ function think(R, c, act, rng, lim) {
   c.tgt = Math.max(lo, Math.min(hi, tgt));
 }
 
-// Hard constraint: overlapping cars are pushed apart; a fast closing speed means contact.
+// Impulse car-car collision resolution with 3-tier contact semantics (rub / shove / shunt).
 function resolve(R, act, rng, ev) {
-  const lim = R.G.hw - R.W * .55;
-  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < act.length; a++) for (let b = a + 1; b < act.length; b++) {
-    let x = act[a], y = act[b], g = gapOf(R, x, y);
-    if (g < 0) { [x, y] = [y, x]; g = -g; }
-    if (g >= R.L || Math.abs(x.d - y.d) >= R.W) continue;
-    const lat = R.W - Math.abs(x.d - y.d), lon = R.L - g;
-    if (lon / R.L < lat / R.W) {
-      const closing = y.v - x.v;
-      y.p -= lon / R.G.L; y.v = Math.min(y.v, x.v);
-      if (pass === 0) {
-        const chain = (x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.55 : 0.25);
-        if (closing > 0 && closing <= R.k * .085 * R.dur && x.spinT <= 0 && y.spinT <= 0) {
-          const push = Math.min(closing * .45, R.k * .03);
-          x.v = Math.min(R.k * 1.12, x.v + push); y.v = Math.max(0, y.v - push * .5);
-          if (closing > R.k * .018 && x.rubCool <= 0 && y.rubCool <= 0) {
-            x.rubCool = y.rubCool = .35;
-            ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * .5 });
-          }
-        } else if ((closing > R.k * .085 * R.dur && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash * MODES[y.mode].risk * y.st.safe / R.dur) || chain) {
-          const imp = closing / Math.max(1e-6, R.k * .22 * R.dur);
-          contact(R, x, y, rng, ev, imp, 'rear');
+  const halfL = R.L * 0.5, halfW = R.W * 0.5, mass = R.veh.mass, Iz = R.veh.Iz;
+  for (let a = 0; a < act.length; a++) {
+    for (let b = a + 1; b < act.length; b++) {
+      const x = act[a], y = act[b];
+      if (Math.hypot(x.x - y.x, x.y - y.y) > R.L * 1.4) continue;
+      const res = resolveCarCarCollision(x, y, halfL, halfW, mass, Iz, mass, Iz);
+      if (!res || !res.hit) continue;
+      x.yawV = x.omega; y.yawV = y.omega;
+      if (Math.abs(x.omega) > 2.6) x.spinT = Math.max(x.spinT, 0.5);
+      if (Math.abs(y.omega) > 2.6) y.spinT = Math.max(y.spinT, 0.5);
+      if (res.jn < mass * 2.5) {
+        if (x.rubCool <= 0 && y.rubCool <= 0) {
+          x.rubCool = y.rubCool = 0.35;
+          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
         }
-      }
-    } else {
-      const sgn = x.d >= y.d ? 1 : -1, lx = x.spinT > 0 ? R.wall : lim, ly = y.spinT > 0 ? R.wall : lim;
-      x.d = Math.max(-lx, Math.min(lx, x.d + sgn * lat / 2)); y.d = Math.max(-ly, Math.min(ly, y.d - sgn * lat / 2));
-      if (pass === 0) {
-        const relLat = Math.abs((x.latV + x.vd) - (y.latV + y.vd));
-        if (x.spinT <= 0 && y.spinT <= 0 && x.rubCool <= 0 && y.rubCool <= 0) {
-          const kick = R.G.hw * .25;
-          x.vd += sgn * kick; y.vd -= sgn * kick; x.rubCool = y.rubCool = .4;
-          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * .5 });
-        }
-        if ((x.spinT > 0 || y.spinT > 0) && x.cool <= 0 && y.cool <= 0 && rng() < (R.oval || R.street ? 0.45 : 0.18)) {
-          contact(R, x, y, rng, ev, .95 / R.dur, 'side');
-        } else if (relLat > R.G.hw * 1.45 * R.dur && x.cool <= 0 && y.cool <= 0 && rng() < .35 * R.crash / R.dur) {
-          contact(R, x, y, rng, ev, relLat / Math.max(1e-6, R.G.hw * 2.2 * R.dur), 'side');
+      } else if (x.cool <= 0 && y.cool <= 0) {
+        const tier = res.jn > mass * 7.0 ? 'shunt' : 'shove';
+        const sev = clamp(res.jn / (mass * 10), 0.25, 1);
+        const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
+        x.damage = Math.min(0.14, x.damage + dmg * 0.7);
+        y.damage = Math.min(0.14, y.damage + dmg);
+        x.cool = y.cool = 6;
+        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+        if (tier === 'shunt' && sev > 0.75 && rng() < 0.55 * Math.sqrt(y.st.safe) / R.dur) {
+          retire(R, y, 'Crash', rng, ev);
+        } else if (sev > 0.5) {
+          maybeCaution(R, 0.25, rng, ev);
         }
       }
     }
   }
-}
-
-function wallSlam(R, c, rng, ev) {
-  const sgn = Math.sign(c.d || 1);
-  c.d = sgn * R.wall;
-  const imp = Math.min(1, Math.abs(c.vd) / (R.G.hw * 2.5) + (c.v / R.k) * 0.45);
-  c.vd = -c.vd * 0.42; c.yawV = -c.yawV * 0.55; c.v *= 0.65;
-  c.damage = Math.min(0.2, c.damage + imp * 0.08);
-  if (imp > 0.52 && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
-  if (imp > 0.52 && !c.out) retire(R, c, 'Crash', rng, ev);
-  ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
 }
 
 function contact(R, a, b, rng, ev, imp = .65, kind = 'rear') {
