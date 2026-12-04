@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { DNF_SHARE, finishMoney, lapMoney, nodeCost } from '../js/economy.js';
-import { reqMet, treeFor, treeProgress, playerStats, aiStats } from '../js/skills.js';
-import { createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace } from '../js/season.js';
+import { reqMet, treeFor, treeProgress, playerStats, aiStats, driverTraits, ARCHETYPES } from '../js/skills.js';
+const ARCHS = Object.keys(ARCHETYPES);
+import { createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from '../js/season.js';
 import { newRace, grid, step, evalPolicyMode } from '../js/sim.js';
 
 const tier = TIER.kart;
@@ -38,8 +39,8 @@ for (let s0 = 1; s0 <= 12; s0++) {
   let seed = s0 * 97;
   const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const st = playerStats(TIER.f2, {});
-  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.f2, rng) }));
-  const R = newRace(TIER.f2, TRACKS.monaco, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, mode: 'push', auto: false, thr: .65, tires: 4, ballast: 1 }, ai, rng);
+  const ai = Array.from({ length: 9 }, (_, i) => { const ast = aiStats(TIER.f2, rng); return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.f2, ast, ARCHS[i % ARCHS.length], rng) }; });
+  const R = newRace(TIER.f2, TRACKS.monaco, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.f2, st, 'Balanced', rng), mode: 'push', auto: false, thr: .65, tires: 4, ballast: 1 }, ai, rng);
   grid(R, rng); R.state = 'racing';
   for (let k = 0; k < 24000 && R.state === 'racing'; k++) {
     const evs = step(R, .05, rng);
@@ -52,6 +53,7 @@ for (let s0 = 1; s0 <= 12; s0++) {
     for (const c of R.cars) {
       assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw));
       assert.ok(c.in.thr >= 0 && c.in.thr <= 1 && c.in.brk >= 0 && c.in.brk <= 1 && c.in.str >= -1 && c.in.str <= 1);
+      if (c.spinT <= 0 && !c.out) assert.ok(Math.abs(c.yawV) < 8, `non-spinning yawV leaked: ${c.yawV}`);
     }
   }
   assert.equal(R.state, 'done', 'race should finish without infinite safety car');
@@ -78,8 +80,8 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   let seed = 42;
   const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const st = playerStats(TIER.f4, {});
-  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.f4, rng, i) }));
-  const Rsc = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, mode: 'normal', policy: { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 }, ballast: 1 }, ai, rng);
+  const ai = Array.from({ length: 9 }, (_, i) => { const ast = aiStats(TIER.f4, rng, i); return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.f4, ast, ARCHS[i % ARCHS.length], rng) }; });
+  const Rsc = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.f4, st, 'Balanced', rng), mode: 'normal', policy: { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 }, ballast: 1 }, ai, rng);
   grid(Rsc, rng); Rsc.state = 'racing';
   const me = Rsc.cars[0];
   me.p = 1.99; me.v = Rsc.k; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
@@ -91,7 +93,7 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
 {
   let seed = 77;
   const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const t = TIER.kart, teamInfo = { name: 'Me', num: 7, c1: '#e3261b', c2: '#fff', team: 'Redline' };
+  const t = TIER.f2, teamInfo = { name: 'Me', num: 7, c1: '#e3261b', c2: '#fff', team: 'Redline' };
   const ssn = createSeason(t, 7, 1, rng);
   assert.equal(ssn.rivals.length, 9);
   assert.equal(new Set([7, ...ssn.rivals.map(r => r.num)]).size, 10);
@@ -129,10 +131,10 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   let seed = 9;
   const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const stGp = playerStats(TIER.gp, {}), stCup = playerStats(TIER.cup, {});
-  const aiGp = Array.from({ length: 9 }, (_, i) => ({ name: `G${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.gp, rng, i) }));
-  const aiCup = Array.from({ length: 9 }, (_, i) => ({ name: `C${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.cup, rng, i) }));
-  const Rgp = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stGp, mode: 'push', ballast: 1 }, aiGp, rng);
-  const Rcup = newRace(TIER.cup, TRACKS.daytona, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stCup, mode: 'conserve', ballast: 1 }, aiCup, rng);
+  const aiGp = Array.from({ length: 9 }, (_, i) => { const ast = aiStats(TIER.gp, rng, i); return { name: `G${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.gp, ast, ARCHS[i % ARCHS.length], rng) }; });
+  const aiCup = Array.from({ length: 9 }, (_, i) => { const ast = aiStats(TIER.cup, rng, i); return { name: `C${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.cup, ast, ARCHS[i % ARCHS.length], rng) }; });
+  const Rgp = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stGp, drv: driverTraits(TIER.gp, stGp, 'Balanced', rng), mode: 'push', ballast: 1 }, aiGp, rng);
+  const Rcup = newRace(TIER.cup, TRACKS.daytona, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stCup, drv: driverTraits(TIER.cup, stCup, 'Balanced', rng), mode: 'conserve', ballast: 1 }, aiCup, rng);
   assert.ok(Rgp.dur < 1 && Rcup.dur > 1, 'open-wheel durability should be lower than stock car durability');
 
   // Gentle side-by-side overlap -> rub with 0 damage and 0 spin
@@ -158,6 +160,49 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
     }
   }
   assert.ok(sawContact, 'high-speed rear impact should produce contact event');
+}
+
+// Deterministic GP Monza: shunt tier & bounded diveT activations
+{
+  let sawShunt = false, diveActs = 0;
+  for (let s0 = 1; s0 <= 15; s0++) {
+    let seed = s0 * 131;
+    const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const st = playerStats(TIER.gp, {});
+    const ai = Array.from({ length: 9 }, (_, i) => { const ast = aiStats(TIER.gp, rng, i); return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.gp, ast, ARCHS[i % ARCHS.length], rng) }; });
+    const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.gp, st, 'Balanced', rng), mode: 'push', ballast: 1 }, ai, rng);
+    grid(R, rng); R.state = 'racing';
+    const prevDive = R.cars.map(() => 0);
+    for (let k = 0; k < 24000 && R.state === 'racing'; k++) {
+      const evs = step(R, .05, rng);
+      for (const e of evs) if (e.type === 'contact' && e.tier === 'shunt') sawShunt = true;
+      if (s0 === 1) {
+        for (let i = 0; i < R.cars.length; i++) {
+          const d = R.cars[i].diveT;
+          if (d > prevDive[i]) diveActs++;
+          prevDive[i] = d;
+        }
+      }
+    }
+  }
+  assert.ok(diveActs < 60, `diveT activations too high: ${diveActs}`);
+  assert.ok(sawShunt, 'should observe at least one shunt in GP Monza');
+}
+
+// Offline progression: 12 races with 10-race sponsor contract & 8-race season
+{
+  let seed = 101;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const t = TIER.f2, teamInfo = { name: 'Me', num: 7, c1: '#e3261b', c2: '#fff', team: 'Redline' };
+  const state = { seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers(rng) } };
+  assert.equal(signOffer(state.sponsor, 'podium'), true);
+  const res = advanceOffline(state, t, teamInfo, 12, 1, 50, 500, rng);
+  assert.equal(state.sponsor.active, null);
+  assert.equal(state.sponsor.offers.length, 3);
+  assert.equal(state.trophies[t.id].seasons, 1);
+  assert.equal(state.seasons[t.id].num, 2);
+  assert.equal(state.seasons[t.id].round, 4);
+  assert.ok(res.seasonsDone === 1 && res.bonusCash > 0 && res.bonusFame > 0);
 }
 
 console.log('check: all assertions passed');

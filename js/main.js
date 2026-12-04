@@ -6,7 +6,7 @@ import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
 import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
 import { nodeCost, lapMoney, finishMoney } from './economy.js';
-import { DEFAULT_POLICY, createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace } from './season.js';
+import { DEFAULT_POLICY, createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
 
 const $ = id => document.getElementById(id);
@@ -190,11 +190,15 @@ function away(sec) {
   sec = Math.min(sec, 8 * 3600);
   const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
   let pos = 1; for (let k = 0; k < 9; k++) if (1.06 - .155 * k / 9 > eff) pos++; // the graded AI field
-  const races = sec / (laps * tr.base * 1.12 / Math.max(.6, eff) + 20), pts = PTS[pos - 1] || 0;
-  const cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
-  S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += Math.floor(races);
-  checkUnlocks(); renderCareer();
-  toast(`While you were away (${dur(sec)}): about ${Math.floor(races)} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
+  const races = sec / (laps * tr.base * 1.12 / Math.max(.6, eff) + 20), whole = Math.floor(races), pts = PTS[pos - 1] || 0;
+  let cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
+  if (whole > 0) {
+    const off = advanceOffline(S, t, team(), whole, pos, laps * lapPrize(laps) * .5, t.purse * mult() * .5, Math.random);
+    cash += off.bonusCash; fm += off.bonusFame;
+  }
+  S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += whole;
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor();
+  toast(`While you were away (${dur(sec)}): about ${whole} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
 }
 
 /* ---------- overlays ---------- */
@@ -271,7 +275,12 @@ $('garage').addEventListener('click', e => {
   renderJournal();
   if (treeProgress(t.id, lv).done) toast(`${t.n} garage complete! ` + (TIERS.some(x => x.parent === t.id) ? 'Earn the fame and the next series opens up.' : 'This is the top of the ladder.'));
   checkUnlocks(); renderCareer();
-  if (R) { R.cars[0].st = stats(); if (phase === 'grid') renderGrid(); }
+  if (R) {
+    const prevBias = R.cars[0].drv?.lineBias ?? 0;
+    R.cars[0].st = stats();
+    R.cars[0].drv = { ...driverTraits(t, R.cars[0].st, 'Balanced', Math.random), lineBias: prevBias };
+    if (phase === 'grid') renderGrid();
+  }
   renderGarage(); hud(); save();
 });
 
