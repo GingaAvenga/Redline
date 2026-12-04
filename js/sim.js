@@ -203,7 +203,7 @@ function sub(R, h, rng, ev) {
     if (R.sc > 0) { b = 0; c.boost = ''; }
     if (c.back > 0) c.back -= h;
     if (c.lockT > 0) c.lockT = Math.max(0, c.lockT - h);
-    if ((c.recState === 'NORMAL' || c.recState === 'REJOINING') && c.vLon < 2.0 && R.t > 3.0 && R.sc <= 0 && c.pitState === 'none') {
+    if ((c.recState === 'NORMAL' || c.recState === 'REJOINING') && c.vLon < 2.0 && R.t > 3.0 && (R.sc <= 0 || c.in.thr > 0.15) && c.pitState !== 'box') {
       c.stallT += h;
     } else {
       c.stallT = 0;
@@ -214,7 +214,7 @@ function sub(R, h, rng, ev) {
       c.aiT = 0.05;
       let vd = G.v[i] * R.k * f * (1 + b);
       if (c.diveT > 0) vd *= 1.04;
-      if (!R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
+      if (c.pitState === 'none' && !R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
       else c.offTrack = false;
       c.vFree = vd;
 
@@ -357,19 +357,21 @@ function sub(R, h, rng, ev) {
         c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
         ev.push({ type: 'pitIn', c });
       }
-      if (c.pitState !== 'none') {
+      if (c.pitState !== 'none' && (c.pitState === 'box' || (c.recState !== 'OUT_OF_CONTROL' && c.recState !== 'RECOVERING'))) {
         const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
         const stallS = G.pit.stalls[c.id % 10];
-        const sRelLook = sRelOf(G, c.s + Math.max(R.L * 1.4, c.v * 0.4));
+        const LdP = Math.max(R.L * 2.2, c.v * 0.65);
+        const sRelLook = sRelOf(G, c.s + LdP);
         const pitTgtD = pitOffsetAt(G, sRelLook);
-        const tpP = pose(G, c.s + Math.max(R.L * 1.2, c.v * 0.4), pitTgtD);
+        const tpP = pose(G, c.s + LdP, pitTgtD);
         const alphaP = wrapA(Math.atan2(tpP.y - c.y, tpP.x - c.x) - c.theta);
-        c.in.str = clamp(Math.atan2(2 * R.veh.wb * Math.sin(alphaP), Math.max(R.L * 1.2, c.v * 0.4)) / R.veh.maxSteer, -1, 1);
+        const ppPit = Math.atan2(2 * R.veh.wb * Math.sin(alphaP), LdP) / R.veh.maxSteer;
+        c.in.str = clamp(ppPit - kBeta * (c.beta || 0) - kOmega * ((c.omega || 0) - omegaRef), -1, 1);
         c.in.rev = false;
         if (c.pitState === 'entry') {
           const tgtV = pitLimit * 0.95;
           c.in.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
-          c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.9) : 0;
+          c.in.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.65) : 0;
           if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
         } else if (c.pitState === 'lane') {
           const distToStall = stallS - sRel;
@@ -443,7 +445,7 @@ function sub(R, h, rng, ev) {
     c.yaw = wrapA(c.theta - proj.heading);
     c.yawV = c.omega;
     c.surface = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
-    c.offTrack = !R.oval && !R.street && Math.abs(c.d) > G.hw;
+    c.offTrack = c.pitState === 'none' && !R.oval && !R.street && Math.abs(c.d) > G.hw;
 
     if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + Math.max(0, deltaS) / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
 
@@ -769,8 +771,6 @@ function cross(R, c, ev, rng) {
     c.pitState = 'lane'; c.pitReq = false; c.stops++;
     c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
     ev.push({ type: 'pitIn', c });
-  } else {
-    c.pitReq = true;
   }
 }
 

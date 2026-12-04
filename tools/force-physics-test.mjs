@@ -120,3 +120,41 @@ const baseSt = {
   }
   console.log('5. Physical pit stop lifecycle (entry -> lane -> box -> exit -> none): PASS');
 }
+
+// 6. Pit-lane wall-stall recovery (RECOVERING -> box -> exit -> none)
+{
+  const tier = TIERS.find(t => t.id === 'gt3');
+  const track = TRACKS.spa;
+  const rng = mulberry32(606);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const R = newRace(tier, track, p, [], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  R.t = 10;
+  const c = R.cars[0];
+  c.id = 7;
+  const G = R.G;
+  const stallS = G.pit.stalls[c.id % 10];
+  const sRel = stallS - 25;
+  const s = ((sRel % G.L) + G.L) % G.L;
+  const d = G.pit.laneD + G.pit.side * (G.pit.halfW - 0.7);
+  c.p = 1 + s / G.L;
+  c.s = s;
+  c.d = d;
+  c.yaw = G.pit.side * (Math.PI / 2);
+  c.v = 0;
+  c.pitState = 'lane';
+  c.pitT = 4;
+  c.pitDur = 4;
+  let sawRecovering = false, sawBox = false;
+  for (let i = 0; i < 1200; i++) {
+    step(R, 0.05, rng);
+    if (c.recState === 'RECOVERING') sawRecovering = true;
+    if (c.pitState === 'box') sawBox = true;
+    if (sawBox && c.pitState === 'none') break;
+  }
+  assert.ok(sawRecovering, 'Expected stalled pit-lane car to enter RECOVERING');
+  assert.ok(sawBox, 'Expected recovered pit-lane car to reach box');
+  assert.equal(c.pitState, 'none', `Expected car to exit pit lane cleanly, got ${c.pitState}`);
+  console.log('6. Pit-lane wall-stall recovery (RECOVERING -> box -> exit -> none): PASS');
+}
