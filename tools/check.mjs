@@ -85,7 +85,7 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   const Rsc = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.f4, st, 'Balanced', rng), mode: 'normal', policy: { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 }, ballast: 1 }, ai, rng);
   grid(Rsc, rng); Rsc.state = 'racing';
   const me = Rsc.cars[0];
-  me.p = 1.99; me.v = Rsc.k; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
+  me.p = 1.998; me.v = Rsc.k; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
   const evs = step(Rsc, .5, rng);
   assert.ok(evs.some(e => e.type === 'pitIn' && e.c.me), 'SC pit policy should box player when sc > 0 and wear >= scWear');
 }
@@ -152,7 +152,7 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   let sawContact = false;
   for (let i = 0; i < 40 && !sawContact; i++) {
     const x = Rgp.cars[0], y = Rgp.cars[1];
-    x.p = 1.5; y.p = 1.5 - Rgp.L * 1.5 / Rgp.G.L; x.d = y.d = 0; x.v = Rgp.k * .3; y.v = Rgp.k * 1.1; x.cool = y.cool = 0;
+    x.p = 1.5; y.p = 1.5 - Rgp.L * .9 / Rgp.G.L; x.d = y.d = 0; x.v = Rgp.k * .3; y.v = Rgp.k * 1.1; x.cool = y.cool = 0;
     const evs = step(Rgp, .02, rng);
     const cEv = evs.find(e => e.type === 'contact');
     if (cEv) {

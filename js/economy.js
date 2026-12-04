@@ -8,6 +8,7 @@ export const DNF_SHARE = .1;
 export const LAP_SHARE = .2; // spread across the laps you complete
 
 export const lapMoney = (tier, laps, mult) => tier.purse * LAP_SHARE / laps * mult;
+export const sectorMoney = (tier, laps, mult) => lapMoney(tier, laps, mult) / 3;
 export const finishMoney = (tier, pos, out, mult) => tier.purse * (out ? DNF_SHARE : POS_SHARE[pos - 1] || .15) * mult;
 
 // Upgrade prices: each level costs LEVEL_GROWTH× the one before, scaled so the whole garage

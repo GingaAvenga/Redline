@@ -14,6 +14,7 @@
     "osm:test": "node tools/osm-test.mjs",
     "render:test": "node tools/render-env-test.mjs",
     "geo:test": "node tools/geometry-scale-test.mjs",
+    "pacing:test": "node tools/pacing-test.mjs",
     "build": "node tools/build-html.mjs"
   }
 }
