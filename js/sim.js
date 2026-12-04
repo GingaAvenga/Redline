@@ -30,6 +30,7 @@ function mkCar(o, me, id, st) {
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, omOn: false, boost: '',
     vd: 0, yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
     drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, lineBias: 0 },
+    rivalId: o.rivalId || null, policy: null,
     in: { thr: 0, brk: 0, str: 0 } };
 }
 
@@ -45,10 +46,11 @@ export function newRace(tier, track, player, ai, rng) {
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   const pc = mkCar(player, true, 0, player.st);
-  Object.assign(pc, { mode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1 });
+  Object.assign(pc, { mode: player.mode || 'normal', baseMode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1, policy: player.policy || null });
   R.cars.push(pc);
   ai.forEach((a, i) => {
     const c = mkCar(a, false, i + 1, a.st), s = STRATS[Math.floor(rng() * STRATS.length)];
+    c.rivalId = a.rivalId || null;
     c.strat = s.k; c.thr = tier.pits ? s.thr + (rng() - .5) * .1 : 2;
     c.baseMode = c.mode = tier.pits && !feat.fuel ? s.mode : 'normal';
     R.cars.push(c);
@@ -75,6 +77,14 @@ export function step(R, dt, rng) {
   let rem = dt;
   while (rem > 1e-9 && R.state === 'racing') { const h = Math.min(.025, rem); rem -= h; sub(R, h, rng, ev); }
   return ev;
+}
+
+export function evalPolicyMode(R, c) {
+  if (!c.me || !c.policy) return c.mode;
+  const left = R.laps - Math.floor(c.p), p = c.policy;
+  if (p.pushLast > 0 && left <= p.pushLast && c.wear < .8) return 'push';
+  if (p.conserveWear > 0 && c.wear * 100 >= p.conserveWear) return 'conserve';
+  return c.baseMode || 'normal';
 }
 
 function sub(R, h, rng, ev) {
@@ -121,6 +131,7 @@ function sub(R, h, rng, ev) {
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     // target speed: corner profile × car pace × tires × line penalty × boosts
+    if (c.me && c.policy && !c.done && !c.out && c.pitT <= 0) c.mode = evalPolicyMode(R, c);
     const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
     let f = c.st.pace * c.form * c.noise * m.pace * (1 - tireLoss(c.wear)) * (1 - c.damage) * ((1 - cn) * c.st.top + cn * c.st.grip) * c.ballast;
     f *= 1 - .35 * cn * Math.min(1, Math.abs(c.d - lineAt(G, c.s)) / G.hw);
@@ -448,8 +459,11 @@ function cross(R, c, ev, rng) {
   const fuelOut = R.feat.fuel && c.fuel < 1.15 && left >= 1;
   if (left < 2 && !fuelOut) return;
   const sc = R.sc > 0 ? .65 : 1; // stops cost far less while the field is slowed
+  const meWant = c.policy
+    ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
+    : c.pitReq || (c.auto && c.wear >= c.thr * sc);
   const want = fuelOut || (c.me
-    ? c.pitReq || (c.auto && c.wear >= c.thr * sc)
+    ? meWant
     : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04);
   if (!want) return;
   const two = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : left < R.laps * .4 && rng() < .5));

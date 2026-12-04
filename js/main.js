@@ -1,11 +1,12 @@
 // Game shell: economy, saving, race lifecycle and UI. Simulation lives in sim.js, drawing in render.js.
-import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
+import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
-import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress, driverTraits, ARCHETYPES } from './skills.js';
+import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
 import { nodeCost, lapMoney, finishMoney } from './economy.js';
+import { DEFAULT_POLICY, createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace } from './season.js';
 import { flavor } from './flavor.js';
 
 const $ = id => document.getElementById(id);
@@ -23,12 +24,21 @@ const DEV = location.hash === '#dev';
 /* ---------- save ---------- */
 const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, round: {}, unlocked: ['kart'], lv: {}, ballast: {},
+  policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
   mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 let S = fresh(), migrated = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
-  if (d && d.v === 3) { S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team); if (!Array.isArray(S.journal)) S.journal = []; }
+  if (d && d.v === 3) {
+    S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team);
+    if (!Array.isArray(S.journal)) S.journal = [];
+    if (!S.policy || typeof S.policy !== 'object') S.policy = {};
+    if (!S.seasons || typeof S.seasons !== 'object') S.seasons = {};
+    if (!S.trophies || typeof S.trophies !== 'object') S.trophies = {};
+    if (!S.sponsor || typeof S.sponsor !== 'object') S.sponsor = { active: null, offers: generateOffers() };
+    if (!S.sponsor.active && (!Array.isArray(S.sponsor.offers) || !S.sponsor.offers.length)) S.sponsor.offers = generateOffers();
+  }
   else {
     const o = JSON.parse(localStorage.getItem('redline-v2'));
     if (o && o.v === 2) { // keep the team, fame and bank; garages are per series now
@@ -61,27 +71,37 @@ const story = txt => esc(txt.replace(/\{driver\}/g, S.team.driver).replace(/\{te
 const ballastN = () => tier().feat.bop ? (S.ballast[S.tier] || 0) : 0;
 const team = () => ({ name: S.team.driver, num: S.team.num, c1: hex(S.team.c1, '#e3261b'), c2: hex(S.team.c2, '#f3f3f1'), team: S.team.name });
 const comp = st => st.pace * (.5 * st.grip + .5 * st.top);
+function policyOf(id) {
+  if (!S.policy[id]) {
+    S.policy[id] = { ...DEFAULT_POLICY };
+    if (id === S.tier) Object.assign(S.policy[id], { autoPit: !!S.auto, pitWear: S.thr || 65, tires: S.tires || 4 });
+  }
+  return S.policy[id];
+}
+function seasonOf(id) {
+  if (!S.seasons[id]) S.seasons[id] = createSeason(TIER[id], S.team.num, 1, Math.random);
+  return S.seasons[id];
+}
 
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; $('toasts').append(d); setTimeout(() => d.remove(), 5500); }
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
-let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = 1;
+let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = 1, raceClean = true;
 
 function aiField() {
-  const t = tier(), pool = [...LIV[t.liv]].sort(() => Math.random() - .5).slice(0, 9), names = [...DRIVERS].sort(() => Math.random() - .5), used = new Set([+S.team.num]);
-  const archs = Object.keys(ARCHETYPES);
-  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); const st = aiStats(t, Math.random, i), arch = archs[Math.floor(Math.random() * archs.length)]; return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st, drv: driverTraits(t, st, arch, Math.random) }; });
+  return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
 }
 function syncPlayer() {
-  const me = R.cars[0], p = team();
-  Object.assign(me, { name: p.name, num: p.num, c1: p.c1, c2: p.c2, team: p.team, mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires });
+  const me = R.cars[0], p = team(), pol = policyOf(S.tier);
+  Object.assign(me, { name: p.name, num: p.num, c1: p.c1, c2: p.c2, team: p.team, baseMode: S.mode, policy: pol, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires });
+  if (!pol.pushLast && !pol.conserveWear) me.mode = S.mode;
 }
 function setupRace() {
-  const t = tier(), tr = track(), st = stats();
-  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
+  const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
-  phase = 'grid'; playerDnfT = 0; feed = []; floaters = [];
+  phase = 'grid'; playerDnfT = 0; raceClean = true; feed = []; floaters = [];
   view.setTrack(tr); view.resetFx();
   showOv('grid'); renderGrid(); hud();
 }
@@ -97,24 +117,26 @@ function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
     if (e.type === 'lap' && me) {
-      const g = lapPrize(R.laps); S.money += g;
+      const base = lapPrize(R.laps), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
       const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+' + usd(g), t: 0 });
       const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt;
     } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
+      if (mine) raceClean = false;
       log(`Contact: ${e.b.name} and ${e.a.name}`, mine);
       if (mine) {
         const self = e.a.me ? e.a : e.b, other = e.a.me ? e.b : e.a;
         toast(`Contact with ${other.name}! You lost time` + (self.damage > .005 ? ` and have ${Math.round(self.damage * 100)}% damage. Pit to repair it.` : '.'));
       }
-    } else if (e.type === 'spin') { log(`${e.c.name} spins`, me); if (me) toast(e.c.wear > .85 ? 'You spun on worn-out tires!' : 'You spun! Back on track.'); }
+    } else if (e.type === 'spin') { if (me) raceClean = false; log(`${e.c.name} spins`, me); if (me) toast(e.c.wear > .85 ? 'You spun on worn-out tires!' : 'You spun! Back on track.'); }
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
     else if (e.type === 'dnf') {
+      if (me) raceClean = false;
       log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
       if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
     }
-    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4)) log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me);
+    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4)) { if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
@@ -125,7 +147,28 @@ function handle(evs) {
 function endRace() {
   const order = standings(R), pos = order.findIndex(c => c.me) + 1, t = tier(), out = R.cars[0].out, pts = out ? 0 : PTS[pos - 1] || 0;
   const fm = Math.round(pts * 3 ** t.depth), cash = racePrize(pos, out);
-  S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1) S.wins++;
+  S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1 && !out) S.wins++;
+  const sp = settleSponsorRace(S.sponsor, { pos: out ? 0 : pos, out, clean: raceClean, racePurse: t.purse * mult() });
+  if (sp.bonus > 0) S.money += sp.bonus;
+  if (sp.completed) {
+    toast(`Sponsor contract with ${sp.name} complete! Total earned: ${usd(sp.totalEarned)}.`);
+    S.journal.unshift({ s: t.n, n: sp.name, l: 'Contract', x: `Completed 10-race deal with ${sp.name}, earning ${usd(sp.totalEarned)}.` });
+    S.journal.length = Math.min(S.journal.length, 80);
+  }
+  const ssn = seasonOf(t.id), sr = recordSeasonRace(ssn, t, order, team());
+  let seasonNote = null;
+  if (sr.done) {
+    S.money += sr.bonusCash; S.tf[t.id] = (S.tf[t.id] || 0) + sr.bonusFame;
+    const tr = S.trophies[t.id] || (S.trophies[t.id] = { titles: 0, seasons: 0, bestPos: 99 });
+    tr.seasons++; tr.bestPos = Math.min(tr.bestPos, sr.champPos);
+    if (sr.isTitle) tr.titles++;
+    const titleMsg = sr.isTitle ? `Championship won in ${t.n}!` : `Finished P${sr.champPos} in ${t.n} Season ${ssn.num}.`;
+    toast(`${titleMsg} +${usd(sr.bonusCash)} · +${fmt(sr.bonusFame)} fame`);
+    S.journal.unshift({ s: t.n, n: `Season ${ssn.num}`, l: sr.isTitle ? '🏆 Champion' : `P${sr.champPos}`, x: `${titleMsg} Bonus: ${usd(sr.bonusCash)} and ${fmt(sr.bonusFame)} fame.` });
+    S.journal.length = Math.min(S.journal.length, 80);
+    seasonNote = { num: ssn.num, champPos: sr.champPos, isTitle: sr.isTitle, bonusCash: sr.bonusCash, bonusFame: sr.bonusFame };
+    S.seasons[t.id] = createSeason(t, S.team.num, ssn.num + 1, Math.random);
+  }
   let bopNote = '';
   if (t.feat.bop) {
     const b = S.ballast[t.id] || 0;
@@ -135,8 +178,8 @@ function endRace() {
   S.round[t.id] = (S.round[t.id] || 0) + 1;
   const i = t.tracks.indexOf(trackId()); S.trackSel[t.id] = t.tracks[(i + 1) % t.tracks.length];
   phase = 'done'; doneT = 6;
-  renderResults(order, out ? 0 : pos, cash, fm, bopNote); showOv('res');
-  checkUnlocks(); renderCareer(); save();
+  renderResults(order, out ? 0 : pos, cash, fm, bopNote, sp.bonus, seasonNote); showOv('res');
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); renderJournal(); save();
 }
 function checkUnlocks() {
   for (const t of TIERS) if (!S.unlocked.includes(t.id) && isUnlocked(t.id)) { S.unlocked.push(t.id); toast(`${t.n} unlocked! Find it in the career tree.`); }
@@ -168,7 +211,8 @@ function renderGrid() {
   const rules = Object.keys(t.feat).map(k => RULES[k]).filter(Boolean);
   if (t.feat.fuel) rules.push(`Your tank lasts about ${(laps * .42 * st.fuel).toFixed(1)} laps here.`);
   if (t.feat.bop) rules.push(`Your success ballast: ${ballastN()} (${(ballastN() * 1.2).toFixed(1)}% slower).`);
-  $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Round ${(S.round[t.id] || 0) + 1}</small><h3>${esc(tr.n)}</h3>
+  const ssn = seasonOf(t.id);
+  $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Season ${ssn.num} · Round ${ssn.round + 1}/${ssn.total}</small><h3>${esc(tr.n)}</h3>
   <p>${esc(tr.loc)} · ${laps} laps · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
   <label class="sel">Circuit <select id="trk">${t.tracks.map(id => `<option value="${id}"${id === tr.id ? ' selected' : ''}>${esc(TRACKS[id].n)}</option>`).join('')}</select></label>
   <p class="hint">Purse: ${usd(racePrize(1, false))} to win, ${usd(racePrize(3, false))} for P3, ${usd(racePrize(6, false))} for P6, ${usd(racePrize(10, false))} for P10, plus ${usd(lapPrize(laps))} a lap.</p>
@@ -176,14 +220,16 @@ function renderGrid() {
   <p class="hint">${tires}</p>${rules.length ? `<ul class="rules">${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
   <button class="btn go" id="go">Start race</button><small class="kh">or press Space</small></div>`;
 }
-function renderResults(order, pos, cash, fm, note) {
+function renderResults(order, pos, cash, fm, note, sponBonus = 0, seasonNote = null) {
   const w = order[0];
   const rows = order.map((c, i) => {
     const gap = c.out ? `DNF · ${c.why}` : i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
+  const spLine = sponBonus > 0 ? ` · <b class="up">+${usd(sponBonus)}</b> sponsor` : '';
+  const ssLine = seasonNote ? `<p class="hint"><b>${seasonNote.isTitle ? '🏆 Champion!' : `Season ${seasonNote.num} finished P${seasonNote.champPos}`}</b> · <b class="up">+${usd(seasonNote.bonusCash)}</b> · <b class="up">+${fmt(seasonNote.bonusFame)}</b> fame</p>` : '';
   $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
-  <p class="num"><b class="up">+${usd(cash)}</b> prize money · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>
+  <p class="num"><b class="up">+${usd(cash)}</b> prize money${spLine} · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>${ssLine}
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button><span class="kh" id="cd"></span></div></div>`;
 }
@@ -231,11 +277,15 @@ $('garage').addEventListener('click', e => {
 
 /* ---------- static UI ---------- */
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.mode; hud(); }));
-document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { S.tires = +b.dataset.tires; hud(); save(); }));
+document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { S.tires = policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
 const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitT > 0 || me.done) return; me.pitReq = !me.pitReq; hud(); };
 $('box').addEventListener('click', toggleBox);
-$('auto').addEventListener('change', e => { S.auto = e.target.checked; save(); });
-$('thr').addEventListener('input', e => { S.thr = +e.target.value; $('thrv').textContent = S.thr + '%'; });
+$('auto').addEventListener('change', e => { S.auto = policyOf(S.tier).autoPit = e.target.checked; save(); });
+$('thr').addEventListener('input', e => { S.thr = policyOf(S.tier).pitWear = +e.target.value; $('thrv').textContent = S.thr + '%'; save(); });
+$('scpit').addEventListener('change', e => { policyOf(S.tier).scPit = e.target.checked; save(); });
+$('scthr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).scWear = v; $('scthrv').textContent = v + '%'; save(); });
+$('pushlast').addEventListener('change', e => { policyOf(S.tier).pushLast = +e.target.value; hud(); save(); });
+$('conswear').addEventListener('change', e => { policyOf(S.tier).conserveWear = +e.target.value; hud(); save(); });
 $('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; save(); });
 $('fig').addEventListener('click', e => {
   if (e.target.id === 'go') startRace();
@@ -290,6 +340,24 @@ function drawPreview() {
   $('prevcap').textContent = `${S.team.name} · #${S.team.num} ${S.team.driver} · ${tier().n} car`;
 }
 
+function renderSeason() {
+  const ssn = seasonOf(S.tier), table = seasonStandings(ssn, team());
+  $('s-meta').textContent = `${tier().n} · Season ${ssn.num} · Round ${ssn.round}/${ssn.total}`;
+  $('season').innerHTML = table.map((r, i) => `<li class="${r.me ? 'me' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${r.c1};border-color:${r.c2}"></span><span class="nm"><b>#${r.num}</b> ${esc(r.name)}</span><span class="st num">${r.wins ? r.wins + 'W' : r.pods ? r.pods + 'P' : ''}</span><span class="pts num">${r.pts} pts</span></li>`).join('');
+}
+function renderSponsor() {
+  const sp = S.sponsor, el = $('sponsor');
+  if (sp.active) {
+    const a = sp.active;
+    el.innerHTML = `<div class="spon-act"><b>${esc(a.name)}</b><small>${esc(a.desc)}</small><small class="num">${a.left} of ${a.total} races left · Earned ${usd(a.earned)}</small></div>`;
+  } else {
+    el.innerHTML = `<div class="spon-offers">${sp.offers.map(o => `<div class="spon-card"><div><b>${esc(o.name)}</b><small>${esc(o.desc)} · ${o.total} races</small></div><button class="btn" data-sign="${o.type}">Sign</button></div>`).join('')}</div>`;
+  }
+}
+$('sponsor').addEventListener('click', e => {
+  const b = e.target.closest('[data-sign]'); if (!b) return;
+  if (signOffer(S.sponsor, b.dataset.sign)) { renderSponsor(); save(); toast(`Signed sponsor deal with ${S.sponsor.active.name}.`); }
+});
 function renderJournal() {
   $('journal').innerHTML = S.journal.length ? S.journal.map(j => `<li><small>${esc(j.s)} · ${esc(j.n)} ${j.l}</small>${story(j.x)}</li>`).join('') : '<li class="empty">Your team\'s story starts with its first upgrade.</li>';
 }
@@ -305,7 +373,8 @@ function renderCareer() {
       const status = cur ? 'Racing here now' : open ? `${fmt(S.tf[id] || 0)} fame earned` : `To step up from ${TIER[t.parent].n}:`;
       const need = open ? '' : `<small class="req">Fame ${fmt(Math.min(pf, t.unlock))}/${fmt(t.unlock)}</small><span class="bar"><i style="width:${Math.min(100, pf / t.unlock * 100)}%"></i></span>
         <small class="req">Garage ${gp.have}/${gp.total} levels</small><span class="bar"><i style="width:${gp.have / gp.total * 100}%"></i></span>`;
-      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}</b><small>${status}</small>${need}</button>`;
+      const trp = S.trophies[id]?.titles ? ` <span class="trophy">🏆 ${S.trophies[id].titles}</span>` : '';
+      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}${trp}</b><small>${status}</small>${need}</button>`;
     }).join('')}</div></div>`;
   }).join('');
   const p = team();
@@ -313,7 +382,7 @@ function renderCareer() {
 }
 $('tree').addEventListener('click', e => {
   const b = e.target.closest('.tile[data-tier]'); if (!b || b.disabled || b.dataset.tier === S.tier) return;
-  S.tier = b.dataset.tier; setupRace(); renderCareer(); renderGarage(); drawPreview(); save();
+  S.tier = b.dataset.tier; syncControls(); setupRace(); renderCareer(); renderGarage(); renderSeason(); drawPreview(); save();
 });
 
 let armed = null;
@@ -321,9 +390,16 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderJournal(); drawPreview();
+  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
-function syncControls() { $('auto').checked = S.auto; $('thr').value = S.thr; $('thrv').textContent = S.thr + '%'; $('astart').checked = S.autoStart; }
+function syncControls() {
+  const p = policyOf(S.tier);
+  S.auto = p.autoPit; S.thr = p.pitWear; S.tires = p.tires;
+  $('auto').checked = p.autoPit; $('thr').value = p.pitWear; $('thrv').textContent = p.pitWear + '%';
+  $('scpit').checked = p.scPit; $('scthr').value = p.scWear; $('scthrv').textContent = p.scWear + '%';
+  $('pushlast').value = String(p.pushLast); $('conswear').value = String(p.conserveWear);
+  $('astart').checked = S.autoStart;
+}
 
 // developer panel: open the page with #dev
 if (DEV) {
@@ -362,7 +438,9 @@ function hud() {
   box.setAttribute('aria-pressed', me.pitReq);
   $('autorow').hidden = !t.pits;
   $('tirerow').hidden = !(t.feat.twotire && me.st.twoTire);
-  document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === S.tires));
+  document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === policyOf(S.tier).tires));
+  const pn = $('polnote'), ovr = racing && me.mode !== S.mode;
+  pn.hidden = !ovr; if (ovr) pn.textContent = `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`;
   const pos = order.indexOf(me) + 1;
   $('s-pos').textContent = phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`;
   $('s-lap').textContent = `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`;
@@ -423,7 +501,7 @@ function loop(now) {
 
 /* ---------- boot ---------- */
 syncControls(); syncTeamForm();
-setupRace(); renderCareer(); renderGarage(); renderJournal(); checkUnlocks();
+setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); checkUnlocks();
 if (migrated) toast('Welcome to v0.3! Every series now has its own garage, so upgrades start fresh. Your team, bank and fame carried over.');
 away((Date.now() - S.last) / 1000); S.last = Date.now();
 drawPreview(); hud(); save();

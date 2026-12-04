@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'sim', 'render', 'main'];
+const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'season', 'sim', 'render', 'main'];
 
 function bundleModule(name) {
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');

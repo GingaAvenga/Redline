@@ -3,7 +3,8 @@ import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { DNF_SHARE, finishMoney, lapMoney, nodeCost } from '../js/economy.js';
 import { reqMet, treeFor, treeProgress, playerStats, aiStats } from '../js/skills.js';
-import { newRace, grid, step } from '../js/sim.js';
+import { createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace } from '../js/season.js';
+import { newRace, grid, step, evalPolicyMode } from '../js/sim.js';
 
 const tier = TIER.kart;
 const tree = treeFor(tier.id);
@@ -61,5 +62,66 @@ assert.ok(sawLockup, 'should observe lockup under push');
 assert.ok(sawWall, 'should observe wall impact under push');
 assert.ok(sawDispatch, 'should dispatch recovery truck');
 assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
+
+// Pit Wall Policy: evalPolicyMode + SC pit trigger
+{
+  const R = { laps: 10, sc: 0 };
+  const c = { me: true, p: 5, wear: .4, mode: 'normal', baseMode: 'normal', policy: { pushLast: 2, conserveWear: 60, autoPit: false, pitWear: 65, scPit: true, scWear: 35 } };
+  assert.equal(evalPolicyMode(R, c), 'normal');
+  c.wear = .62;
+  assert.equal(evalPolicyMode(R, c), 'conserve');
+  c.p = 8.2;
+  assert.equal(evalPolicyMode(R, c), 'push');
+  c.wear = .85;
+  assert.equal(evalPolicyMode(R, c), 'conserve');
+
+  let seed = 42;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.f4, {});
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.f4, rng, i) }));
+  const Rsc = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, mode: 'normal', policy: { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 }, ballast: 1 }, ai, rng);
+  grid(Rsc, rng); Rsc.state = 'racing';
+  const me = Rsc.cars[0];
+  me.p = 1.99; me.v = Rsc.k; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
+  const evs = step(Rsc, .5, rng);
+  assert.ok(evs.some(e => e.type === 'pitIn' && e.c.me), 'SC pit policy should box player when sc > 0 and wear >= scWear');
+}
+
+// Persistent Seasons: 9 unique rivals, standings, and championship payout
+{
+  let seed = 77;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const t = TIER.kart, teamInfo = { name: 'Me', num: 7, c1: '#e3261b', c2: '#fff', team: 'Redline' };
+  const ssn = createSeason(t, 7, 1, rng);
+  assert.equal(ssn.rivals.length, 9);
+  assert.equal(new Set([7, ...ssn.rivals.map(r => r.num)]).size, 10);
+  const order = [{ me: true, out: false }, ...ssn.rivals.map(r => ({ me: false, rivalId: r.id, out: false }))];
+  let res;
+  for (let r = 0; r < ssn.total; r++) res = recordSeasonRace(ssn, t, order, teamInfo);
+  assert.equal(res.done, true);
+  assert.equal(res.champPos, 1);
+  assert.equal(res.isTitle, true);
+  assert.ok(res.bonusCash > 0 && res.bonusFame > 0);
+  assert.equal(seasonStandings(ssn, teamInfo)[0].me, true);
+}
+
+// Sponsor Contracts: lap, podium, clean, and 10-race expiry
+{
+  const sp = { active: null, offers: generateOffers() };
+  assert.equal(sp.offers.length, 3);
+  assert.equal(signOffer(sp, 'lap'), true);
+  assert.equal(sponsorLapBonus(sp, 100), 25);
+  let settled;
+  for (let i = 0; i < 10; i++) settled = settleSponsorRace(sp, { pos: 2, out: false, clean: true, racePurse: 1000 });
+  assert.equal(settled.completed, true);
+  assert.equal(sp.active, null);
+  assert.equal(sp.offers.length, 3);
+  signOffer(sp, 'podium');
+  assert.equal(settleSponsorRace(sp, { pos: 2, out: false, clean: false, racePurse: 1000 }).bonus, 600);
+  sp.active = null; sp.offers = generateOffers();
+  signOffer(sp, 'clean');
+  assert.equal(settleSponsorRace(sp, { pos: 5, out: false, clean: true, racePurse: 1000 }).bonus, 350);
+  assert.equal(settleSponsorRace(sp, { pos: 1, out: false, clean: false, racePurse: 1000 }).bonus, 0);
+}
 
 console.log('check: all assertions passed');
