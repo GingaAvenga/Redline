@@ -123,7 +123,7 @@ function handle(evs) {
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
       if (mine) raceClean = false;
-      log(`Contact: ${e.b.name} and ${e.a.name}`, mine);
+      log(`${e.tier === 'shunt' ? 'Heavy shunt' : 'Contact'}: ${e.b.name} and ${e.a.name}`, mine);
       if (mine) {
         const self = e.a.me ? e.a : e.b, other = e.a.me ? e.b : e.a;
         toast(`Contact with ${other.name}! You lost time` + (self.damage > .005 ? ` and have ${Math.round(self.damage * 100)}% damage. Pit to repair it.` : '.'));

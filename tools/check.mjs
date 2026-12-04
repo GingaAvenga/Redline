@@ -124,4 +124,40 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   assert.equal(settleSponsorRace(sp, { pos: 1, out: false, clean: false, racePurse: 1000 }).bonus, 0);
 }
 
+// 3-tier contact & class durability
+{
+  let seed = 9;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const stGp = playerStats(TIER.gp, {}), stCup = playerStats(TIER.cup, {});
+  const aiGp = Array.from({ length: 9 }, (_, i) => ({ name: `G${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.gp, rng, i) }));
+  const aiCup = Array.from({ length: 9 }, (_, i) => ({ name: `C${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(TIER.cup, rng, i) }));
+  const Rgp = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stGp, mode: 'push', ballast: 1 }, aiGp, rng);
+  const Rcup = newRace(TIER.cup, TRACKS.daytona, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: stCup, mode: 'conserve', ballast: 1 }, aiCup, rng);
+  assert.ok(Rgp.dur < 1 && Rcup.dur > 1, 'open-wheel durability should be lower than stock car durability');
+
+  // Gentle side-by-side overlap -> rub with 0 damage and 0 spin
+  grid(Rcup, rng); Rcup.state = 'racing';
+  const a = Rcup.cars[0], b = Rcup.cars[1];
+  a.p = 1.2; b.p = 1.2; a.d = 0; b.d = Rcup.W * .5; a.v = b.v = Rcup.k * .8;
+  const rubEvs = step(Rcup, .02, rng);
+  assert.ok(rubEvs.some(e => e.type === 'rub'), 'gentle overlap should emit rub event');
+  assert.equal(a.damage, 0); assert.equal(b.damage, 0);
+  assert.equal(a.spinT, 0); assert.equal(b.spinT, 0);
+
+  // High-speed rear impact -> contact with tier (shove/shunt)
+  grid(Rgp, rng); Rgp.state = 'racing';
+  let sawContact = false;
+  for (let i = 0; i < 40 && !sawContact; i++) {
+    const x = Rgp.cars[0], y = Rgp.cars[1];
+    x.p = 1.5; y.p = 1.499; x.d = y.d = 0; x.v = Rgp.k * .3; y.v = Rgp.k * 1.1; x.cool = y.cool = 0;
+    const evs = step(Rgp, .02, rng);
+    const cEv = evs.find(e => e.type === 'contact');
+    if (cEv) {
+      sawContact = true;
+      assert.ok(cEv.tier === 'shove' || cEv.tier === 'shunt');
+    }
+  }
+  assert.ok(sawContact, 'high-speed rear impact should produce contact event');
+}
+
 console.log('check: all assertions passed');

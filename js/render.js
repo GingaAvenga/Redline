@@ -207,12 +207,15 @@ export function makeView(cv) {
         const q = pose(G, e.s, e.d);
         skidMark(e.s, e.d, q.a + e.c.yaw, R.L * .18, 'rgba(12,12,12,.65)', R.L * .45);
         for (let i = 0; i < 6; i++) emit(q.x, q.y, (Math.random() - .5) * u * 1.6, (Math.random() - .5) * u * 1.6, u * (.32 + Math.random() * .24), 'rgba(235,235,235,.65)', .85);
+      } else if (e.type === 'rub') {
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, sp = u * (2.5 + Math.random() * 4); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .12, '#ffd24d', .22, 'spark'); }
       } else if (e.type === 'contact') {
-        const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me;
-        if (e.sev > .35) rings.push({ wx: q.x, wy: q.y, maxR: R.L * (1.6 + e.sev * .8), col: mine ? '#ff4f4f' : '#ffd24d', t: 0, life: .35 });
-        for (let i = 0; i < 12; i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .16, '#ffd24d', .32, 'spark'); }
-        for (let i = 0; i < 6; i++) { const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
-        if (mine) { shake = Math.max(shake, 8); flashT = .28; } else if (e.sev > .6) shake = Math.max(shake, 4);
+        const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me, sh = e.tier === 'shunt';
+        if (e.sev > .35) rings.push({ wx: q.x, wy: q.y, maxR: R.L * (1.6 + e.sev * (sh ? 1.1 : .7)), col: mine ? '#ff4f4f' : '#ffd24d', t: 0, life: .35 });
+        for (let i = 0; i < (sh ? 14 : 10); i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, u * .16, '#ffd24d', .32, 'spark'); }
+        for (let i = 0; i < (sh ? 7 : 4); i++) { const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2); debris.push({ wx: q.x, wy: q.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col: i % 2 ? e.b.c1 : '#111', t: 0 }); }
+        if (mine) { shake = Math.max(shake, sh ? 9 : 6); flashT = sh ? .3 : .2; } else if (e.sev > .6) shake = Math.max(shake, sh ? 5 : 3);
       } else if (e.type === 'wall') {
         const q = pose(G, e.s, e.d);
         rings.push({ wx: q.x, wy: q.y, maxR: R.L * (e.fire > .4 ? 2.8 : 2.0), col: e.fire > .4 ? '#ff551a' : '#ffae33', t: 0, life: .38 });
@@ -282,6 +285,7 @@ export function makeView(cv) {
       g.rotate(ang);
       if (c.braking && c.pitT <= 0 && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -L * .52, -L * .14, 2.5, 2); g.fill(); ell(g, -L * .52, L * .14, 2.5, 2); g.fill(); }
       if (c.boost && c.pitT <= 0 && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
+      if (c.draftT > .35 && c.pitT <= 0 && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(1, L * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-L * .45, sg * L * .22); g.lineTo(-L * 1.15, sg * L * .25); g.stroke(); } }
       drawCar(g, kind, L, c.c1, c.c2);
       g.restore(); g.globalAlpha = 1;
       if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - L * .8], [q.x - 6, q.y - L * .8 - 9], [q.x + 6, q.y - L * .8 - 9]]); g.fill(); }
