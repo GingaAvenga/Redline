@@ -34,6 +34,7 @@ try {
     S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team);
     if (!Array.isArray(S.journal)) S.journal = [];
     if (!S.policy || typeof S.policy !== 'object') S.policy = {};
+    if (!Object.keys(S.policy).length) S.policy[S.tier] = { ...DEFAULT_POLICY, autoPit: !!S.auto, pitWear: S.thr || 65, tires: S.tires || 4 };
     if (!S.seasons || typeof S.seasons !== 'object') S.seasons = {};
     if (!S.trophies || typeof S.trophies !== 'object') S.trophies = {};
     if (!S.sponsor || typeof S.sponsor !== 'object') S.sponsor = { active: null, offers: generateOffers() };
@@ -72,10 +73,7 @@ const ballastN = () => tier().feat.bop ? (S.ballast[S.tier] || 0) : 0;
 const team = () => ({ name: S.team.driver, num: S.team.num, c1: hex(S.team.c1, '#e3261b'), c2: hex(S.team.c2, '#f3f3f1'), team: S.team.name });
 const comp = st => st.pace * (.5 * st.grip + .5 * st.top);
 function policyOf(id) {
-  if (!S.policy[id]) {
-    S.policy[id] = { ...DEFAULT_POLICY };
-    if (id === S.tier) Object.assign(S.policy[id], { autoPit: !!S.auto, pitWear: S.thr || 65, tires: S.tires || 4 });
-  }
+  if (!S.policy[id]) S.policy[id] = { ...DEFAULT_POLICY };
   return S.policy[id];
 }
 function seasonOf(id) {
@@ -118,6 +116,7 @@ function handle(evs) {
     const me = e.c && e.c.me;
     if (e.type === 'lap' && me) {
       const base = lapPrize(R.laps), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
+      if (sb > 0) renderSponsor();
       const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+' + usd(g), t: 0 });
       const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt;
     } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
@@ -158,15 +157,16 @@ function endRace() {
   const ssn = seasonOf(t.id), sr = recordSeasonRace(ssn, t, order, team());
   let seasonNote = null;
   if (sr.done) {
-    S.money += sr.bonusCash; S.tf[t.id] = (S.tf[t.id] || 0) + sr.bonusFame;
+    const bonusCash = sr.bonusCash * mult();
+    S.money += bonusCash; S.tf[t.id] = (S.tf[t.id] || 0) + sr.bonusFame;
     const tr = S.trophies[t.id] || (S.trophies[t.id] = { titles: 0, seasons: 0, bestPos: 99 });
     tr.seasons++; tr.bestPos = Math.min(tr.bestPos, sr.champPos);
     if (sr.isTitle) tr.titles++;
     const titleMsg = sr.isTitle ? `Championship won in ${t.n}!` : `Finished P${sr.champPos} in ${t.n} Season ${ssn.num}.`;
-    toast(`${titleMsg} +${usd(sr.bonusCash)} · +${fmt(sr.bonusFame)} fame`);
-    S.journal.unshift({ s: t.n, n: `Season ${ssn.num}`, l: sr.isTitle ? '🏆 Champion' : `P${sr.champPos}`, x: `${titleMsg} Bonus: ${usd(sr.bonusCash)} and ${fmt(sr.bonusFame)} fame.` });
+    toast(`${titleMsg} +${usd(bonusCash)} · +${fmt(sr.bonusFame)} fame`);
+    S.journal.unshift({ s: t.n, n: `Season ${ssn.num}`, l: sr.isTitle ? '🏆 Champion' : `P${sr.champPos}`, x: `${titleMsg} Bonus: ${usd(bonusCash)} and ${fmt(sr.bonusFame)} fame.` });
     S.journal.length = Math.min(S.journal.length, 80);
-    seasonNote = { num: ssn.num, champPos: sr.champPos, isTitle: sr.isTitle, bonusCash: sr.bonusCash, bonusFame: sr.bonusFame };
+    seasonNote = { num: ssn.num, champPos: sr.champPos, isTitle: sr.isTitle, bonusCash, bonusFame: sr.bonusFame };
     S.seasons[t.id] = createSeason(t, S.team.num, ssn.num + 1, Math.random);
   }
   let bopNote = '';
@@ -277,11 +277,11 @@ $('garage').addEventListener('click', e => {
 
 /* ---------- static UI ---------- */
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.mode; hud(); }));
-document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { S.tires = policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
+document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
 const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitT > 0 || me.done) return; me.pitReq = !me.pitReq; hud(); };
 $('box').addEventListener('click', toggleBox);
-$('auto').addEventListener('change', e => { S.auto = policyOf(S.tier).autoPit = e.target.checked; save(); });
-$('thr').addEventListener('input', e => { S.thr = policyOf(S.tier).pitWear = +e.target.value; $('thrv').textContent = S.thr + '%'; save(); });
+$('auto').addEventListener('change', e => { policyOf(S.tier).autoPit = e.target.checked; save(); });
+$('thr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).pitWear = v; $('thrv').textContent = v + '%'; save(); });
 $('scpit').addEventListener('change', e => { policyOf(S.tier).scPit = e.target.checked; save(); });
 $('scthr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).scWear = v; $('scthrv').textContent = v + '%'; save(); });
 $('pushlast').addEventListener('change', e => { policyOf(S.tier).pushLast = +e.target.value; hud(); save(); });
@@ -324,7 +324,7 @@ $('teamform').addEventListener('input', () => {
   S.team.driver = $('dname').value.trim().slice(0, 20) || 'You';
   const n = Math.round(+$('tnum').value); if (n >= 0 && n <= 99) S.team.num = n;
   S.team.c1 = hex($('tc1').value, S.team.c1); S.team.c2 = hex($('tc2').value, S.team.c2);
-  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderJournal(); renderGarage(); }, 250); save();
+  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderSeason(); renderJournal(); renderGarage(); }, 250); save();
 });
 $('teamform').addEventListener('submit', e => e.preventDefault());
 function sizeCanvas(cv) {
@@ -394,7 +394,6 @@ $('reset').addEventListener('click', () => {
 });
 function syncControls() {
   const p = policyOf(S.tier);
-  S.auto = p.autoPit; S.thr = p.pitWear; S.tires = p.tires;
   $('auto').checked = p.autoPit; $('thr').value = p.pitWear; $('thrv').textContent = p.pitWear + '%';
   $('scpit').checked = p.scPit; $('scthr').value = p.scWear; $('scthrv').textContent = p.scWear + '%';
   $('pushlast').value = String(p.pushLast); $('conswear').value = String(p.conserveWear);

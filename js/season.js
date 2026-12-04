@@ -70,9 +70,9 @@ export const CONTRACT_RACES = 10;
 export function generateOffers(rng = Math.random) {
   const pick = arr => arr[Math.floor(rng() * arr.length)];
   return [
-    { id: 'lap', name: pick(SPONSOR_NAMES.lap), type: 'lap', rate: 0.25, desc: '+25% lap cash every lap', total: CONTRACT_RACES },
-    { id: 'podium', name: pick(SPONSOR_NAMES.podium), type: 'podium', rate: 0.60, desc: '+60% race purse on P1–P3 finish', total: CONTRACT_RACES },
-    { id: 'clean', name: pick(SPONSOR_NAMES.clean), type: 'clean', rate: 0.35, desc: '+35% race purse for a clean finish (no contact, spin, or DNF)', total: CONTRACT_RACES },
+    { name: pick(SPONSOR_NAMES.lap), type: 'lap', rate: 0.25, desc: '+25% lap cash every lap', total: CONTRACT_RACES },
+    { name: pick(SPONSOR_NAMES.podium), type: 'podium', rate: 0.60, desc: '+60% race purse on P1–P3 finish', total: CONTRACT_RACES },
+    { name: pick(SPONSOR_NAMES.clean), type: 'clean', rate: 0.35, desc: '+35% race purse for a clean finish (no contact, spin, or DNF)', total: CONTRACT_RACES },
   ];
 }
 
