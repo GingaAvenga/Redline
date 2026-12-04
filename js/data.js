@@ -1,9 +1,9 @@
 // Game content: tiers, career branches, upgrades, liveries, names.
 // Everything here is data so new series and teams can be added without touching game logic.
 
-// Car footprint: length = CAR_SCALE × l × track width, width as a fraction of length. Shared by physics and drawing.
+// Car footprint: real-meter length lm, width as a fraction of length. Shared by physics and drawing.
 export const CAR_SCALE = .6;
-export const CAR = { kart: { l: .72, w: .62 }, formula: { l: .95, w: .42 }, gp: { l: 1.05, w: .4 }, indy: { l: 1, w: .42 }, gt: { l: 1, w: .47 }, proto: { l: 1.08, w: .46 }, hyper: { l: 1.1, w: .47 }, stock: { l: 1.08, w: .46 }, truck: { l: 1.08, w: .47 } };
+export const CAR = { kart: { l: .72, lm: 2.0, w: .62 }, formula: { l: .95, lm: 4.8, w: .42 }, gp: { l: 1.05, lm: 5.5, w: .4 }, indy: { l: 1, lm: 5.1, w: .42 }, gt: { l: 1, lm: 4.6, w: .47 }, proto: { l: 1.08, lm: 4.75, w: .46 }, hyper: { l: 1.1, lm: 5.0, w: .47 }, stock: { l: 1.08, lm: 4.9, w: .46 }, truck: { l: 1.08, lm: 5.2, w: .47 } };
 
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 

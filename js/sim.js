@@ -3,7 +3,7 @@
 // brake for corners, slipstream, and treat each other as solid: they cannot drive through
 // another car, they leave room when alongside, and they back out when squeezed.
 import { geo, lineAt, idx } from './geometry.js';
-import { CAR, CAR_SCALE } from './data.js';
+import { CAR } from './data.js';
 
 export const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
@@ -39,8 +39,8 @@ function mkCar(o, me, id, st) {
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
 export function newRace(tier, track, player, ai, rng) {
-  const G = geo(track), laps = raceLaps(tier, track), dim = CAR[tier.car] || { l: 1, w: .45 };
-  const L = 2 * G.hw * dim.l * CAR_SCALE, W = L * dim.w, feat = tier.feat || {};
+  const G = geo(track), laps = raceLaps(tier, track), dim = CAR[tier.car] || { lm: 4.8, w: .45 };
+  const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const R = { tier: tier.id, track: track.id, carKind: tier.car, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     wall: track.type === 'street' ? G.hw * 1.06 : track.type === 'oval' ? G.hw * 1.08 : G.hw * 1.34, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),

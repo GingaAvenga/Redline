@@ -255,11 +255,18 @@ export function makeView(cv) {
   let calm = false; try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
 
   function clampCam() {
-    cam.zoom = Math.max(1, Math.min(5, cam.zoom));
+    cam.zoom = Math.max(1, Math.min(16, cam.zoom));
     if (cam.zoom <= 1.01) { cam.zoom = 1; cam.panX = 0; cam.panY = 0; }
   }
   function resetCam() { cam.zoom = 1; cam.panX = 0; cam.panY = 0; cam.follow = false; cam.targetId = 0; }
-  function setFollow(on) { cam.follow = !!on; if (cam.follow && cam.zoom < 1.8) cam.zoom = 2.6; }
+  function setFollow(on) {
+    cam.follow = !!on;
+    if (cam.follow) {
+      const want = Math.max(2.6, Math.min(12, 36 / Math.max(1, tw)));
+      if (cam.zoom < want * .7) cam.zoom = want;
+      clampCam();
+    }
+  }
   function setTarget(id) { cam.targetId = id || 0; }
   function zoomBy(f) { cam.zoom *= f; clampCam(); }
   cv.addEventListener('wheel', e => {
@@ -414,7 +421,7 @@ export function makeView(cv) {
     if (bg) g.drawImage(bg, 0, 0, W, H);
     if (skids) g.drawImage(skids, 0, 0, W, H);
     if (!R || !G) { g.restore(); return; }
-    const L = R.L * k, u = G.hw;
+    const L = R.L * k, visL = Math.max(L, 10 / cam.zoom), u = G.hw;
     for (const d of debris) {
       if (d.t < .6) { d.wx += d.vx * dt; d.wy += d.vy * dt; d.vx *= Math.exp(-4 * dt); d.vy *= Math.exp(-4 * dt); d.ang += d.va * dt; }
       d.t += dt;
@@ -444,19 +451,19 @@ export function makeView(cv) {
       g.save(); g.translate(q.x, q.y);
       if (c.ghost) g.globalAlpha = .45;
       if (c.out) g.globalAlpha = c.rec === 'done' ? .55 : .85;
-      if (c.me && !c.out) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, L * .85, L * .85); g.fill(); }
-      else if (c.id === cam.targetId && !c.me) { g.fillStyle = 'rgba(245,197,24,.3)'; ell(g, 0, 0, L * .9, L * .9); g.fill(); }
+      if (c.me && !c.out) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, visL * .85, visL * .85); g.fill(); }
+      else if (c.id === cam.targetId && !c.me) { g.fillStyle = 'rgba(245,197,24,.3)'; ell(g, 0, 0, visL * .9, visL * .9); g.fill(); }
       g.rotate(ang);
-      if (c.braking && c.pitT <= 0 && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -L * .52, -L * .14, 2.5, 2); g.fill(); ell(g, -L * .52, L * .14, 2.5, 2); g.fill(); }
-      if (c.boost && c.pitT <= 0 && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
-      if (c.draftT > .35 && c.pitT <= 0 && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(1, L * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-L * .45, sg * L * .22); g.lineTo(-L * 1.15, sg * L * .25); g.stroke(); } }
-      drawCar(g, kind, L, c.c1, c.c2);
+      if (c.braking && c.pitT <= 0 && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -visL * .52, -visL * .14, 2.5, 2); g.fill(); ell(g, -visL * .52, visL * .14, 2.5, 2); g.fill(); }
+      if (c.boost && c.pitT <= 0 && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(2, visL * .14); g.beginPath(); g.moveTo(-visL * .55, 0); g.lineTo(-visL * 1.35, 0); g.stroke(); }
+      if (c.draftT > .35 && c.pitT <= 0 && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(1, visL * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-visL * .45, sg * visL * .22); g.lineTo(-visL * 1.15, sg * visL * .25); g.stroke(); } }
+      drawCar(g, kind, visL, c.c1, c.c2);
       g.restore(); g.globalAlpha = 1;
-      if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - L * .8], [q.x - 6, q.y - L * .8 - 9], [q.x + 6, q.y - L * .8 - 9]]); g.fill(); }
-      else if (c.id === cam.targetId) { g.fillStyle = '#f5c518'; poly(g, [[q.x, q.y - L * .8], [q.x - 6, q.y - L * .8 - 9], [q.x + 6, q.y - L * .8 - 9]]); g.fill(); }
+      if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, q.y - visL * .8], [q.x - 6, q.y - visL * .8 - 9], [q.x + 6, q.y - visL * .8 - 9]]); g.fill(); }
+      else if (c.id === cam.targetId) { g.fillStyle = '#f5c518'; poly(g, [[q.x, q.y - visL * .8], [q.x - 6, q.y - visL * .8 - 9], [q.x + 6, q.y - visL * .8 - 9]]); g.fill(); }
       if (c.pitT > 0 && c.pitDur > 0) {
         g.strokeStyle = '#35c27a'; g.lineWidth = 2.5; g.beginPath();
-        g.arc(q.x, q.y, L * .8, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
+        g.arc(q.x, q.y, visL * .8, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
       }
     }
 
@@ -464,8 +471,8 @@ export function makeView(cv) {
     if (R.sc > 0 && R.scLead) {
       const sq = P(R.scLead.s + R.L * 2.2, R.scLead.d);
       g.save(); g.translate(sq.x, sq.y); g.rotate(sq.a);
-      drawCar(g, 'gt', L * 1.05, '#e8eaee', '#111');
-      if (Math.floor(fxT * 8) % 2) { g.fillStyle = '#ffaa00'; ell(g, 0, 0, L * .18, L * .18); g.fill(); }
+      drawCar(g, 'gt', visL * 1.05, '#e8eaee', '#111');
+      if (Math.floor(fxT * 8) % 2) { g.fillStyle = '#ffaa00'; ell(g, 0, 0, visL * .18, visL * .18); g.fill(); }
       g.restore();
     }
 
@@ -474,9 +481,9 @@ export function makeView(cv) {
       const tq = P(tr.s, tr.d), twq = pose(G, tr.s, tr.d);
       if (tr.state === 'work' && Math.random() < .6) emit(twq.x, twq.y, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * .25, 'rgba(245,250,255,.75)', .35);
       g.save(); g.translate(tq.x, tq.y); g.rotate(tq.a);
-      g.fillStyle = '#e5a91a'; rr(g, -L * .65, -L * .32, L * 1.3, L * .64, 2); g.fill();
-      g.fillStyle = '#262a31'; g.fillRect(-L * .6, -L * .26, L * .75, L * .52);
-      if (Math.floor(fxT * 10) % 2) { g.fillStyle = '#ff9900'; ell(g, L * .25, 0, L * .16, L * .16); g.fill(); }
+      g.fillStyle = '#e5a91a'; rr(g, -visL * .65, -visL * .32, visL * 1.3, visL * .64, 2); g.fill();
+      g.fillStyle = '#262a31'; g.fillRect(-visL * .6, -visL * .26, visL * .75, visL * .52);
+      if (Math.floor(fxT * 10) % 2) { g.fillStyle = '#ff9900'; ell(g, visL * .25, 0, visL * .16, visL * .16); g.fill(); }
       g.restore();
     }
 

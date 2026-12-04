@@ -13,6 +13,7 @@
     "check": "node tools/check.mjs",
     "osm:test": "node tools/osm-test.mjs",
     "render:test": "node tools/render-env-test.mjs",
+    "geo:test": "node tools/geometry-scale-test.mjs",
     "build": "node tools/build-html.mjs"
   }
 }
