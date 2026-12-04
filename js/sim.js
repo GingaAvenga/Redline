@@ -2,8 +2,12 @@
 // from the centreline, and a speed v (layout units per second). Cars follow the racing line,
 // brake for corners, slipstream, and treat each other as solid: they cannot drive through
 // another car, they leave room when alongside, and they back out when squeezed.
-import { geo, lineAt, idx } from './geometry.js';
+import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt } from './geometry.js';
+import { buildSpec, maxCornerSpeed, stepVehicle, resolveCarCarCollision, resolveCarWallCollision } from './physics.js';
 import { CAR } from './data.js';
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const wrapA = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
 
 export const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
@@ -35,7 +39,12 @@ function mkCar(o, me, id, st) {
     latV: 0, defT: 0, defSide: 0, diveT: 0, diveCool: 0, rubCool: 0, draftT: 0,
     drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, lineBias: 0 },
     rivalId: o.rivalId || null, policy: null,
-    in: { thr: 0, brk: 0, str: 0 } };
+    x: 0, y: 0, theta: 0, vx: 0, vy: 0, omega: 0, segIdx: 0,
+    vLon: 0, vLat: 0, beta: 0, axLon: 0, frontSat: 0, rearSat: 0, surface: 'asphalt',
+    _syncP: 0, _syncD: 0, _syncV: 0,
+    recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, stallT: 0,
+    pitState: 'none',
+    in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
@@ -44,6 +53,7 @@ export function newRace(tier, track, player, ai, rng) {
   const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const base = lapTime(tier, track), k = tier.vmax / 3.6, rateScale = Math.min(1, track.base / base);
   const R = { tier: tier.id, track: track.id, carKind: tier.car, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+    veh: buildSpec(tier),
     wall: track.type === 'street' ? G.hw * 1.06 : track.type === 'oval' ? G.hw * 1.08 : G.hw * 1.34, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
     laps, base, k, rateScale, pits: tier.pits, wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
@@ -70,17 +80,32 @@ export function grid(R, rng) {
   const q = c => c.st.pace * c.form * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + gauss(rng) * .02);
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.v = 0; c.lapStart = 0;
+    const ps = pose(R.G, c.s, c.d);
+    c.x = ps.x; c.y = ps.y; c.theta = ps.a; c.vx = 0; c.vy = 0; c.omega = 0; c.segIdx = idx(R.G, c.s);
+    c._syncP = c.p; c._syncD = c.d; c._syncV = c.v;
   });
 }
 
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
 const onTrack = c => c.pitT <= 0 && !c.ghost && !c.out;
 
+function syncIfTeleported(R, c) {
+  if (Math.abs(c.p - c._syncP) > 1e-6 || Math.abs(c.d - c._syncD) > 1e-4 || Math.abs(c.v - c._syncV) > 1e-3) {
+    c.s = (((c.p % 1) + 1) % 1) * R.G.L;
+    const ps = pose(R.G, c.s, c.d);
+    c.x = ps.x; c.y = ps.y; c.theta = ps.a + (c.yaw || 0);
+    c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = c.yawV || 0;
+    c.segIdx = idx(R.G, c.s);
+  }
+}
+
 export function step(R, dt, rng) {
   const ev = [];
   if (R.state !== 'racing') return ev;
+  for (const c of R.cars) syncIfTeleported(R, c);
   let rem = dt;
-  while (rem > 1e-9 && R.state === 'racing') { const h = Math.min(.025, rem); rem -= h; sub(R, h, rng, ev); }
+  while (rem > 1e-9 && R.state === 'racing') { const h = Math.min(.01, rem); rem -= h; sub(R, h, rng, ev); }
+  for (const c of R.cars) { c._syncP = c.p; c._syncD = c.d; c._syncV = c.v; }
   return ev;
 }
 
@@ -168,69 +193,90 @@ function sub(R, h, rng, ev) {
     if (!R.oval && !R.street && Math.abs(c.d) > G.hw) { c.offTrack = true; vd *= 0.78; }
     else c.offTrack = false;
     c.vFree = vd;
+    // 1. Lookahead braking horizon + Pure Pursuit + counter-steer damping + traction-circle throttle
+    const muEst = Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? 0.65 : 1));
+    const nLook = Math.min(40, Math.floor(G.N * 0.4));
+    const aPlan = Math.max(2, R.veh.maxBrakeG * 9.81 * 0.78 * muEst);
+    let vPlan = R.veh.vmax * f * (1 + b);
+    for (let k = nLook; k >= 0; k--) {
+      const j = (c.segIdx + k) % G.N;
+      const vCap = Math.min(G.v[j] * R.k * f * (1 + b), maxCornerSpeed(R.veh, G.ks[j], G.bank[j], muEst));
+      vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aPlan * G.ds));
+    }
+    vd = Math.min(vd, vPlan);
     if (R.sc > 0) {
-      // the leader is held behind the safety car; everyone else closes up at racing speed and queues
       if (c === R.scLead) vd = Math.min(vd, R.k * .5);
       else { const q = c.scAhead; if (q) vd = Math.min(vd, Math.max(0, q.v + (gapOf(R, q, c) - R.L * 2) * 1.5)); }
     }
     if (c.spinT > 0) vd = 0;
     if (c.back > 0) { c.back -= h; vd *= .9; }
-    // hitbox: never drive into the car directly ahead
     let bg = 1e9, blk = null;
     for (const o of act) if (o !== c) { const g = gapOf(R, o, c); if (g > 0 && g < R.L * 4 && g < bg && Math.abs(o.d - c.d) < R.W * 1.02) { bg = g; blk = o; } }
     if (blk) vd = Math.min(vd, Math.max(0, blk.v + (bg - R.L * 1.15) * 2.5));
-    const acc = R.k * .35 * c.st.launch, vPrev = c.v;
-    let brk = R.k * 2.2 * (c.diveT > 0 ? 1.12 : 1);
-    if (c.lockT > 0) { brk *= 0.45; c.lockT = Math.max(0, c.lockT - h); }
-    c.v += Math.max(-brk * h, Math.min(acc * h, vd - c.v));
-    const decel = (vPrev - c.v) / Math.max(1e-6, h * R.k * R.rateScale), kIn = Math.min(1, h * 16);
-    const tPed = decel > 0.12 ? -Math.min(1, decel / 1.4) : Math.min(1, Math.max(0, (c.v / Math.max(1e-6, R.k)) * (1 - cn * .45) + (c.v > vPrev ? Math.min(1, (c.v - vPrev) / (h * R.k * .25)) : 0)));
-    const curPed = c.in.thr - c.in.brk, ped = curPed + (tPed - curPed) * Math.min(1, h * 10);
-    c.in.thr = Math.max(0, ped); c.in.brk = Math.max(0, -ped);
+
+    const Ld = Math.max(R.L * 1.4, Math.min(R.L * 4.5, c.v * 0.45));
+    const tp = pose(G, c.s + Ld, c.tgt);
+    const alpha = wrapA(Math.atan2(tp.y - c.y, tp.x - c.x) - c.theta);
+    const ppStr = Math.atan2(2 * R.veh.wb * Math.sin(alpha), Ld) / R.veh.maxSteer;
+    const omegaRef = c.v * G.signedK[c.segIdx];
+    const kBeta = 0.65, kOmega = 0.22;
+    const rawStr = ppStr - kBeta * (c.beta || 0) - kOmega * ((c.omega || 0) - omegaRef);
+    c.in.str = clamp(rawStr, -1, 1);
+    c.in.rev = false;
+
+    const vErr = vd - c.v;
+    if (vErr >= 0) {
+      let thr = clamp(vErr / Math.max(2, R.k * 0.12), 0, 1);
+      // Traction-circle throttle modulation
+      const steerLoad = Math.abs(c.in.str);
+      if (steerLoad > 0.35 || (c.rearSat || 0) > 0.8) {
+        thr *= clamp(1 - 0.55 * Math.max(0, steerLoad - 0.35) - 0.5 * Math.max(0, (c.rearSat || 0) - 0.8), 0.15, 1);
+      }
+      c.in.thr = clamp(thr, 0, 1);
+      c.in.brk = 0;
+    } else {
+      c.in.thr = 0;
+      c.in.brk = clamp(-vErr / Math.max(2, R.k * 0.15), 0, 1);
+    }
+    if (c.lockT > 0) { c.in.brk *= 0.65; c.lockT = Math.max(0, c.lockT - h); }
     c.braking = c.in.brk > 0.25;
-    const rawStr = Math.max(-1, Math.min(1, (c.tgt - c.d) / (G.hw * .7)));
-    const cs = Math.abs(c.yaw) > 0.16 ? -Math.sign(c.yaw) * Math.min(1, Math.abs(c.yaw) * 1.8) * c.drv.skill : 0;
-    c.in.str += (Math.max(-1, Math.min(1, rawStr + cs * 0.5)) - c.in.str) * kIn;
-    const mu = Math.max(.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? .65 : 1));
-    const diveRisk = c.diveT > 0 && c.in.brk > 0.65 ? 0.16 : 0;
-    if (cn > 0.25 && c.in.brk > 0.72 && c.lockT <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.45 || c.mode === 'push' || c.diveT > 0) && rng() < (0.12 + diveRisk + (1 - c.drv.braking) * 0.2 + (c.mode === 'push' ? 0.1 : 0)) * (1 + c.wear) * h * 8 * R.rateScale / mu) {
-      c.lockT = 0.45 + rng() * 0.45; c.wear = Math.min(1, c.wear + 0.008);
-      c.vd += -Math.sign(lineAt(G, c.s) || c.d || 1) * G.hw * 0.9;
+
+    // 2. Step vehicle physics
+    const pitActive = false;
+    const surf = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
+    stepVehicle(c, R.veh, h, {
+      surface: surf,
+      muScale: Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage)),
+      bankRad: G.bank[c.segIdx],
+      bankSign: Math.sign(G.signedK[c.segIdx]),
+      driveScale: f * (1 + b),
+    });
+
+    // 3. Project (x, y) back to track coordinates
+    const prevS = c.s;
+    const prev = c.p;
+    const proj = project(G, c.x, c.y, c.segIdx);
+    c.segIdx = proj.segIdx;
+    c.s = proj.s;
+    c.d = proj.d;
+    let deltaS = proj.s - prevS;
+    if (deltaS < -G.L * 0.5) deltaS += G.L;
+    else if (deltaS > G.L * 0.5) deltaS -= G.L;
+    c.p += deltaS / G.L;
+    c.yaw = wrapA(c.theta - proj.heading);
+    c.yawV = c.omega;
+    c.surface = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
+    c.offTrack = !R.oval && !R.street && Math.abs(c.d) > G.hw;
+
+    if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + Math.max(0, deltaS) / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
+
+    // 4. Emit lockup on front tire saturation
+    if (c.frontSat >= 0.98 && c.in.brk > 0.65 && c.lockT <= 0 && R.sc <= 0) {
+      c.lockT = 0.6;
+      c.wear = Math.min(1, c.wear + 0.006);
       ev.push({ type: 'lockup', c, s: c.s, d: c.d });
     }
-    if (cn > 0.3 && c.in.thr > 0.85 && c.cool <= 0 && c.spinT <= 0 && R.sc <= 0 && (c.wear > 0.65 || c.mode === 'push') && rng() < (0.03 + (1 - c.drv.composure) * 0.07 + (c.mode === 'push' ? 0.04 : 0)) * h * 4 * R.rateScale / mu) {
-      c.yawV += -Math.sign(lineAt(G, c.s) || 1) * (2.2 + (1 - c.drv.composure) * 2.5);
-      if (Math.abs(c.yaw) > 0.55 && rng() > c.drv.skill * c.drv.composure) {
-        c.spinT = c.spinDur = 1 + rng() * 1.5; c.cool = 6;
-        c.vd = -Math.sign(lineAt(G, c.s) || 1) * G.hw * 1.1;
-        ev.push({ type: 'spin', c });
-      }
-    }
-    // move along and across the track
-    const prev = c.p;
-    c.p += c.v * h / G.L;
-    c.s = (((c.p % 1) + 1) % 1) * G.L;
-    if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + c.v * h / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
-    if (c.spinT > 0) {
-      c.d += c.vd * h; c.yaw += c.yawV * h;
-      c.v *= Math.exp(-1.35 * h); c.vd *= Math.exp(-1.6 * h); c.yawV *= Math.exp(-1.8 * h);
-      if (Math.abs(c.d) >= R.wall && c.d * c.vd > 0) wallSlam(R, c, rng, ev);
-    } else {
-      const maxLat = G.hw * 1.65 * Math.max(.35, Math.min(1, c.v / R.k));
-      const wantLat = Math.max(-maxLat, Math.min(maxLat, (c.tgt - c.d) * 5.2));
-      c.latV += (wantLat - c.latV) * Math.min(1, h * 9.5);
-      const stepD = (c.latV + c.vd) * h;
-      c.vd *= Math.exp(-6 * h);
-      const nd = c.d + stepD;
-      let ok = true;
-      for (const o of act) if (o !== c && Math.abs(gapOf(R, o, c)) < R.L && Math.abs(o.d - nd) < R.W * 1.02 && Math.abs(o.d - nd) < Math.abs(o.d - c.d)) { ok = false; break; }
-      if (ok) c.d = nd; else c.latV *= .2;
-      c.yaw += c.yawV * h;
-      c.yawV *= Math.exp(-(6 + c.drv.skill * 4) * h);
-      const slip = Math.max(-0.18, Math.min(0.18, stepD / Math.max(1e-6, h * R.L * 2.5)))
-        + cn * (c.wear * 0.22 + (c.mode === 'push' ? 0.1 : 0)) * Math.sign(lineAt(G, c.s) || 1);
-      c.yaw += (slip - c.yaw) * Math.min(1, h * 5);
-    }
+
     if (c.p > 0 && !c.done) {
       const frac = c.p - Math.floor(c.p);
       if (c.sec < 1 && frac >= 1 / 3) { c.sec = 1; ev.push({ type: 'sector', c, sector: 1 }); }
