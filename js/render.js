@@ -285,7 +285,7 @@ export function makeView(cv) {
     scene.background.setHex(bgHex);
     scene.fog.color.setHex(bgHex);
     hemi.groundColor.setHex(T.type === 'street' ? 0x3c3a44 : 0x3b4a3e);
-    trackGroup = buildTrackScene(G, T, { cx0, cy0, scale, elevAt });
+    trackGroup = buildTrackScene(G, T, toWorld, scale);
     scene.add(trackGroup);
     layout();
   }
