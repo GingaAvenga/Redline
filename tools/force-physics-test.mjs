@@ -219,3 +219,90 @@ const baseSt = {
   assert.ok(stdDev > 0.25, `Expected natural lateral spread stdDev > 0.25, got ${stdDev.toFixed(3)}`);
   console.log(`8. Lateral line diversity (stdDev=${stdDev.toFixed(2)}m): PASS`);
 }
+
+// 9. Faster closing car pulls out and passes without lifting or braking when a lane is open
+{
+  const gt3 = TIERS.find(t => t.id === 'gt3');
+  const rng = mulberry32(42);
+  const fastSt = { ...baseSt, pace: 1.08, top: 1.08, grip: 1.06, wear: 0, noise: 0 };
+  const slowSt = { ...baseSt, pace: 0.86, top: 0.86, grip: 0.90, wear: 0, noise: 0 };
+  const R = newRace(gt3, TRACKS.monza, { name: 'Fast', num: 1, c1: '#f00', c2: '#fff', team: 'A', st: fastSt }, [{ name: 'Slow', num: 2, c1: '#00f', c2: '#fff', team: 'B', st: slowSt }], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const fast = R.cars[0], slow = R.cars[1];
+  fast.form = 1; slow.form = 1;
+  slow.p = 1.03; fast.p = 1.03 - 45 / R.G.L;
+  slow.d = 0; fast.d = 0; slow.tgt = 0; fast.tgt = 0;
+  slow.v = 52; fast.v = 62;
+  let lifts = 0, brks = 0, passT = -1;
+  for (let i = 0; i < 200; i++) {
+    step(R, 0.05, rng);
+    const gap = (slow.p - fast.p) * R.G.L;
+    if (gap < 0 && passT < 0) { passT = i * 0.05; break; }
+    if (i > 1 && gap > 0 && fast.in.thr < 0.99) lifts++;
+    if (i > 1 && gap > 0 && fast.in.brk > 0.01) brks++;
+  }
+  assert.ok(passT > 0 && passT < 6.5, `Expected clean pass in <6.5s, got ${passT.toFixed(2)}s`);
+  assert.equal(brks, 0, `Expected 0 braking frames while closing on open lane, got ${brks}`);
+  assert.ok(lifts <= 2, `Expected <=2 throttle lift frames while closing, got ${lifts}`);
+  console.log(`9. Proactive open-lane pass (${passT.toFixed(2)}s, lifts=${lifts}, brks=${brks}): PASS`);
+}
+
+// 10. Alternate-line cornering retains speed without artificial off-line power/pace nerf
+{
+  const gt3 = TIERS.find(t => t.id === 'gt3');
+  const rng1 = mulberry32(909);
+  const rng2 = mulberry32(909);
+  const cleanSt = { ...baseSt, wear: 0, noise: 0 };
+  const R1 = newRace(gt3, TRACKS.spa, { name: 'Ideal', num: 1, c1: '#f00', c2: '#fff', team: 'A', st: cleanSt }, [], rng1);
+  const R2 = newRace(gt3, TRACKS.spa, { name: 'Alt', num: 1, c1: '#00f', c2: '#fff', team: 'B', st: cleanSt }, [], rng2);
+  grid(R1, rng1); grid(R2, rng2);
+  R1.state = 'racing'; R2.state = 'racing';
+  const c1 = R1.cars[0], c2 = R2.cars[0];
+  c1.form = 1; c2.form = 1;
+  // Place both at entry to a medium sweeper on Spa (cn ~ 0.25-0.45)
+  const startS = 0.20 * R1.G.L;
+  c1.p = 1 + startS / R1.G.L; c2.p = 1 + startS / R2.G.L;
+  c1.v = 45; c2.v = 45;
+  let sum1 = 0, sum2 = 0, n = 0;
+  for (let i = 0; i < 80; i++) {
+    step(R1, 0.05, rng1);
+    c2.tgt = Math.max(-R2.G.hw + R2.W, Math.min(R2.G.hw - R2.W, c2.tgt + 3.2));
+    step(R2, 0.05, rng2);
+    sum1 += c1.v; sum2 += c2.v; n++;
+  }
+  const ratio = (sum2 / n) / (sum1 / n);
+  assert.ok(ratio >= 0.90, `Expected alternate-line speed ratio >= 0.90, got ${ratio.toFixed(3)}`);
+  console.log(`10. Alternate-line speed retention (ratio=${ratio.toFixed(3)}): PASS`);
+}
+
+// 11. Boxed-in car still applies predictive braking and avoids high-severity shunt
+{
+  const gt3 = TIERS.find(t => t.id === 'gt3');
+  const rng = mulberry32(111);
+  const fastSt = { ...baseSt, pace: 1.08, top: 1.08, grip: 1.06, wear: 0, noise: 0 };
+  const slowSt = { ...baseSt, pace: 0.80, top: 0.80, grip: 0.90, wear: 0, noise: 0 };
+  const R = newRace(gt3, TRACKS.monaco,
+    { name: 'Fast', num: 1, c1: '#f00', c2: '#fff', team: 'A', st: fastSt },
+    [{ name: 'BlockL', num: 2, c1: '#00f', c2: '#fff', team: 'B', st: slowSt },
+     { name: 'BlockR', num: 3, c1: '#0f0', c2: '#fff', team: 'C', st: slowSt }],
+    rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const fast = R.cars[0], bL = R.cars[1], bR = R.cars[2];
+  fast.form = 1; bL.form = 1; bR.form = 1;
+  bL.p = 1.03; bR.p = 1.03; fast.p = 1.03 - 35 / R.G.L;
+  bL.d = -2.2; bR.d = 2.2; fast.d = -2.2;
+  bL.tgt = -2.2; bR.tgt = 2.2; fast.tgt = -2.2;
+  bL.v = 45; bR.v = 45; fast.v = 65;
+  let sawBrk = false, sawShunt = false;
+  for (let i = 0; i < 80; i++) {
+    bL.tgt = -2.2; bR.tgt = 2.2;
+    const evs = step(R, 0.05, rng);
+    if (fast.in.brk > 0.1) sawBrk = true;
+    if (evs.some(e => e.type === 'contact' && e.tier === 'shunt')) sawShunt = true;
+  }
+  assert.ok(sawBrk, 'Expected boxed-in car to apply predictive braking');
+  assert.equal(sawShunt, false, 'Expected no high-severity shunt when boxed in');
+  console.log('11. Boxed-in predictive braking safety: PASS');
+}

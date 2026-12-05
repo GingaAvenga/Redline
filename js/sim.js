@@ -84,6 +84,15 @@ export function newRace(tier, track, player, ai, rng) {
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   R.inMax = insideLimits(G, R.veh, W);
+  R.kCenter = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) {
+    let kc = 0;
+    for (let j = -2; j <= 2; j++) {
+      const a = (i + j - 1 + G.N) % G.N, b = (i + j + 1 + G.N) % G.N;
+      kc += wrapA(G.ang[b] - G.ang[a]) / (2 * G.ds);
+    }
+    R.kCenter[i] = kc / 5;
+  }
   R.vCorner = new Float64Array(G.N);
   for (let i = 0; i < G.N; i++) {
     const lockLimited = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
@@ -121,6 +130,39 @@ const crossedFrac = (prevF, curF, target) => prevF <= curF ? (prevF < target && 
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
 const onTrack = c => c.pitState === 'none' && !c.ghost && !c.out;
 const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+const safeBrakeA = R => Math.max(4, (R.veh.mu0 || 1.2) * 9.81 * 0.6);
+function followBuf(R, c) {
+  const G = R.G;
+  const lap1 = c.p < 0.35;
+  const hairpin = G.cn[c.segIdx] > 0.45 || G.cn[idx(G, c.s + R.L * 3)] > 0.45;
+  return R.L * (lap1 ? 1.85 : hairpin ? 1.45 : 1.15);
+}
+function laneClear(R, c, act, d, minG, maxG, ignore = null) {
+  for (const o of act) {
+    if (o === c || o === ignore) continue;
+    const g = gapOf(R, o, c);
+    if (g > minG && g < maxG && Math.abs(o.d - d) < R.W * 1.22) return false;
+  }
+  return true;
+}
+function pickPassLane(R, c, act, A, ag, lim, apex, idealD) {
+  const passLim = (R.street || R.oval) ? lim - R.W * 0.35 : lim;
+  const passGap = R.W * 1.45, minClr = R.W * 1.28;
+  const goal = apex ? Math.sign(apex) * passLim * 0.85 : idealD;
+  let bestD = null, bestScore = Infinity;
+  for (const side of [1, -1]) {
+    const raw = clamp(A.d + side * passGap, -passLim, passLim);
+    if (Math.abs(raw - A.d) < minClr) continue;
+    const outer = side > 0
+      ? Math.max(raw, Math.min(passLim, Math.max(c.d, idealD)))
+      : Math.min(raw, Math.max(-passLim, Math.min(c.d, idealD)));
+    const cand = laneClear(R, c, act, outer, -R.L * 1.1, ag + R.L * 2.5, A) ? outer : raw;
+    if (!laneClear(R, c, act, cand, -R.L * 1.1, ag + R.L * 2.5, A)) continue;
+    const score = Math.abs(cand - goal) * 0.65 + Math.abs(cand - c.d) * 0.55;
+    if (score < bestScore) { bestScore = score; bestD = cand; }
+  }
+  return bestD;
+}
 
 function syncIfTeleported(R, c) {
   if (Math.abs(c.p - c._syncP) > 1e-6 || Math.abs(c.d - c._syncD) > 1e-4 || Math.abs(c.v - c._syncV) > 1e-3) {
@@ -130,6 +172,7 @@ function syncIfTeleported(R, c) {
     c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = c.yawV || 0;
     c.segIdx = idx(R.G, c.s);
     c.aiT = 0;
+    c.think = 0;
   }
 }
 
@@ -246,7 +289,6 @@ function paceAndBoosts(R, c, h) {
   const G = R.G;
   const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
   let f = c.st.pace * c.form * c.noise * m.pace * (1 - tireLoss(c.wear)) * (1 - c.damage) * ((1 - cn) * c.st.top + cn * c.st.grip) * c.ballast;
-  f *= 1 - .35 * cn * Math.min(1, Math.abs(c.d - lineAt(G, c.s)) / G.hw);
   let b = 0; c.boost = '';
   const A = c.ahead;
   let inDraft = false;
@@ -311,9 +353,25 @@ function planSpeed(R, c, act, { i, cn, f, b }, lim, rng) {
   const gripK = (R.veh.mu0 || 1.5) * 0.7 * 9.81 * muEst; // margin for braking while turning in
   let vPlan = R.veh.vmax * f * (1 + b);
   const scale = muSqrt * f; // boosts (DRS, draft, push-to-pass) add straight-line speed, never cornering grip
+  const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
   for (let k = nLook; k >= 0; k--) {
     const j = (c.segIdx + k) % G.N;
-    const vCap = R.vCorner[j] * scale;
+    const dist = k * G.ds;
+    const laneD = holdDist > 0
+      ? (dist <= holdDist ? c.tgt : G.line[j] + (c.tgt - G.line[j]) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
+      : G.line[j] + (c.d - G.line[j]) * Math.max(0, 1 - dist / (R.L * 10));
+    let baseCap = R.vCorner[j];
+    const off = Math.abs(laneD - G.line[j]);
+    if (off > 0.25 && G.ks[j] > 1e-4) {
+      const kc = R.kCenter[j];
+      const kOff = Math.abs(kc) / Math.max(0.35, 1 - kc * laneD);
+      const kEff = G.ks[j] + (kOff - G.ks[j]) * Math.min(1, off / G.hw);
+      if (kEff > G.ks[j]) baseCap *= Math.sqrt(G.ks[j] / kEff);
+      if (G.cn[j] > 0.35) {
+        baseCap *= 1 - 0.14 * ((G.cn[j] - 0.35) / 0.65) * Math.min(1, off / G.hw);
+      }
+    }
+    const vCap = baseCap * scale;
     const aStep = Math.max(2, Math.min(aPlan, gripK * (1 + aeroK * vPlan * vPlan)));
     vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * G.ds));
   }
@@ -326,17 +384,14 @@ function planSpeed(R, c, act, { i, cn, f, b }, lim, rng) {
     }
   }
   if (c.back > 0) vd *= .9;
-  if (c.intent === 'SWITCHBACK') vd *= .95;
   // Lower-consistency drivers occasionally miss a braking point slightly under pressure
   const underPressure = c.mode === 'push' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING';
   if (underPressure && (c.drv?.consistency ?? .6) < .75 && G.cn[idx(G, c.s + R.L * 3)] > .25 && rng() < (1 - (c.drv?.consistency ?? .6)) * .08) {
     vd *= 1.06;
   }
   // Predictive braking: project nearby cars forward along s
-  const aSafe = Math.max(4, (R.veh.mu0 || 1.2) * 9.81 * 0.6);
-  const lap1 = c.p < 0.35;
-  const hairpin = G.cn[c.segIdx] > 0.45 || G.cn[idx(G, c.s + R.L * 3)] > 0.45;
-  const buf = R.L * (lap1 ? 1.85 : hairpin ? 1.45 : 1.15);
+  const aSafe = safeBrakeA(R);
+  const buf = followBuf(R, c);
   let bg = 1e9, blk = null;
   for (const o of act) {
     if (o === c) continue;
@@ -351,7 +406,21 @@ function planSpeed(R, c, act, { i, cn, f, b }, lim, rng) {
       const minPass = bg < R.L * 1.02 ? 0 : 6.0;
       vd = Math.min(vd, Math.max(minPass, blk.v + (bg - R.L * 1.15) * 2.5));
     } else if (bg < dynGap) { // the fastest speed from which we can still settle in behind
-      vd = Math.min(vd, Math.sqrt(blk.v * blk.v + 2 * aSafe * Math.max(0, bg - buf)));
+      const cornerAhead = G.cn[c.segIdx] > 0.22 || G.cn[idx(G, c.s + R.L * 3)] > 0.22 || (R.oval && G.ks[c.segIdx] > 0.002);
+      const latRate = Math.min(3.5, Math.max(1.8, c.v * 0.08));
+      const minClrGap = R.oval ? R.L * 2.5 : R.L * 1.85;
+      const minLatSep = R.oval ? R.W * 1.45 : R.W * 1.32;
+      const clearing = R.sc <= 0 && c.recState === 'NORMAL' && c.p >= 0.35 && !cornerAhead && !blk.braking
+        && bg > minClrGap
+        && Math.abs(c.tgt - blk.d) >= minLatSep
+        && Math.abs(c.tgt - blk.tgt) >= R.W * 1.25
+        && Math.abs(c.tgt - blk.d) > Math.abs(c.d - blk.d)
+        && laneClear(R, c, act, c.tgt, -R.L * 1.0, bg + R.L * 1.5, blk)
+        && (R.W * 1.15 - Math.abs(c.d - blk.d)) / latRate + 0.15
+           < (bg - R.L * 1.5) / Math.max(0.5, c.v - blk.v);
+      if (!clearing) {
+        vd = Math.min(vd, Math.sqrt(blk.v * blk.v + 2 * aSafe * Math.max(0, bg - buf)));
+      }
     }
   }
   return vd;
@@ -378,11 +447,11 @@ function steer(R, c) {
 // Throttle and brake: feed-forward throttle, threshold braking modulated by skill and series.
 function pedals(R, c, vd, rng) {
   const vErr = vd - c.v;
-  if (vErr > 0.8) {
+  if (vErr > 0.55) {
     c.in.thr = 1.0;
     c.in.brk = 0;
   } else if (vErr >= -0.5) {
-    c.in.thr = clamp(0.5 + vErr * 0.65, 0, 1);
+    c.in.thr = clamp(0.55 + vErr * 0.82, 0, 1);
     c.in.brk = 0;
   } else {
     c.in.thr = 0;
@@ -404,7 +473,9 @@ function pedals(R, c, vd, rng) {
     c.in.brk = clamp(peakBrk, 0, 1);
   }
   if (c.in.thr > 0 && (c.rearSat || 0) > 0.92) { // traction control, launches included
-    c.in.thr *= clamp(1 - 0.55 * (c.rearSat - 0.92) / 0.25, 0.35, 1);
+    const tcGain = Math.abs(c.in.str || 0) > 0.08 ? 0.78 : 0.55;
+    const tcFloor = Math.abs(c.in.str || 0) > 0.08 ? 0.22 : 0.35;
+    c.in.thr *= clamp(1 - tcGain * (c.rearSat - 0.92) / 0.20, tcFloor, 1);
   }
 }
 
@@ -424,11 +495,12 @@ function recover(R, c, act, vd, rng, ev) {
 
   // Marshals: a car that has been stuck (spun, beached, wedged on a barrier) for a long time is
   // towed back to the edge of the track facing the right way. It loses the time, not the race.
-  if (c.recState === 'NORMAL' && c.v > 8) c.stuckT = 0;
-  else if (c.recState !== 'NORMAL' || c.stallT > 0) c.stuckT = (c.stuckT || 0) + 0.05;
-  if (c.stuckT > 20 && c.v < 3) {
+  if (c.recState === 'NORMAL' && !c.offTrack && c.v > 8) c.stuckT = 0;
+  else if (c.recState !== 'NORMAL' || c.stallT > 0 || (c.offTrack && c.v < 12)) c.stuckT = (c.stuckT || 0) + 0.05;
+  if (c.stuckT > 20 && (c.v < 3 || c.stuckT > 30)) {
     const edge = Math.sign(c.d || 1) * G.hw * 0.6, ps = pose(G, c.s, edge);
-    Object.assign(c, { d: edge, tgt: edge, x: ps.x, y: ps.y, theta: ps.a, yaw: 0, vx: 0, vy: 0, v: 0, omega: 0, yawV: 0, stuckT: 0, stallT: -3, recState: 'NORMAL' });
+    const vTow = R.oval ? 14 : 6;
+    Object.assign(c, { d: edge, tgt: edge, x: ps.x, y: ps.y, theta: ps.a, yaw: 0, vx: Math.cos(ps.a) * vTow, vy: Math.sin(ps.a) * vTow, v: vTow, omega: 0, yawV: 0, stuckT: 0, stallT: -3, recState: 'NORMAL' });
     ev.push({ type: 'towed', c });
   }
 
@@ -658,10 +730,13 @@ function think(R, c, act, rng, lim) {
   const lookCn = G.cn[idx(G, look)];
   let tgt = lineAt(G, look) + c.drv.lineBias * G.hw * (lookCn > 0.2 ? 1.0 : 0.55) + c.wanderD;
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
+  const aSafe = safeBrakeA(R), buf = followBuf(R, c);
+  const passScan = c.p < 0.35 ? R.L * 6 : Math.max(R.L * 6, R.L * 4 + c.v * 1.15);
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);
-    if (g > 0 && g < R.L * 6 && g < ag && Math.abs(o.d - c.d) < R.W * 2) { A = o; ag = g; }
+    const latWin = g < R.L * 6 ? R.W * 2.0 : R.W * 1.35;
+    if (g > 0 && g < passScan && g < ag && Math.abs(o.d - c.d) < latWin) { A = o; ag = g; }
     if (g > 0 && g < R.L * 5.5 && g < hg && (o.spinT > 0 || o.recState === 'OUT_OF_CONTROL' || o.recState === 'RECOVERING' || o.v < 6)) { haz = o; hg = g; }
     if (g < 0 && g > -R.L * 4) { if (o.p > c.p + .5) lapper = true; if (-g < R.L * 2.5 && o.p < c.p + .5) c.threat = true; }
   }
@@ -692,6 +767,11 @@ function think(R, c, act, rng, lim) {
   const inLim = R.inMax[idx(G, c.s + R.L * 2)];
   if (inLim > 0) hi = Math.min(hi, inLim); else if (inLim < 0) lo = Math.max(lo, inLim);
 
+  const dv = A ? Math.max(0, c.v - A.v) : 0;
+  const stopDist = dv > 0 ? (c.v * c.v - A.v * A.v) / (2 * aSafe) : 0;
+  const pullOutGap = Math.max(R.L * 2.5, stopDist + buf + dv * 1.1 + R.L * 1.8);
+  const closing = !!A && (c.v > A.v + 0.35 || c.vFree > A.v * 1.003);
+
   if (haz && c.reactT <= 0) {
     const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
     tgt = leftClr >= rightClr ? Math.max(-lim, haz.d - R.W * 1.8) : Math.min(lim, haz.d + R.W * 1.8);
@@ -705,33 +785,33 @@ function think(R, c, act, rng, lim) {
     c.intent = 'CLEAN_AIR';
   } else if (R.sc > 0) {
     c.intent = 'CLEAN_AIR'; // no overtaking under the safety car
-  } else if (c.intentT <= 0) {
+  } else if (c.intentT <= 0 || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && ag <= pullOutGap)) {
     c.intentT = 0.15 + rng() * 0.10;
-    if (A && ag < R.L * 6) {
+    if (A && ag < passScan) {
       const defWide = A.intent === 'DEFENDING' || A.defT > 0 || (best > .25 && Math.abs(A.d - apex) > R.W * 0.9);
       if (defWide && best > .22 && ag < R.L * 3.0) {
         c.intent = 'SWITCHBACK';
         tgt = apex ? Math.sign(apex) * lim * .65 : lineAt(G, look);
-      } else if (best <= .22 && ag > R.L * 1.6 && c.vFree <= A.v * 1.015) {
-        c.intent = 'DRAFTING';
-        tgt = A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
-      } else if (c.vFree > A.v * 1.003 || ag < R.L * 1.8) {
-        const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
-        if (opts.length) {
-          const goal = apex ? Math.sign(apex) * lim : c.d;
-          tgt = opts.sort((x, y) => Math.abs(x - goal) - Math.abs(y - goal))[0];
+      } else if ((c.p >= 0.35 && closing && ag <= pullOutGap) || ag < R.L * 1.9) {
+        const passD = pickPassLane(R, c, act, A, ag, lim, apex, tgt);
+        if (passD !== null) {
+          tgt = passD;
           const insideSign = Math.sign(apex || lineAt(G, look) || 1);
           if (best <= .22) c.intent = 'PEEKING';
           else c.intent = Math.sign(tgt) === insideSign ? 'ATTACK_INSIDE' : 'ATTACK_OUTSIDE';
         } else {
           c.intent = 'DRAFTING';
+          tgt = A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
         }
         if (!R.oval && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
           const diveChance = (agg * .50 + (c.drv?.skill ?? .6) * .15 + (c.drv.arch === 'Late Braker' ? .22 : 0) - pat * .20) * (1 - c.wear * .5);
-          if (opts.length && rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
+          if (passD !== null && rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
         }
-      } else {
+      } else if (ag < R.L * 5.5) {
         c.intent = 'DRAFTING';
+        tgt = A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
+      } else {
+        c.intent = 'CLEAN_AIR';
       }
     } else if (c.threat && best > .22 && !A) {
       if (!c.defMoved && c.defT <= 0 && rng() < agg * (.35 + c.st.craft * .35)) {
@@ -755,18 +835,13 @@ function think(R, c, act, rng, lim) {
       ? clamp(A.d + c.peekSide * R.W * 0.65, -lim, lim)
       : A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE') && A) {
-    const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
-    if (opts.length) {
-      const goal = apex ? Math.sign(apex) * lim : c.d;
-      tgt = opts.sort((x, y) => Math.abs(x - goal) - Math.abs(y - goal))[0];
-    }
+    const passD = pickPassLane(R, c, act, A, ag, lim, apex, tgt);
+    if (passD !== null) tgt = passD;
   } else if (c.intent === 'SWITCHBACK') {
     tgt = apex ? Math.sign(apex) * lim * .65 : lineAt(G, look);
   }
 
   if (lo > hi) { c.tgt = c.d; c.back = .5; return; }
-  // squeezed on the outside into a corner while not ahead: lift and tuck in behind
-  if ((tgt < lo || tgt > hi) && besideAhead && G.cn[idx(G, c.s + R.L * 2)] > .3 && rng() > c.st.craft * (c.mode === 'conserve' ? .6 : 1)) c.back = .4;
   c.tgt = Math.max(lo, Math.min(hi, tgt));
 }
 
