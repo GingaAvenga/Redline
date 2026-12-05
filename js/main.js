@@ -8,6 +8,7 @@ import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driver
 import { nodeCost, lapMoney, finishMoney, sectorMoney, fastestLapMoney } from './economy.js';
 import { DEFAULT_POLICY, createSeason, seasonStandings, seasonRival, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
+import { createDirector, directShot } from './director.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -27,7 +28,7 @@ const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unlocked: ['kart'], lv: {}, ballast: {},
   policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
 let S = fresh(), migrated = false;
 try {
@@ -91,6 +92,13 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
+// TV camera: a director follows the most exciting battle on track (js/director.js).
+let tv = null;
+function setTv(on) {
+  tv = on ? createDirector() : null; S.tvCam = !!on; save();
+  if (!on) $('tvcap').hidden = true;
+}
+if (S.tvCam) tv = createDirector();
 const SPEEDS = [1, 2, 5, 10];
 let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
 
@@ -103,6 +111,7 @@ function syncPlayer() {
   if (!pol.pushLast && !pol.conserveWear) me.mode = S.mode;
 }
 function setupRace() {
+  if (tv) tv = createDirector();
   const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
   R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
@@ -143,7 +152,8 @@ function handle(evs) {
       log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
       if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
     }
-    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4)) { if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
+    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
+      if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
     else if (e.type === 'towed') { log(`Marshals free ${e.c.name}'s stranded car`, me); if (me) toast('Stuck! The marshals pushed you back on track.'); }
@@ -338,14 +348,15 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
-    else if (a === 'follow') view.setFollow(!view.getCam().follow);
-    else if (a === 'reset') view.resetCam();
+    else if (a === 'tv') setTv(!tv);
+    else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
+    else if (a === 'reset') { setTv(false); view.resetCam(); }
     hud();
   }
 });
 $('board').addEventListener('click', e => {
   const li = e.target.closest('li[data-car]'); if (!li) return;
-  view.setTarget(+li.dataset.car); view.setFollow(true); hud();
+  setTv(false); view.setTarget(+li.dataset.car); view.setFollow(true); hud();
 });
 $('fig').addEventListener('change', e => { if (e.target.id === 'trk') { S.trackSel[tier().id] = e.target.value; setupRace(); } });
 document.addEventListener('keydown', e => {
@@ -353,7 +364,8 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === '1') S.mode = 'conserve'; else if (k === '2') S.mode = 'normal'; else if (k === '3') S.mode = 'push';
   else if (k === 'b') toggleBox();
-  else if (k === 'f') view.setFollow(!view.getCam().follow);
+  else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
+  else if (k === 't') setTv(!tv);
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
@@ -547,7 +559,8 @@ function hud() {
   }).join('');
   if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
   const fb = document.querySelector('[data-cam="follow"]');
-  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow);
+  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow && !tv);
+  document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
@@ -591,6 +604,13 @@ function loop(now) {
     for (const f of floaters) f.t += rawDt;
     floaters = floaters.filter(f => f.t < 1.4);
   }
+  if (tv && R && phase === 'racing') {
+    if (tv.id !== null && !view.getCam().follow) setTv(false); // the viewer grabbed the camera
+    else {
+      view.cutTo(directShot(tv, R, rawDt));
+      const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;
+    }
+  } else if (tv) $('tvcap').hidden = true;
   view.draw(R, tier().car, floaters, rawDt);
   if (R) {
     const tgt = R.cars[view.getCam().targetId] || R.cars[0];

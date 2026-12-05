@@ -47,6 +47,7 @@ export function makeView(cv) {
     if (!cam.follow) focusInit = false;
   }
   function setTarget(id) { cam.targetId = id || 0; }
+  function cutTo(id) { if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; } setFollow(true); } // hard cut, like a TV director
   function applyZoomStep(factor, anchor) {
     manualZoom = true;
     targetZoom = Math.max(1, Math.min(maxZoom(), targetZoom * factor));
@@ -577,5 +578,5 @@ export function makeView(cv) {
       g.fillRect(0, 0, W, H);
     }
   }
-  return { setTrack, layout, draw, resetFx, onEvents, setFollow, setTarget, zoomBy, resetCam, getCam: () => ({ ...cam, maxZoom: maxZoom() }), at: (s, d) => P(s, d || 0) };
+  return { setTrack, layout, draw, resetFx, onEvents, setFollow, setTarget, cutTo, zoomBy, resetCam, getCam: () => ({ ...cam, maxZoom: maxZoom() }), at: (s, d) => P(s, d || 0) };
 }
