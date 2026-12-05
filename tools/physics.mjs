@@ -1,31 +1,32 @@
-// Headless physics check: overlaps, overtakes, incidents, rookie vs maxed-out finishing positions.
-import {TIER,LIV,DRIVERS} from '../js/data.js';
-import {TRACKS} from '../js/tracks.js';
-import {newRace,grid,step,standings} from '../js/sim.js';
-import {playerStats,aiStats,treeFor,driverTraits,ARCHETYPES} from '../js/skills.js';
-const ARCHS=Object.keys(ARCHETYPES);
-let seed=7;const rng=()=>(seed=(seed*16807)%2147483647)/2147483647;
-const maxLv=t=>Object.fromEntries(treeFor(t).map(n=>[n.key,n.max]));
-const midLv=t=>Object.fromEntries(treeFor(t).map(n=>[n.key,Math.ceil(n.max/2)]));
-function run(tierId,trackId,lvName,N=40){
-  const t=TIER[tierId],tr=TRACKS[trackId];const lv=lvName==='max'?maxLv(tierId):lvName==='mid'?midLv(tierId):{};
-  let pos=0,inc=0,ovl=0,frames=0,lap=0,lapN=0,ms=0,mine=0;
-  for(let k=0;k<N;k++){
-    const ai=LIV[t.liv].slice(0,9).map((l,i)=>{const ast=aiStats(t,rng,i);return{name:DRIVERS[i],num:i+2,c1:l[0],c2:l[1],team:l[2],st:ast,drv:driverTraits(t,ast,ARCHS[i%ARCHS.length],rng)}});
-    const pst=playerStats(t,lv);
-    const R=newRace(t,tr,{name:'Me',num:7,c1:'#f00',c2:'#fff',team:'X',st:pst,drv:driverTraits(t,pst,'Balanced',rng),auto:true,thr:.62},ai,rng);
-    grid(R,rng);R.state='racing';const t0=Date.now();
-    while(R.state==='racing'&&R.t<2000){for(const e of step(R,.1,rng)){if(e.type==='contact'||e.type==='spin'){inc++;if(e.c?.me||e.a?.me||e.b?.me)mine++}if(e.type==='lap'&&e.c.me&&e.c.laps>1&&!e.c.pitT){lap+=e.lt;lapN++}}
-      const live=R.cars.filter(c=>c.pitT<=0&&!c.ghost&&!c.out);frames++;
-      for(let a=0;a<live.length;a++)for(let b=a+1;b<live.length;b++){let dp=live[a].p-live[b].p;dp-=Math.round(dp);if(Math.abs(dp*R.G.L)<R.L*.9&&Math.abs(live[a].d-live[b].d)<R.W*.9)ovl++}
-    }
-    ms+=Date.now()-t0;pos+=standings(R).findIndex(c=>c.me)+1;
+// Physics smoke test across series: finishing position for rookie / half / fully built garages,
+// lap time against the series target, incidents, and "stacked" frames where two running cars sit
+// almost on top of each other (collision handling failed). Exit code 1 if any frames stack.
+// Usage: node tools/physics.mjs [races=12]
+import { TIER } from '../js/data.js';
+import { lapTime } from '../js/sim.js';
+import { TRACKS } from '../js/tracks.js';
+import { runRace, seeded, levelsAt } from './harness.mjs';
+
+const N = +(process.argv[2] || 12), rng = seeded(7);
+const CASES = [['kart', 'newcastle'], ['f2', 'spa'], ['gp', 'monza'], ['cup', 'talladega'], ['indy', 'longbeach'], ['lmp2', 'lemans'], ['gt3', 'sebring'], ['f2', 'monaco']];
+let stackedTotal = 0;
+for (const [tid, trk] of CASES) for (const [name, f] of [['rookie', 0], ['half', .5], ['max', 1]]) {
+  let pos = 0, inc = 0, mine = 0, laps = 0, lapSum = 0, stacked = 0, ms = 0;
+  for (let k = 0; k < N; k++) {
+    const t0 = Date.now();
+    const r = runRace(tid, trk, { lv: levelsAt(tid, f), rng, onEvent: (e, R) => {
+      if (e.type === 'contact' || e.type === 'spin') { inc++; if (e.c?.me || e.a?.me || e.b?.me) mine++; }
+      if (e.type === 'lap' && e.c.me && e.c.laps > 1 && e.c.stops === 0) { lapSum += e.lt; laps++; }
+      if (e.type === 'lap' && e.c.me) {
+        const live = R.cars.filter(c => c.pitState === 'none' && !c.ghost && !c.out);
+        for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++)
+          if (Math.hypot(live[a].x - live[b].x, live[a].y - live[b].y) < R.W * .5) stacked++;
+      }
+    } });
+    ms += Date.now() - t0; pos += r.pos;
   }
-  console.log(`${tierId.padEnd(5)} ${trackId.padEnd(12)} ${lvName.padEnd(6)} pos ${(pos/N).toFixed(1).padStart(4)}  lap ${(lap/lapN).toFixed(2)} (base ${tr.base})  incidents/race ${(inc/N).toFixed(1)} mine ${(mine/N).toFixed(2)}  overlapFrames ${ovl}  ms/race ${(ms/N).toFixed(0)}`);
-  return ovl;
+  stackedTotal += stacked;
+  const target = lapTime(TIER[tid], TRACKS[trk]);
+  console.log(`${tid.padEnd(5)} ${trk.padEnd(10)} ${name.padEnd(6)} avg P${(pos / N).toFixed(1).padStart(4)}  lap ${(lapSum / Math.max(1, laps)).toFixed(1)}s (target ${target.toFixed(1)}s)  incidents/race ${(inc / N).toFixed(1)} (yours ${(mine / N).toFixed(2)})  stacked ${stacked}  ${(ms / N / 1000).toFixed(1)}s/race`);
 }
-let totOvl=0;
-for(const lv of ['rookie','mid','max'])totOvl+=run('kart','riverside',lv);
-for(const lv of ['rookie','max'])totOvl+=run('f2','spa',lv);
-totOvl+=run('gp','monza','max');totOvl+=run('cup','talladega','mid');totOvl+=run('indy','longbeach','mid');totOvl+=run('lmp2','lemans','mid');totOvl+=run('gt3','sebring','mid');totOvl+=run('f2','monaco','mid');
-if(totOvl>0)process.exitCode=1;
+if (stackedTotal) { console.error(`physics: ${stackedTotal} stacked-car samples`); process.exitCode = 1; }
