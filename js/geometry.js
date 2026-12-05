@@ -3,27 +3,59 @@
 // All distances are in the track's own layout units; lateral offsets are along the left normal.
 import { trackPoints } from './tracks.js';
 
-const HALF_WIDTH = { road: .021, street: .015, kart: .036, oval: .036 }; // fraction of layout size
+const HALF_WIDTH_M = { road: 7.5, street: 6.0, kart: 4.5, oval: 11.0 }; // real-meter half-widths
 const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radius (in half-widths) taken flat out
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
 export function geo(t) {
   if (cache[t.id]) return cache[t.id];
-  const raw = trackPoints(t), n0 = raw.length;
-  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
-  for (const [x, y] of raw) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-  const hw = Math.max(x1 - x0, y1 - y0) * (HALF_WIDTH[t.type] || .017);
+  const raw = trackPoints(t);
+  const hw = HALF_WIDTH_M[t.type] || 7.5;
+
+  // deduplicate consecutive points within 1e-6 m (including wrap-around)
+  const pts = [];
+  for (let i = 0; i < raw.length; i++) {
+    const p = raw[i];
+    if (!pts.length || Math.hypot(p[0] - pts[pts.length - 1][0], p[1] - pts[pts.length - 1][1]) > 1e-6) pts.push(p);
+  }
+  if (pts.length > 1 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= 1e-6) pts.pop();
+
+  // smooth closed polyline with centripetal Catmull-Rom (alpha = 0.5)
+  const m = pts.length, smooth = [];
+  if (m >= 3) {
+    const knot = (a, b) => Math.pow(Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-6, 0.5);
+    const lerp2 = (a, b, ta, tb, u) => {
+      const f = (u - ta) / ((tb - ta) || 1e-6);
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+    };
+    for (let i = 0; i < m; i++) {
+      const p0 = pts[(i - 1 + m) % m], p1 = pts[i], p2 = pts[(i + 1) % m], p3 = pts[(i + 2) % m];
+      const t0 = 0, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
+      const sub = Math.max(4, Math.min(32, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 2)));
+      for (let s = 0; s < sub; s++) {
+        const u = t1 + (t2 - t1) * (s / sub);
+        const a1 = lerp2(p0, p1, t0, t1, u), a2 = lerp2(p1, p2, t1, t2, u), a3 = lerp2(p2, p3, t2, t3, u);
+        const b1 = lerp2(a1, a2, t0, t2, u), b2 = lerp2(a2, a3, t1, t3, u);
+        smooth.push(lerp2(b1, b2, t1, t2, u));
+      }
+    }
+  } else {
+    for (const p of pts) smooth.push(p);
+  }
 
   // resample evenly
-  const cum = [0];
-  for (let i = 1; i <= n0; i++) { const a = raw[i - 1], b = raw[i % n0]; cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
-  const L = cum[n0], N = Math.max(80, Math.round(L / (hw * .5))), ds = L / N;
+  const ns = smooth.length, cum = [0];
+  for (let i = 1; i <= ns; i++) { const a = smooth[i - 1], b = smooth[i % ns]; cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+  const L = cum[ns], dsTarget = Math.max(2.5, Math.min(8.0, L / 700)), N = Math.max(80, Math.round(L / dsTarget)), ds = L / N;
   const cx = new Float64Array(N), cy = new Float64Array(N);
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
   for (let i = 0, j = 0; i < N; i++) {
     const s = i * ds; while (cum[j + 1] < s) j++;
-    const f = (s - cum[j]) / ((cum[j + 1] - cum[j]) || 1), a = raw[j], b = raw[(j + 1) % n0];
-    cx[i] = a[0] + (b[0] - a[0]) * f; cy[i] = a[1] + (b[1] - a[1]) * f;
+    const f = (s - cum[j]) / ((cum[j + 1] - cum[j]) || 1), a = smooth[j], b = smooth[(j + 1) % ns];
+    const x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f;
+    cx[i] = x; cy[i] = y;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
   const ang = new Float64Array(N), nx = new Float64Array(N), ny = new Float64Array(N);
   for (let i = 0; i < N; i++) {
@@ -33,23 +65,44 @@ export function geo(t) {
 
   // racing line: relax lateral offsets toward a minimum-curvature path within the track limits
   const lim = hw * .66, line = new Float64Array(N);
-  const px = k => { k = (k % N + N) % N; return cx[k] + line[k] * nx[k]; };
-  const py = k => { k = (k % N + N) % N; return cy[k] + line[k] * ny[k]; };
-  for (let it = 0; it < 2400; it++) {
+  const rx = new Float64Array(cx), ry = new Float64Array(cy);
+  for (let it = 0; it < 1200; it++) {
+    let maxDelta = 0;
     for (let i = 0; i < N; i++) {
-      const tx = (-px(i - 2) + 4 * px(i - 1) + 4 * px(i + 1) - px(i + 2)) / 6;
-      const ty = (-py(i - 2) + 4 * py(i - 1) + 4 * py(i + 1) - py(i + 2)) / 6;
+      const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
+      const tx = (-rx[i2] + 4 * rx[i1] + 4 * rx[j1] - rx[j2]) / 6;
+      const ty = (-ry[i2] + 4 * ry[i1] + 4 * ry[j1] - ry[j2]) / 6;
       const v = (tx - cx[i]) * nx[i] + (ty - cy[i]) * ny[i];
-      line[i] = v < -lim ? -lim : v > lim ? lim : v;
+      const nv = v < -lim ? -lim : v > lim ? lim : v;
+      const d = Math.abs(nv - line[i]);
+      if (d > maxDelta) maxDelta = d;
+      line[i] = nv;
+      rx[i] = cx[i] + nv * nx[i];
+      ry[i] = cy[i] + nv * ny[i];
     }
+    if (maxDelta < 1e-4) break;
   }
+  const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
 
   // curvature of the racing line -> corner speeds -> braking and acceleration passes
-  const head = new Float64Array(N), kap = new Float64Array(N), v = new Float64Array(N);
+  const head = new Float64Array(N), kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
   for (let i = 0; i < N; i++) head[i] = Math.atan2(py(i + 1) - py(i - 1), px(i + 1) - px(i - 1));
-  for (let i = 0; i < N; i++) kap[i] = Math.abs(wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N])) / (2 * ds);
-  const ks = new Float64Array(N);
-  for (let i = 0; i < N; i++) { let k = 0; for (let j = -2; j <= 2; j++) k += kap[(i + j + N) % N]; ks[i] = k / 5; }
+  for (let i = 0; i < N; i++) {
+    const sk = wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N]) / (2 * ds);
+    signedKap[i] = sk;
+    kap[i] = Math.abs(sk);
+  }
+  const ks = new Float64Array(N), signedK = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    let k = 0, sk = 0;
+    for (let j = -2; j <= 2; j++) {
+      const idxJ = (i + j + N) % N;
+      k += kap[idxJ];
+      sk += signedKap[idxJ];
+    }
+    ks[i] = k / 5;
+    signedK[i] = sk / 5;
+  }
   const cn = new Float64Array(N);
   let T = 0, Tc = 0;
   const profile = R0 => {
@@ -76,9 +129,133 @@ export function geo(t) {
   // pit lane side: outside for road courses, infield for ovals
   let mx = 0, my = 0; for (let i = 0; i < N; i++) { mx += cx[i]; my += cy[i]; } mx /= N; my /= N;
   const out = Math.hypot(cx[0] + nx[0] * hw - mx, cy[0] + ny[0] * hw - my) > Math.hypot(cx[0] - nx[0] * hw - mx, cy[0] - ny[0] * hw - my) ? 1 : -1;
+  const pitSide = t.type === 'oval' ? -out : out;
+
+  // banking angle in radians (>= 0)
+  const bank = new Float64Array(N);
+  if (t.bank > 0) {
+    const kThresh = 0.0012, kRef = 0.0032, rawBank = new Float64Array(N), scale = t.bank * Math.PI / 180;
+    for (let i = 0; i < N; i++) rawBank[i] = ks[i] <= kThresh ? 0 : Math.min(1, (ks[i] - kThresh) / (kRef - kThresh));
+    for (let i = 0; i < N; i++) {
+      let s = 0;
+      for (let j = -2; j <= 2; j++) s += rawBank[(i + j + N) % N];
+      bank[i] = (s / 5) * scale;
+    }
+  }
+
+  // gravel runoffs on road/kart tracks at outside of corner exits
+  const gravelSide = new Int8Array(N);
+  if (t.type !== 'oval' && t.type !== 'street') {
+    for (let i = 0; i < N; i++) {
+      const prev1 = (i - 1 + N) % N, prev2 = (i - 2 + N) % N;
+      if (cn[i] >= 0.22 && cn[i] < 0.6 && cn[prev1] >= 0.4 && cn[prev2] > cn[i]) {
+        const turnDir = signedK[i] >= 0 ? 1 : -1;
+        const side = -turnDir;
+        for (let j = -2; j <= 2; j++) gravelSide[(i + j + N) % N] = side;
+      }
+    }
+  }
+
+  // pit lane geometry
+  const halfSpan = Math.min(hw * 11, L * 0.16);
+  const blendLen = Math.min(hw * 5, L * 0.07);
+  const stalls = [];
+  for (let slot = 0; slot < 10; slot++) stalls.push((-0.5 + slot / 9) * (halfSpan * 2));
+  const pit = {
+    halfSpan,
+    blendLen,
+    side: pitSide,
+    laneD: pitSide * hw * 2.2,
+    halfW: hw * 0.45,
+    entryStartS: -(halfSpan + blendLen),
+    limitStartS: -halfSpan,
+    limitEndS: halfSpan,
+    exitEndS: halfSpan + blendLen,
+    stalls,
+  };
+
+  // per-segment barrier distances (+d and -d) matched to IRL OSM barriers where available
+  const wallPos = new Float64Array(N);
+  const wallNeg = new Float64Array(N);
+  const wallFromOsm = new Uint8Array(N);
+  if (t.type === 'street') {
+    wallPos.fill(hw * 1.16);
+    wallNeg.fill(hw * 1.16);
+  } else if (t.type === 'oval') {
+    const outerD = hw * 1.12, innerD = hw * 2.0;
+    wallPos.fill(pitSide > 0 ? innerD : outerD);
+    wallNeg.fill(pitSide < 0 ? innerD : outerD);
+  } else if (t.type === 'kart') {
+    wallPos.fill(hw * 2.4);
+    wallNeg.fill(hw * 2.4);
+  } else {
+    for (let i = 0; i < N; i++) {
+      wallPos[i] = gravelSide[i] > 0 ? hw * 3.4 : hw * 2.8;
+      wallNeg[i] = gravelSide[i] < 0 ? hw * 3.4 : hw * 2.8;
+    }
+  }
+  if (t.type !== 'street') {
+    const maxSearch = hw * 5.0;
+    const minClear = t.type === 'oval' ? hw * 1.55 : hw + 2.0;
+    const osmPos = new Float64Array(N).fill(Infinity);
+    const osmNeg = new Float64Array(N).fill(Infinity);
+    const pitWallLim = Math.abs(pit.laneD) + pit.halfW + 1.5;
+    for (const f of t.env || []) {
+      if (f.kind !== 'barrier') continue;
+      const bpts = f.line || f.outer;
+      if (!bpts || bpts.length < 2) continue;
+      for (let k = 0; k + 1 < bpts.length; k++) {
+        const [bx0, by0] = bpts[k], [bx1, by1] = bpts[k + 1];
+        const segL = Math.hypot(bx1 - bx0, by1 - by0);
+        const steps = Math.max(1, Math.ceil(segL / 4));
+        for (let st = 0; st <= steps; st++) {
+          const frac = st / steps;
+          const px = bx0 + (bx1 - bx0) * frac, py = by0 + (by1 - by0) * frac;
+          if (px < x0 - maxSearch || px > x1 + maxSearch || py < y0 - maxSearch || py > y1 + maxSearch) continue;
+          let bestD2 = maxSearch * maxSearch, bestI = -1;
+          for (let i = 0; i < N; i++) {
+            const dx = px - cx[i];
+            if (dx > maxSearch || dx < -maxSearch) continue;
+            const dy = py - cy[i];
+            if (dy > maxSearch || dy < -maxSearch) continue;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) { bestD2 = d2; bestI = i; }
+          }
+          if (bestI < 0) continue;
+          const d = (px - cx[bestI]) * nx[bestI] + (py - cy[bestI]) * ny[bestI];
+          if (Math.abs(d) < minClear) continue;
+          if (t.type === 'oval' && Math.sign(d) !== pitSide) continue;
+          const sRel = ((((bestI * ds + L * 0.5) % L) + L) % L) - L * 0.5;
+          if (Math.sign(d) === pitSide && sRel >= pit.entryStartS - 15 && sRel <= pit.exitEndS + 15 && Math.abs(d) < pitWallLim) continue;
+          for (let o = -1; o <= 1; o++) {
+            const idxO = (bestI + o + N) % N;
+            if (d > 0 && d < osmPos[idxO]) osmPos[idxO] = d;
+            if (d < 0 && -d < osmNeg[idxO]) osmNeg[idxO] = -d;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      if (osmPos[i] < Infinity) { wallPos[i] = Math.max(minClear, Math.min(maxSearch, osmPos[i])); wallFromOsm[i] |= 1; }
+      if (osmNeg[i] < Infinity) { wallNeg[i] = Math.max(minClear, Math.min(maxSearch, osmNeg[i])); wallFromOsm[i] |= 2; }
+    }
+    const taper = (arr, floor) => {
+      const stepMax = ds * 0.55;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = N - 1; i >= 0; i--) arr[i] = Math.min(arr[i], arr[(i + 1) % N] + stepMax);
+        for (let i = 0; i < N; i++) arr[(i + 1) % N] = Math.min(arr[(i + 1) % N], arr[i] + stepMax);
+      }
+      const tmp = new Float64Array(arr);
+      for (let i = 0; i < N; i++) {
+        arr[i] = Math.max(floor, 0.25 * tmp[(i - 1 + N) % N] + 0.5 * tmp[i] + 0.25 * tmp[(i + 1) % N]);
+      }
+    };
+    if (t.type === 'oval') taper(pitSide > 0 ? wallPos : wallNeg, minClear);
+    else { taper(wallPos, minClear); taper(wallNeg, minClear); }
+  }
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, line, v, cn, T, cornerShare: Tc / T, pitSide: t.type === 'oval' ? -out : out, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
@@ -87,4 +264,60 @@ export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
+}
+
+export function project(G, x, y, hintIdx = -1) {
+  const { N, cx, cy, ang, ds, L, hw } = G;
+  let bestI = 0, bestT = 0, bestDist2 = Infinity;
+  const checkSeg = i => {
+    const j = (i + 1) % N;
+    const dx = cx[j] - cx[i], dy = cy[j] - cy[i];
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cx[i]) * dx + (y - cy[i]) * dy) / len2)) : 0;
+    const qx = cx[i] + dx * t, qy = cy[i] + dy * t;
+    const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+    if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+  };
+  if (hintIdx >= 0) {
+    for (let k = -16; k <= 16; k++) checkSeg(((hintIdx + k) % N + N) % N);
+  }
+  if (hintIdx < 0 || bestDist2 > (hw * 4) ** 2) {
+    for (let i = 0; i < N; i++) checkSeg(i);
+  }
+  const j = (bestI + 1) % N;
+  const qx = cx[bestI] + (cx[j] - cx[bestI]) * bestT;
+  const qy = cy[bestI] + (cy[j] - cy[bestI]) * bestT;
+  const a = ang[bestI] + wrapA(ang[j] - ang[bestI]) * bestT;
+  const nx = -Math.sin(a), ny = Math.cos(a);
+  const d = (x - qx) * nx + (y - qy) * ny;
+  const s = ((bestI + bestT) * ds) % L;
+  return { segIdx: bestI, s, d, heading: a, nx, ny, dist2: bestDist2 };
+}
+
+export function pitOffsetAt(G, sRel) {
+  const { pit, hw } = G;
+  const edgeD = pit.side * hw * 0.72;
+  if (sRel <= pit.entryStartS || sRel >= pit.exitEndS) return edgeD;
+  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return pit.laneD;
+  if (sRel < pit.limitStartS) {
+    const u = (sRel - pit.entryStartS) / (pit.limitStartS - pit.entryStartS);
+    const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    return edgeD + (pit.laneD - edgeD) * b;
+  }
+  const u = (sRel - pit.limitEndS) / (pit.exitEndS - pit.limitEndS);
+  const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+  return pit.laneD + (edgeD - pit.laneD) * b;
+}
+
+export function surfaceAt(G, s, d, segIdx, inPit = false) {
+  const { L, hw, pit, gravelSide } = G;
+  const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
+  if (inPit || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
+    return 'pit';
+  }
+  if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
+  if (Math.abs(d) <= hw) return 'asphalt';
+  if (Math.abs(d) <= hw + 1.5) return 'kerb';
+  if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';
+  return 'grass';
 }

@@ -1,6 +1,6 @@
 {
   "name": "redline",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Redline: an idle motorsport management game",
   "type": "module",
@@ -10,7 +10,14 @@
     "underdog": "node tools/underdog.mjs",
     "career": "node tools/progression.mjs",
     "calibrate": "node tools/calibrate.mjs",
+    "calibrate:field": "node tools/calibrate-field.mjs",
+    "golden": "node tools/golden.mjs",
+    "test": "node tools/check.mjs && node tools/physics-unit-test.mjs && node tools/force-physics-test.mjs && node tools/osm-test.mjs && node tools/render-env-test.mjs && node tools/geometry-scale-test.mjs && node tools/pacing-test.mjs && node tools/golden.mjs --verify",
     "check": "node tools/check.mjs",
+    "osm:test": "node tools/osm-test.mjs",
+    "render:test": "node tools/render-env-test.mjs",
+    "geo:test": "node tools/geometry-scale-test.mjs",
+    "pacing:test": "node tools/pacing-test.mjs",
     "build": "node tools/build-html.mjs"
   }
 }

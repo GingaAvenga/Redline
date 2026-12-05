@@ -1,14 +1,23 @@
+import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import * as osmData from '../js/osm-data.js';
 
-const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'sim', 'render', 'main'];
+const MODULES = ['data', 'osm-data', 'tracks', 'geometry', 'physics', 'flavor', 'skills', 'economy', 'season', 'sim', 'render-env', 'render-art', 'render', 'main'];
+const modId = s => s.replace(/-/g, '_');
 
 function bundleModule(name) {
+  if (name === 'osm-data') {
+    // Gzip static OSM data to keep standalone HTML well under 2 MiB (requires DecompressionStream).
+    const b64 = gzipSync(JSON.stringify(osmData), { level: 9 }).toString('base64');
+    return `__m.osm_data = await (async () => {\n  const s = atob('${b64}'), u = new Uint8Array(s.length);\n  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);\n  return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text());\n})();`;
+  }
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
   const exports = [];
 
   // Rewrite relative imports from './foo.js' -> const { ... } = __m.foo;
-  src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/(\w+)\.js['"];\s*$/gm, (_, names, mod) => {
-    return `const {${names}} = __m.${mod};`;
+  src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm, (_, names, mod) => {
+    return `const {${names}} = __m.${modId(mod)};`;
   });
 
   // Rewrite `export function name(`
@@ -32,19 +41,24 @@ function bundleModule(name) {
     return '';
   });
 
-  return `__m.${name} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`;
+  return `__m.${modId(name)} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`;
 }
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const body = [
+  '(async () => {',
   "'use strict';",
   'const __m = {};',
   ...MODULES.map(bundleModule),
+  '})();',
 ].join('\n');
 new Function(body);
-new Function(body.split('__m.main =')[0])();
+const preMain = `${body.split('__m.main =')[0]}return __m;\n})();`;
+const loaded = await new Function(`return ${preMain}`)();
+assert.deepStrictEqual(loaded.osm_data.OSM_TRACKS, osmData.OSM_TRACKS);
 const bundled = `<script>\n${body}\n</script>`;
 
 const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
 writeFileSync(new URL('../redline-standalone.html', import.meta.url), out, 'utf8');
-console.log(`Built redline-standalone.html (${(out.length / 1024).toFixed(1)} KB)`);
+const bytes = Buffer.byteLength(out, 'utf8');
+console.log(`Built redline-standalone.html (${(bytes / 1024).toFixed(1)} KB, ${bytes} bytes)`);

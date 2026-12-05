@@ -80,14 +80,14 @@ export function playerStats(tier, lv = {}) {
 // so every upgrade moves you past a car or so rather than flipping you from last to first.
 export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
   const s = BASE(), q = rank / 9;
-  s.pace = 1.06 - .155 * q + (rng() - .5) * .01; s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
+  s.pace = (1.06 - .155 * q + (rng() - .5) * .01) * (tier.field || 1); // field: per-series strength, calibrated (tools/calibrate-field.mjs) s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
   s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .008; s.rel = .04 + rng() * .05;
   s.twoTire = true;
   return s;
 }
 
 export const RULES = {
-  drs: 'DRS: finish a lap within 1 second of the car ahead and your rear wing opens on the straights next lap.',
+  drs: 'DRS: pass a circuit detection point within 1 second of the car ahead (from lap 2) to open your rear wing in the following DRS zone.',
   om: 'Overtake Mode: within 1 second of the car ahead at the line, you get extra electrical power next lap while the battery lasts. Active aero opens the wings on every straight.',
   aa: '',
   p2p: 'Push-to-pass: a limited number of boost seconds per race, used when attacking or defending. Not used on ovals.',
@@ -108,12 +108,18 @@ export const ARCHETYPES = {
 const clamp01 = v => Math.max(.2, Math.min(1, v));
 export function driverTraits(tier, st, arch = 'Balanced', rng = Math.random) {
   const a = ARCHETYPES[arch] || ARCHETYPES.Balanced, d = (tier?.depth || 0) * .06;
+  const skill = clamp01(.45 + d + (st.craft || .5) * .35 + a.skill);
+  const composure = clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure);
+  const patBias = arch === 'Smooth' ? .14 : arch === 'Aggressive' ? -.14 : arch === 'Late Braker' ? -.08 : arch === 'Rookie' ? -.06 : 0;
+  const conBias = arch === 'Smooth' ? .08 : arch === 'Rookie' ? -.10 : 0;
   return {
     arch,
-    skill: clamp01(.45 + d + (st.craft || .5) * .35 + a.skill),
+    skill,
     braking: clamp01(.5 + d + (1 - (st.safe || 1) * .35) * .25 + a.braking),
     aggression: clamp01(.45 + (st.craft || .5) * .25 + a.aggression),
-    composure: clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure),
+    composure,
+    patience: clamp01(.35 + composure * .45 + patBias),
+    consistency: clamp01(.32 + skill * .42 + composure * .24 + conBias),
     lineBias: (rng() - .5) * .24,
   };
 }
