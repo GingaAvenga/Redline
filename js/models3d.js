@@ -567,9 +567,6 @@ function createWaterMaterial(theme) {
   };
   return new THREE.ShaderMaterial({
     uniforms,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
     vertexShader: `
       varying vec3 vWorldPos;
       void main() {
@@ -935,31 +932,38 @@ function buildCypressCrownGeo() {
   return mergeGeos(parts);
 }
 
-/* ---------- Fast Track Corridor Clearance Grid ---------- */
+/* ---------- Fast Track & Pit Corridor Clearance Grid ---------- */
 function makeTrackClearance(G) {
   const cell = Math.max(12, G.hw * 2.5);
-  const grid = new Map();
-  const addPt = (x, y) => {
+  const trackGrid = new Map();
+  const pitGrid = new Map();
+  const addPt = (grid, x, y, idx) => {
     const ix = Math.floor(x / cell), iy = Math.floor(y / cell);
     const key = `${ix},${iy}`;
     let arr = grid.get(key);
     if (!arr) { arr = []; grid.set(key, arr); }
-    arr.push(x, y);
+    arr.push(x, y, idx);
   };
-  for (let i = 0; i < G.N; i++) addPt(G.cx[i], G.cy[i]);
-  for (let s = G.pit.entryStartS; s <= G.pit.exitEndS; s += 6) {
+  for (let i = 0; i < G.N; i++) addPt(trackGrid, G.cx[i], G.cy[i], i);
+  const pitStep = Math.max(1.5, Math.min(3.0, G.pit.halfW));
+  for (let s = G.pit.entryStartS; s <= G.pit.exitEndS; s += pitStep) {
     const p = pose(G, s, pitOffsetAt(G, s));
-    addPt(p.x, p.y);
+    addPt(pitGrid, p.x, p.y, -1);
   }
 
-  return function nearestTrack(mx, my) {
+  function queryGrid(grid, mx, my, skipIdx = -1, skipRange = 0) {
     const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
     let best2 = Infinity, bx = mx, by = my;
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         const arr = grid.get(`${ix + dx},${iy + dy}`);
         if (!arr) continue;
-        for (let k = 0; k < arr.length; k += 2) {
+        for (let k = 0; k < arr.length; k += 3) {
+          if (skipIdx >= 0 && skipRange > 0) {
+            let di = Math.abs(arr[k + 2] - skipIdx);
+            if (di > G.N * 0.5) di = G.N - di;
+            if (di <= skipRange) continue;
+          }
           const ddx = mx - arr[k], ddy = my - arr[k + 1];
           const d2 = ddx * ddx + ddy * ddy;
           if (d2 < best2) { best2 = d2; bx = arr[k]; by = arr[k + 1]; }
@@ -967,7 +971,37 @@ function makeTrackClearance(G) {
       }
     }
     return { dist: Math.sqrt(best2), tx: bx, ty: by };
+  }
+
+  const nearestTrack = (mx, my) => {
+    const t = queryGrid(trackGrid, mx, my);
+    const p = queryGrid(pitGrid, mx, my);
+    return p.dist < t.dist ? p : t;
   };
+  const pitClearance = (mx, my) => queryGrid(pitGrid, mx, my).dist - G.pit.halfW;
+  const trackClearance = (mx, my) => queryGrid(trackGrid, mx, my).dist - G.hw;
+  const otherTrackClearance = (mx, my, selfIdx) => queryGrid(trackGrid, mx, my, selfIdx, Math.max(6, Math.ceil(G.hw * 2.5 / G.ds))).dist - G.hw;
+  const asphaltClearance = (mx, my) => Math.min(trackClearance(mx, my), pitClearance(mx, my));
+
+  const isPolyClear = (outer, marginM) => {
+    if (!outer || outer.length < 3) return false;
+    let cx = 0, cy = 0;
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i], b = outer[(i + 1) % outer.length];
+      cx += a[0]; cy += a[1];
+      if (asphaltClearance(a[0], a[1]) < marginM) return false;
+      const segL = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const subs = Math.min(8, Math.max(1, Math.ceil(segL / 6)));
+      for (let s = 1; s < subs; s++) {
+        const f = s / subs;
+        if (asphaltClearance(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f) < marginM) return false;
+      }
+    }
+    cx /= outer.length; cy /= outer.length;
+    return asphaltClearance(cx, cy) >= marginM;
+  };
+
+  return { nearestTrack, pitClearance, trackClearance, otherTrackClearance, asphaltClearance, isPolyClear };
 }
 
 /* ---------- Main Track & OSM Diorama Builder ---------- */
@@ -982,8 +1016,14 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const isOval = T.type === 'oval';
   const isMed = MED_IDS.has(T.id);
   const isCoastal = COASTAL_IDS.has(T.id);
-  const nearestTrack = makeTrackClearance(G);
+  const { nearestTrack, pitClearance, otherTrackClearance, asphaltClearance, isPolyClear } = makeTrackClearance(G);
   const minDistToTrack = (mx, my) => nearestTrack(mx, my).dist;
+  const sRelOf = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+  const inPitCorridor = (s, side, padM = 6) => {
+    if (side !== G.pit.side) return false;
+    const sr = sRelOf(s);
+    return sr >= G.pit.entryStartS - padM && sr <= G.pit.exitEndS + padM;
+  };
   // Horizontal camera direction (AZIMUTH = 28 deg): objects on this side of track must stay low so cars are never occluded
   const CAM_HX = Math.sin(28 * Math.PI / 180);
   const CAM_HZ = Math.cos(28 * Math.PI / 180);
@@ -1100,7 +1140,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
         if (g) polyBuckets.forest.push(g);
         if (item.trees) {
           for (const tr of item.trees) {
-            if (minDistToTrack(tr.wx, tr.wy) > G.hw + 3.8) treeList.push(tr);
+            if (asphaltClearance(tr.wx, tr.wy) > 3.6) treeList.push(tr);
           }
         }
       } else if (kind === 'water') {
@@ -1113,17 +1153,11 @@ export function buildTrackScene(G, T, toWorld, scale) {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 24);
         if (g) polyBuckets.asphalt_paddock.push(g);
       } else if (kind === 'building') {
-        // Skip any OSM building footprint that touches the racing surface
+        // Skip any OSM building footprint whose vertices, edges, or center touch track or pit lane
+        if (!isPolyClear(f.outer, 1.3)) continue;
         const cx = (bbox.minX + bbox.maxX) * 0.5;
         const cy = (bbox.minY + bbox.maxY) * 0.5;
         const nt = nearestTrack(cx, cy);
-        let blocked = nt.dist < G.hw + 1.8;
-        if (!blocked) {
-          for (let k = 0; k < f.outer.length; k++) {
-            if (minDistToTrack(f.outer[k][0], f.outer[k][1]) < G.hw + 0.9) { blocked = true; break; }
-          }
-        }
-        if (blocked) continue;
         osmBuildingsBox.push(bbox);
         const hSeed = hash2(Math.round(cx), Math.round(cy));
         const area = Math.max(10, (bbox.maxX - bbox.minX) * (bbox.maxY - bbox.minY));
@@ -1160,6 +1194,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
           bldgRoofGeos.push(ex.roofGeo);
         }
       } else if (kind === 'grandstand' && item.gs) {
+        if (!isPolyClear(f.outer, 1.2)) continue;
         hasOsmGrandstands = true;
         const cx = (bbox.minX + bbox.maxX) * 0.5;
         const cy = (bbox.minY + bbox.maxY) * 0.5;
@@ -1196,7 +1231,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
         let cur = [];
         for (let k = 0; k < f.line.length; k++) {
           const [bx, by] = f.line[k];
-          if (minDistToTrack(bx, by) > G.hw + 0.8) {
+          if (asphaltClearance(bx, by) > 0.9) {
             cur.push(toWorld(bx, by));
           } else if (cur.length >= 2) {
             runs.push(cur); cur = [];
@@ -1227,15 +1262,12 @@ export function buildTrackScene(G, T, toWorld, scale) {
 
   addMergedGround(polyBuckets.farmland, new THREE.MeshStandardMaterial({
     map: createFarmlandTexture(theme), roughness: 0.96, metalness: 0.0,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   }), 1);
   addMergedGround(polyBuckets.grass, new THREE.MeshStandardMaterial({
     color: theme.grass, roughness: 0.94, metalness: 0.0,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   }), 2);
   addMergedGround(polyBuckets.forest, new THREE.MeshStandardMaterial({
     color: theme.forest, roughness: 0.96, metalness: 0.0,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   }), 3);
 
   // Animated sunlit water
@@ -1248,18 +1280,15 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const gravelTex = createGravelTexture(theme);
   const gravelMat = new THREE.MeshStandardMaterial({
     map: gravelTex, roughness: 0.96, metalness: 0.0,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   addMergedGround(polyBuckets.gravel, gravelMat, 5);
 
   addMergedGround(polyBuckets.asphalt_paddock, new THREE.MeshStandardMaterial({
     map: createPaddockTexture(theme), roughness: 0.88, metalness: 0.04,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   }), 6);
 
   addMergedGround(serviceRoadGeos, new THREE.MeshStandardMaterial({
     color: theme.serviceRoad, roughness: 0.9, metalness: 0.03,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   }), 7);
 
   // 3. Track Surface (5-column asphalt ribbon with smooth rubbered racing groove & banking/elevation)
@@ -1320,6 +1349,9 @@ export function buildTrackScene(G, T, toWorld, scale) {
     vertexColors: true,
     roughness: 0.82,
     metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const trackMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
   trackMesh.receiveShadow = true;
@@ -1449,7 +1481,9 @@ export function buildTrackScene(G, T, toWorld, scale) {
   for (const side of [-1, 1]) {
     const active = new Uint8Array(N);
     for (const kb of art.kerbs) {
-      if (kb.side === side) active[kb.i] = 1;
+      if (kb.side !== side) continue;
+      if (inPitCorridor(kb.i * G.ds, side, 4)) continue;
+      active[kb.i] = 1;
     }
     let i = 0;
     while (i < N) {
@@ -1478,11 +1512,21 @@ export function buildTrackScene(G, T, toWorld, scale) {
     group.add(kerbMesh);
   }
 
-  // 7. Corner-Exit Paved Runoff Pads & Gravel Traps (from buildTrackArt & G.gravelSide)
+  // 7. Corner-Exit Paved Runoff Pads & Gravel Traps (guarded against pit lane & overlapping track loops)
   const runoffGeos = [];
   for (const side of [-1, 1]) {
     const active = new Uint8Array(N);
-    for (const rf of art.runoffs) if (rf.side === side) active[rf.i] = 1;
+    for (const rf of art.runoffs) {
+      if (rf.side !== side) continue;
+      const s = rf.i * G.ds;
+      if (inPitCorridor(s, side, 8)) continue;
+      const dMid = side * (G.hw * 1.55), dOut = side * (G.hw * 2.15);
+      const mx1 = G.cx[rf.i] + G.nx[rf.i] * dMid, my1 = G.cy[rf.i] + G.ny[rf.i] * dMid;
+      const mx2 = G.cx[rf.i] + G.nx[rf.i] * dOut, my2 = G.cy[rf.i] + G.ny[rf.i] * dOut;
+      if (pitClearance(mx1, my1) < 1.6 || pitClearance(mx2, my2) < 1.6) continue;
+      if (otherTrackClearance(mx1, my1, rf.i) < 1.4 || otherTrackClearance(mx2, my2, rf.i) < 1.4) continue;
+      active[rf.i] = 1;
+    }
     let i = 0;
     while (i < N) {
       if (!active[i]) { i++; continue; }
@@ -1493,7 +1537,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
         const pIn = toWorld(G.cx[j] + G.nx[j] * dIn, G.cy[j] + G.ny[j] * dIn);
         const pOut = toWorld(G.cx[j] + G.nx[j] * dOut, G.cy[j] + G.ny[j] * dOut);
         if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
-        ys.push(0.036 + elevAt(j * G.ds));
+        ys.push(0.032 + elevAt(j * G.ds));
         j++;
       }
       if (lP.length >= 2) {
@@ -1506,22 +1550,33 @@ export function buildTrackScene(G, T, toWorld, scale) {
   if (runoffGeos.length) {
     const rm = new THREE.Mesh(mergeGeos(runoffGeos), new THREE.MeshStandardMaterial({
       color: theme.runoff, roughness: 0.9, metalness: 0.03,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }));
     rm.receiveShadow = true;
     group.add(rm);
   }
 
-  // Procedural gravel traps on road/kart tracks if OSM lacks gravel
+  // Procedural gravel traps on road/kart tracks if OSM lacks gravel (guarded against pit lane & track overlap)
   if (!isOval && !isStreet && polyBuckets.gravel.length < 3 && G.gravelSide) {
     const procGravel = [];
     for (const side of [-1, 1]) {
+      const ok = new Uint8Array(N);
+      for (let i = 0; i < N; i++) {
+        if (G.gravelSide[i] !== side) continue;
+        if (inPitCorridor(i * G.ds, side, 10)) continue;
+        const dIn = side * (G.hw * 1.45), dMid = side * (G.hw * 2.2), dOut = side * (G.hw * 3.0);
+        let clear = true;
+        for (const dm of [dIn, dMid, dOut]) {
+          const mx = G.cx[i] + G.nx[i] * dm, my = G.cy[i] + G.ny[i] * dm;
+          if (pitClearance(mx, my) < 2.0 || otherTrackClearance(mx, my, i) < 1.8) { clear = false; break; }
+        }
+        if (clear) ok[i] = 1;
+      }
       let i = 0;
       while (i < N) {
-        if (G.gravelSide[i] !== side) { i++; continue; }
+        if (!ok[i]) { i++; continue; }
         const lP = [], rP = [], ys = [];
         let j = i;
-        while (j < N && G.gravelSide[j] === side) {
+        while (j < N && ok[j]) {
           const dIn = side * (G.hw * 1.45), dOut = side * (G.hw * 3.0);
           const pIn = toWorld(G.cx[j] + G.nx[j] * dIn, G.cy[j] + G.ny[j] * dIn);
           const pOut = toWorld(G.cx[j] + G.nx[j] * dOut, G.cy[j] + G.ny[j] * dOut);
@@ -1543,7 +1598,6 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const trackWallGeos = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
   const wallThick = Math.max(0.035, 0.36 * scale);
-  const sRelOf = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
 
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
@@ -1781,26 +1835,45 @@ export function buildTrackScene(G, T, toWorld, scale) {
     }
   };
 
-  // 11. Trackside Pit Garage & Fallback Grandstand (when OSM has none nearby)
+  // 11. Trackside Pit Garage & Fallback Grandstand (full rotated footprint clearance check!)
   const overlapsBuilding = (mx, my, padM) => {
     for (const b of osmBuildingsBox) {
       if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
     }
     return false;
   };
-  const garD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + 6.5);
-  const garPose = pose(G, 0, garD);
-  if (minDistToTrack(garPose.x, garPose.y) > G.hw + 3.5 && !overlapsBuilding(garPose.x, garPose.y, 4)) {
+  const isBoxClear = (cx, cy, ang, lenM, depM, marginM, checkBldgs = true) => {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const nx = -sa, ny = ca;
+    for (let iu = -2; iu <= 2; iu++) {
+      const u = (iu / 2) * (lenM * 0.5 + 0.8);
+      for (let iv = -1; iv <= 1; iv++) {
+        const v = iv * (depM * 0.5 + 0.8);
+        const mx = cx + ca * u + nx * v;
+        const my = cy + sa * u + ny * v;
+        if (asphaltClearance(mx, my) < marginM) return false;
+        if (checkBldgs && overlapsBuilding(mx, my, 1.5)) return false;
+      }
+    }
+    return true;
+  };
+
+  const gLenM = Math.min(G.pit.halfSpan * 1.35, Math.max(20, G.hw * 4.2));
+  const gDepM = 8.0;
+  const garD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + gDepM * 0.5 + 3.2);
+  let garPose = null;
+  for (const sTry of [0, -12, 12, -24, 24]) {
+    const cand = pose(G, sTry, garD);
+    if (isBoxClear(cand.x, cand.y, cand.a, gLenM, gDepM, 2.2, true)) { garPose = cand; break; }
+  }
+  if (garPose) {
     const gw = toWorld(garPose.x, garPose.y);
-    const gLen = Math.min(G.pit.halfSpan * 1.4, Math.max(24, G.hw * 4.5)) * scale;
-    const gDep = Math.max(0.65, 8.5 * scale);
-    const gH = Math.max(0.55, 5.2 * scale);
+    const gLen = gLenM * scale;
+    const gDep = Math.max(0.6, gDepM * scale);
+    const gH = Math.max(0.55, 5.0 * scale);
     const garGroup = new THREE.Group();
-    // Main garage body
     addBox(garGroup, gLen, gH, gDep, makeStdMat(0x3a4350, 0.65, 0.18), 0, gH * 0.5, 0);
-    // Crisp roof fascia + overhang canopy facing pit lane
     addBox(garGroup, gLen * 1.03, gH * 0.14, gDep * 1.15, makeStdMat(0xe8ecf0, 0.52, 0.12), 0, gH * 1.02, -G.pit.side * gDep * 0.08);
-    // Warm lit open garage bays on the FRONT face (facing the pit lane!)
     const bayMat = new THREE.MeshStandardMaterial({
       color: 0xffe4a8,
       emissive: 0xffc864,
@@ -1820,15 +1893,29 @@ export function buildTrackScene(G, T, toWorld, scale) {
     group.add(garGroup);
   }
 
-  // Fallback tiered grandstand if OSM has no grandstands on this circuit
+  // Fallback tiered grandstand only if OSM has none AND a straight, fully-clear footprint exists
   if (!hasOsmGrandstands && !isStreet) {
-    const gsD = -G.pit.side * (G.hw + 12.5);
-    const gsPose = pose(G, 0, gsD);
-    if (minDistToTrack(gsPose.x, gsPose.y) > G.hw + 6 && !overlapsBuilding(gsPose.x, gsPose.y, 4)) {
+    const gsLenM = Math.max(18, G.hw * 4.2);
+    const gsDepM = 8.5;
+    let gsPose = null;
+    const sTries = [0, -18, 18, -36, 36, -54, 54, -72, 72];
+    for (const extraD of [0, 3.5, 7.0]) {
+      const gsD = -G.pit.side * (G.hw + gsDepM * 0.5 + 4.5 + extraD);
+      for (const sTry of sTries) {
+        const sNorm = ((sTry % G.L) + G.L) % G.L;
+        const si = Math.floor(sNorm / G.ds) % N;
+        if ((G.cn[si] || 0) > 0.35) continue; // keep grandstands on straights, never tucked inside hairpins
+        const cand = pose(G, sTry, gsD);
+        if (isBoxClear(cand.x, cand.y, cand.a, gsLenM, gsDepM, 2.8, true)) { gsPose = cand; break; }
+      }
+      if (gsPose) break;
+    }
+    if (gsPose) {
       const gw = toWorld(gsPose.x, gsPose.y);
-      const len = Math.max(24, G.hw * 5.2) * scale;
-      const dep = Math.max(0.7, 9.5 * scale);
-      const maxH = Math.max(0.65, 6.2 * scale);
+      const len = gsLenM * scale;
+      const dep = Math.max(0.65, gsDepM * scale);
+      const inFront = isCamForeground(gsPose.x, gsPose.y);
+      const maxH = Math.max(0.45, Math.min(inFront ? 0.9 : 1.5, (inFront ? 4.4 : 6.0) * scale));
       const gsGroup = new THREE.Group();
       const tiers = 5;
       const backDir = -G.pit.side;
@@ -1838,7 +1925,6 @@ export function buildTrackScene(G, T, toWorld, scale) {
         const tz = backDir * (-0.5 + (t + 0.5) / tiers) * dep;
         addBox(gsGroup, len, th, (dep / tiers) * 1.02, makeStdMat(gsBaseCol.clone().multiplyScalar(0.84 + 0.16 * f1), 0.72, 0.1), 0, th * 0.5, tz);
       }
-      // Roof canopy & pillars
       addBox(gsGroup, len * 1.04, maxH * 0.09, dep * 0.75, makeStdMat(gsRoofCol, 0.55, 0.12), 0, maxH * 1.2, backDir * dep * 0.15);
       for (let p = 0; p < 5; p++) {
         const px = ((p / 4) - 0.5) * len * 0.92;
@@ -1915,7 +2001,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
       for (let t = 0; t < count; t++) {
         const a = rng() * Math.PI * 2, rad = (4 + rng() * 18);
         const tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
-        if (minDistToTrack(tx, ty) > G.hw * 2.4 && !overlapsBuilding(tx, ty, 5)) {
+        if (asphaltClearance(tx, ty) > G.hw * 1.4 && !overlapsBuilding(tx, ty, 5)) {
           treeList.push({ wx: tx, wy: ty, r: 3.4 + rng() * 2.6, ci: Math.floor(rng() * 3) });
         }
       }
