@@ -1,10 +1,13 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'sim', 'render', 'main'];
+const MODULES = ['data', 'tracks', 'geometry', 'flavor', 'skills', 'economy', 'sim', 'models3d', 'render', 'main'];
 
 function bundleModule(name) {
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
   const exports = [];
+
+  // Strip external three import (provided by outer module wrapper)
+  src = src.replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '');
 
   // Rewrite relative imports from './foo.js' -> const { ... } = __m.foo;
   src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/(\w+)\.js['"];\s*$/gm, (_, names, mod) => {
@@ -41,9 +44,9 @@ const body = [
   'const __m = {};',
   ...MODULES.map(bundleModule),
 ].join('\n');
-new Function(body);
-new Function(body.split('__m.main =')[0])();
-const bundled = `<script>\n${body}\n</script>`;
+new Function('THREE', body);
+new Function('THREE', body.split('__m.main =')[0])({});
+const bundled = `<script type="module">\nimport * as THREE from 'three';\n${body}\n</script>`;
 
 const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
 writeFileSync(new URL('../redline-standalone.html', import.meta.url), out, 'utf8');
