@@ -191,3 +191,29 @@ const baseSt = {
   assert.equal(trail.drsOn, false, 'Expected DRS to disarm after leaving zone');
   console.log('7. Per-track DRS detection points & activation zones: PASS');
 }
+
+// 8. Lateral line diversity (cars spread naturally off single-file centerline)
+{
+  const gt3 = TIERS.find(t => t.id === 'gt3');
+  const rng = mulberry32(808);
+  const ai = Array.from({ length: 9 }, (_, i) => ({
+    name: `A${i}`, num: i + 2, c1: '#00f', c2: '#fff', team: 'T',
+    st: baseSt,
+    drv: { arch: 'Balanced', skill: 0.6, braking: 0.6, aggression: 0.55, composure: 0.6, consistency: 0.55, patience: 0.6, lineBias: (i - 4) * 0.02 },
+  }));
+  const R = newRace(gt3, TRACKS.monza, { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const offsets = [];
+  for (let i = 0; i < 500; i++) {
+    step(R, 0.05, rng);
+    for (const c of R.cars) {
+      assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v), 'Non-finite car state');
+      if (i >= 200 && c.pitState === 'none' && !c.out) offsets.push(c.d);
+    }
+  }
+  const mean = offsets.reduce((a, b) => a + b, 0) / offsets.length;
+  const stdDev = Math.sqrt(offsets.reduce((a, b) => a + (b - mean) ** 2, 0) / offsets.length);
+  assert.ok(stdDev > 0.25, `Expected natural lateral spread stdDev > 0.25, got ${stdDev.toFixed(3)}`);
+  console.log(`8. Lateral line diversity (stdDev=${stdDev.toFixed(2)}m): PASS`);
+}

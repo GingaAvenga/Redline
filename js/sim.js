@@ -45,6 +45,7 @@ function mkCar(o, me, id, st) {
     _syncP: 0, _syncD: 0, _syncV: 0,
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
+    wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
 
@@ -232,6 +233,22 @@ function sub(R, h, rng, ev) {
       c.vFree = vd;
 
       // 1. Lookahead braking horizon + Pure Pursuit + counter-steer damping + feedforward throttle
+      const errScale = Math.max(0.18, 1 - (c.drv?.consistency ?? 0.6)) * (1 + c.wear * 0.45);
+      if ((c.wanderT -= 0.05) <= 0) {
+        c.wanderT = 1.2 + rng() * 1.8;
+        const maxW = Math.min(G.hw * 0.28, R.W * 0.75);
+        c.wanderTgt = clamp(gauss(rng) * Math.min(G.hw * 0.16, R.W * 0.55) * (0.45 + errScale * 0.9), -maxW, maxW);
+      }
+      c.wanderD += (c.wanderTgt - c.wanderD) * 0.12;
+      if ((c.paceT -= 0.05) <= 0) {
+        c.paceT = 2.0 + rng() * 2.5;
+        c.paceBias = clamp(gauss(rng) * 0.025 * (0.35 + errScale), -0.06, 0.06);
+        if (rng() < 0.35) c.peekSide = -c.peekSide;
+      }
+      if (rng() < 0.25) c.strNoiseTgt = (rng() - 0.5) * 0.055 * (1 - (c.drv?.skill ?? 0.6) * 0.65);
+      c.strNoise += (c.strNoiseTgt - c.strNoise) * 0.25;
+      if (R.sc <= 0 && c.pitState === 'none') vd *= 1 + c.paceBias * (cn > 0.18 ? 1 : 0.35);
+
       const muEst = Math.max(0.35, c.st.grip * (1 - tireLoss(c.wear)) * (1 - c.damage) * (c.offTrack ? 0.65 : 1));
       const muSqrt = Math.sqrt(muEst);
       const nLook = Math.min(60, Math.floor(G.N * 0.4));
@@ -289,7 +306,7 @@ function sub(R, h, rng, ev) {
       const omegaRef = c.v * G.signedK[c.segIdx];
       const kBeta = 0.65, kOmega = 0.22;
       const rawStr = ppStr - kBeta * (c.beta || 0) - kOmega * ((c.omega || 0) - omegaRef);
-      c.in.str = clamp(rawStr, -1, 1);
+      c.in.str = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
       c.in.rev = false;
 
       const vErr = vd - c.v;
@@ -542,7 +559,8 @@ function think(R, c, act, rng, lim) {
   const G = R.G;
   if (c.spinT > 0) { c.intent = 'AVOIDING'; c.tgt = Math.sign(c.d || 1) * lim; return; }
   const look = c.s + R.L * (2.6 + c.drv.skill * 1.2);
-  let tgt = lineAt(G, look) + (G.cn[idx(G, look)] > 0.2 ? c.drv.lineBias * G.hw : 0);
+  const lookCn = G.cn[idx(G, look)];
+  let tgt = lineAt(G, look) + c.drv.lineBias * G.hw * (lookCn > 0.2 ? 1.0 : 0.55) + c.wanderD;
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
   for (const o of act) {
     if (o === c) continue;
@@ -565,12 +583,13 @@ function think(R, c, act, rng, lim) {
   }
 
   // Check lateral overlap first for SIDE_BY_SIDE discipline
-  let lo = -lim, hi = lim, beside = false;
+  let lo = -lim, hi = lim, beside = false, besideAhead = false;
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);
     if (Math.abs(g) >= R.L * .97) continue;
-    if (g > 0) beside = true;
+    beside = true;
+    if (g > 0) besideAhead = true;
     if (o.d >= c.d) hi = Math.min(hi, o.d - R.W * 1.12); else lo = Math.max(lo, o.d + R.W * 1.12);
   }
 
@@ -596,7 +615,7 @@ function think(R, c, act, rng, lim) {
         tgt = apex ? Math.sign(apex) * lim * .65 : lineAt(G, look);
       } else if (best <= .22 && ag > R.L * 1.6 && c.vFree <= A.v * 1.015) {
         c.intent = 'DRAFTING';
-        tgt = A.d;
+        tgt = A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
       } else if (c.vFree > A.v * 1.003 || ag < R.L * 1.8) {
         const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
         if (opts.length) {
@@ -633,7 +652,9 @@ function think(R, c, act, rng, lim) {
   } else if (c.intent === 'DEFENDING' && c.defT > 0) {
     tgt = c.defSide * lim * .72;
   } else if (c.intent === 'DRAFTING' && A) {
-    tgt = A.d;
+    tgt = best > 0.22 && ag < R.L * 3.5
+      ? clamp(A.d + c.peekSide * R.W * 0.65, -lim, lim)
+      : A.d + clamp(c.wanderD * 0.65, -R.W * 0.7, R.W * 0.7);
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE') && A) {
     const opts = [A.d + R.W * 1.25, A.d - R.W * 1.25].filter(x => Math.abs(x) <= lim);
     if (opts.length) {
@@ -646,7 +667,7 @@ function think(R, c, act, rng, lim) {
 
   if (lo > hi) { c.tgt = c.d; c.back = .5; return; }
   // squeezed on the outside into a corner while not ahead: lift and tuck in behind
-  if ((tgt < lo || tgt > hi) && beside && G.cn[idx(G, c.s + R.L * 2)] > .3 && rng() > c.st.craft * (c.mode === 'conserve' ? .6 : 1)) c.back = .4;
+  if ((tgt < lo || tgt > hi) && besideAhead && G.cn[idx(G, c.s + R.L * 2)] > .3 && rng() > c.st.craft * (c.mode === 'conserve' ? .6 : 1)) c.back = .4;
   c.tgt = Math.max(lo, Math.min(hi, tgt));
 }
 
