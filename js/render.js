@@ -460,7 +460,7 @@ export function makeView(cv) {
         let entry = carMeshes.get(c.id);
         if (!entry) {
           const built = buildCarMesh(kind, L, c.c1, c.c2);
-          const mesh = built.mesh || built;
+          const mesh = built.group || built.mesh || built;
           const sh = new THREE.Mesh(shadowGeo, shadowMat);
           sh.rotation.x = -Math.PI / 2;
           sh.position.y = 0.02;
@@ -504,7 +504,7 @@ export function makeView(cv) {
 
       // Safety car
       if (R.sc > 0 && R.scLead) {
-        if (!scMesh) { const sb = buildSafetyCarMesh(L * 1.05); scMesh = sb.mesh || sb; scene.add(scMesh); }
+        if (!scMesh) { const sb = buildSafetyCarMesh(L * 1.05); scMesh = sb.group || sb.mesh || sb; scene.add(scMesh); }
         const sq = P(R.scLead.s + R.L * 2.2, R.scLead.d);
         scMesh.position.set(sq.x, sq.z, sq.y);
         scMesh.rotation.y = -sq.a;
@@ -517,7 +517,7 @@ export function makeView(cv) {
       const trucks = R.trucks || [];
       while (truckMeshes.length < trucks.length) {
         const tb = buildTruckMesh(L);
-        const tm = tb.mesh || tb;
+        const tm = tb.group || tb.mesh || tb;
         scene.add(tm);
         truckMeshes.push(tm);
       }
