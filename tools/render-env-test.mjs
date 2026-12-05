@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
-import { buildEnvCache, paintEnv, themeFor } from '../js/render-env.js';
+import { buildEnvCache, themeFor } from '../js/render-env.js';
 import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
+import {
+  makeTrackProfile,
+  makeTrackClearance,
+  findFallbackGarage,
+  findFallbackGrandstand,
+} from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
 import { TRACKS } from '../js/tracks.js';
 
@@ -25,19 +31,10 @@ function makeMockCtx(calls) {
   ];
   for (const op of methods) {
     ctx[op] = (...args) => {
-      calls.push({
-        op,
-        args,
-        fillStyle: ctx.fillStyle,
-        strokeStyle: ctx.strokeStyle,
-        lineWidth: ctx.lineWidth,
-      });
+      calls.push({ op, args, fillStyle: ctx.fillStyle, strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth });
     };
   }
   ctx.measureText = txt => ({ width: String(txt).length * 6 });
-  ctx.createPattern = () => null;
-  ctx.createLinearGradient = () => ({ addColorStop: () => {} });
-  ctx.createRadialGradient = () => ({ addColorStop: () => {} });
   return ctx;
 }
 
@@ -81,28 +78,11 @@ assert.deepEqual(forest1.trees, forest2.trees, 'tree positions must be determini
 const gs1 = cache1.find(c => c.kind === 'grandstand');
 assert.ok(gs1.gs && gs1.gs.spectators.length > 0, 'expected spectators computed for grandstand');
 
-// 2. paintEnv supports holes (evenodd), grandstand clipping, and viewRect culling
-{
-  const calls = [];
-  const ctx = makeMockCtx(calls);
-  paintEnv(ctx, cache1, themeFor(trackWithEnv), {}, 2, 400, 300, 1, null);
-  assert.ok(calls.some(c => c.op === 'fill' && c.args[0] === 'evenodd'), 'expected evenodd fill for polygons');
-  assert.ok(calls.some(c => c.op === 'clip'), 'expected clip call for grandstand tiers');
-
-  const cullCache = buildEnvCache([
-    { kind: 'building', z: 80, outer: [[-500, -500], [-480, -500], [-480, -480], [-500, -480]] },
-    { kind: 'building', z: 80, outer: [[0, 0], [20, 0], [20, 20], [0, 20]] },
-  ]);
-  const cullCalls = [];
-  paintEnv(makeMockCtx(cullCalls), cullCache, themeFor({ id: 'monza', type: 'road' }), {}, 1, 0, 0, 2, [-10, -10, 30, 30]);
-  assert.equal(cullCalls.filter(c => c.op === 'fill').length, 2, 'expected 1 culled and 1 drawn building (shadow + fill)');
-}
-
-// 3. Empty/undefined env completes cleanly
+// 2. Empty/undefined env completes cleanly
 assert.deepEqual(buildEnvCache([]), []);
 assert.deepEqual(buildEnvCache(undefined), []);
 
-// 4. buildTrackArt and themeFor succeed across all 18 real OSM circuits
+// 3. All 18 real OSM circuits: track art, 3D elevation/banking, and clearance invariants
 for (const [id, tr] of Object.entries(TRACKS)) {
   const G = geo(tr);
   const art = buildTrackArt(G, tr);
@@ -113,6 +93,61 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   if (tr.type !== 'oval') {
     assert.ok(art.kerbs.length > 0, `${id} should generate continuous kerbs`);
   }
+
+  const [x0, y0, x1, y1] = G.bounds;
+  const scale = 160 / Math.max(1, x1 - x0, y1 - y0);
+  const profile = makeTrackProfile(G, tr, scale);
+  if (id === 'suzuka') {
+    assert.ok(profile.overIdx >= 0, 'suzuka must detect figure-8 overpass');
+    assert.ok(profile.elevAt(profile.overIdx * G.ds) >= 0.55, 'suzuka bridge peak must elevate >= 0.55');
+    assert.equal(profile.elevAt(((profile.overIdx + Math.floor(G.N / 2)) % G.N) * G.ds), 0, 'suzuka far from bridge must be flat');
+  } else {
+    assert.equal(profile.elevAt(0), 0, `${id} non-suzuka track must have 0 bridge elevation`);
+  }
+  if (tr.bank > 0) {
+    let maxBankI = 0;
+    for (let i = 1; i < G.N; i++) if (G.bank[i] > G.bank[maxBankI]) maxBankI = i;
+    const sBank = maxBankI * G.ds;
+    assert.ok(
+      profile.surfaceYAt(sBank, -G.pitSide * G.hw) > profile.surfaceYAt(sBank, G.pitSide * G.hw),
+      `${id} banked turn outside must sit higher than inside`
+    );
+  }
+
+  const clearance = makeTrackClearance(G);
+  const envCache = buildEnvCache(tr.env);
+  const keptBldgs = [];
+  for (const item of envCache) {
+    if (!item.f.outer) continue;
+    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3)) {
+      keptBldgs.push(item.bbox);
+      assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.3, `${id} kept building vertex too close`);
+    }
+    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2)) {
+      assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.2, `${id} kept grandstand vertex too close`);
+    }
+  }
+  const overlapsBldg = (mx, my, pad) => keptBldgs.some(b => mx >= b.minX - pad && mx <= b.maxX + pad && my >= b.minY - pad && my <= b.maxY + pad);
+  const gar = findFallbackGarage(G, clearance, overlapsBldg);
+  if (gar) {
+    assert.ok(clearance.isBoxClear(gar.pose.x, gar.pose.y, gar.pose.a, gar.lenM, gar.depM, 2.2, overlapsBldg), `${id} fallback garage must be clear`);
+  }
+  const gs = findFallbackGrandstand(G, clearance, overlapsBldg);
+  if (gs) {
+    assert.ok(clearance.isBoxClear(gs.pose.x, gs.pose.y, gs.pose.a, gs.lenM, gs.depM, 2.8, overlapsBldg), `${id} fallback grandstand must be clear`);
+  }
+}
+
+// 4. Tree distance sorting produces finite non-NaN values on >1600-tree circuits (Le Mans, Suzuka)
+for (const id of ['lemans', 'suzuka']) {
+  const G = geo(TRACKS[id]);
+  const clearance = makeTrackClearance(G);
+  const envCache = buildEnvCache(TRACKS[id].env);
+  const trees = envCache.flatMap(x => x.trees || []);
+  assert.ok(trees.length > 1600, `${id} should have >1600 trees`);
+  const sorted = trees.map(t => clearance.approxTrackDist2(t.wx, t.wy)).sort((a, b) => a - b);
+  assert.ok(Number.isFinite(sorted[0]) && Number.isFinite(sorted[sorted.length - 1]), `${id} tree distances must be finite`);
+  assert.ok(sorted[0] <= sorted[1599], `${id} tree sort must be monotonic`);
 }
 
 // 5. 2D preview & overview dot helpers draw cleanly across all car kinds

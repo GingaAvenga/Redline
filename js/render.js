@@ -21,6 +21,7 @@ function disposeObject(obj) {
   if (!obj) return;
   const seenGeo = new Set(), seenMat = new Set(), seenTex = new Set();
   obj.traverse(child => {
+    if (child.userData && child.userData.shared) return;
     if (child.geometry && !seenGeo.has(child.geometry)) {
       seenGeo.add(child.geometry);
       child.geometry.dispose();
@@ -133,8 +134,9 @@ export function makeView(cv) {
   let G = null, T = null, W = 1, H = 1, dpr = 1;
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
   let trackObj = null, trackGroup = null;
-  let carMeshes = new Map(), carKind = null, lastCarL = 0, lastCarW = 1.8;
+  let carMeshes = new Map(), carKind = null, lastCarL = 0;
   let scMesh = null, scBeacon = null, truckMeshes = [];
+  const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
@@ -171,6 +173,14 @@ export function makeView(cv) {
   })();
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
+  const skidMat = new THREE.MeshBasicMaterial({
+    color: 0x0d0e11, transparent: true, opacity: 0.48, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
+  const scorchMat = new THREE.MeshBasicMaterial({
+    color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
 
@@ -329,7 +339,7 @@ export function makeView(cv) {
   cv.addEventListener('dblclick', resetCam);
 
   function clearFxGroup() {
-    for (const m of marks) { fxGroup.remove(m.mesh); m.mesh.material.dispose(); }
+    for (const m of marks) fxGroup.remove(m.mesh);
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
     for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
@@ -367,7 +377,7 @@ export function makeView(cv) {
     scene.background.set(theme.bg);
     hemi.groundColor.set(theme.grass);
     // Warm Mediterranean sun vs crisp afternoon sun
-    const isMed = T.id === 'monza' || T.id === 'monaco' || T.id === 'hillcrest';
+    const isMed = T.id === 'monza' || T.id === 'monaco' || T.id === 'southgarda';
     sun.color.setHex(isMed ? 0xffe4b5 : 0xffefd2);
     sun.intensity = isMed ? 3.2 : 3.0;
     hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
@@ -432,27 +442,18 @@ export function makeView(cv) {
     if (marks.length >= 500) {
       const old = marks.shift();
       fxGroup.remove(old.mesh);
-      old.mesh.material.dispose();
     }
     const hasXY = Number.isFinite(m.wx) && Number.isFinite(m.wy);
     const q = hasXY ? { x: m.wx, y: m.wy, a: m.a } : pose(G, m.s, m.d);
     const w = toWorld(q.x, q.y, m.s || 0, m.d || 0);
     let mesh;
     if (m.kind === 'skid') {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x0d0e11, transparent: true, opacity: 0.48, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-      });
-      mesh = new THREE.Mesh(skidGeo, mat);
+      mesh = new THREE.Mesh(skidGeo, skidMat);
       mesh.rotation.y = -(m.a ?? q.a);
       mesh.scale.set(Math.max(0.14, m.len * scale * 1.9), 1, Math.max(0.07, m.w * scale * 1.4));
       mesh.position.set(w.x, w.y + 0.014, w.z);
     } else {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-      });
-      mesh = new THREE.Mesh(scorchGeo, mat);
+      mesh = new THREE.Mesh(scorchGeo, scorchMat);
       mesh.scale.setScalar(Math.max(0.22, m.r * scale));
       mesh.position.set(w.x, w.y + 0.016, w.z);
     }
@@ -694,16 +695,14 @@ export function makeView(cv) {
   function draw(R, kind, floaters, dt = 0.016) {
     fxT += dt;
     if (R?.L) lastCarL = R.L;
-    if (R?.W) lastCarW = R.W;
     if (calm) { shake = 0; flashT = 0; }
     if (shake > 0) shake = Math.max(0, shake - dt * 22);
     if (flashT > 0) flashT = Math.max(0, flashT - dt);
 
     if (trackObj && trackObj.update) trackObj.update(fxT);
     // Sync 3D gantry start lights with HUD start lights when counting down
-    if (trackObj && trackObj.setStartLights && typeof document !== 'undefined') {
-      const ov = document.getElementById('ov-lights');
-      const lit = ov && ov.classList.contains('on') ? ov.querySelectorAll('i.on').length : 0;
+    if (trackObj && trackObj.setStartLights && ovLights) {
+      const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
       trackObj.setStartLights(lit);
     }
 
@@ -782,6 +781,7 @@ export function makeView(cv) {
           const mesh = built.group || built;
           const sh = new THREE.Mesh(shadowGeo, shadowMat);
           // Contact shadow sits slightly above asphalt (never buried underneath!)
+          sh.userData.shared = true;
           sh.position.y = 0.014;
           sh.scale.setScalar(Math.max(0.18, carL * 0.92));
           mesh.add(sh);
@@ -789,12 +789,18 @@ export function makeView(cv) {
           scene.add(mesh);
           entry = {
             mesh,
+            mat1: built.mat1,
+            mat2: built.mat2,
+            c1: c.c1,
+            c2: c.c2,
             brakeLights: built.brakeLights,
             boostMesh: built.boostMesh,
             frontWheels: built.frontWheels || [],
           };
           carMeshes.set(c.id, entry);
         }
+        if (entry.c1 !== c.c1 && entry.mat1) { entry.mat1.color.set(c.c1); entry.c1 = c.c1; }
+        if (entry.c2 !== c.c2 && entry.mat2) { entry.mat2.color.set(c.c2); entry.c2 = c.c2; }
 
         const wq = carWorldPose(c);
         const w = toWorld(wq.x, wq.y, c.s, c.d);

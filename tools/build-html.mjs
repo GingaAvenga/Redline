@@ -6,7 +6,7 @@ import * as osmData from '../js/osm-data.js';
 const MODULES = [
   'data', 'osm-data', 'tracks', 'geometry', 'physics', 'flavor', 'skills',
   'economy', 'season', 'sim', 'director', 'render-env', 'render-art',
-  'models3d', 'render', 'main',
+  'track3d-math', 'models3d', 'render', 'main',
 ];
 const modId = s => s.replace(/-/g, '_');
 
