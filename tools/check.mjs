@@ -85,8 +85,10 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
   const Rsc = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.f4, st, 'Balanced', rng), mode: 'normal', policy: { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 }, ballast: 1 }, ai, rng);
   grid(Rsc, rng); Rsc.state = 'racing';
   const me = Rsc.cars[0];
-  me.p = 1.998; me.v = Rsc.k; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
-  const evs = step(Rsc, .5, rng);
+  // approach the pit entry under the safety car: the decision is made in the run-up to the pit lane
+  const G = Rsc.G, entry = G.pit.entryStartS;
+  me.p = 2 + (entry - 25) / G.L; me.v = 30; me.wear = .4; Rsc.sc = 1; Rsc.scPhase = 'gather';
+  const evs = step(Rsc, 2, rng);
   assert.ok(evs.some(e => e.type === 'pitIn' && e.c.me), 'SC pit policy should box player when sc > 0 and wear >= scWear');
 }
 

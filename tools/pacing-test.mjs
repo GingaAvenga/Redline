@@ -14,8 +14,8 @@ function makeRng(seed = 12345) {
 }
 
 // 1. lapTime checks
-const kartRiverside = lapTime(TIER.kart, TRACKS.riverside);
-assert.ok(kartRiverside >= 70 && kartRiverside <= 100, `kart riverside lapTime ${kartRiverside} not in [70, 100]`);
+const kartNewCastle = lapTime(TIER.kart, TRACKS.newcastle);
+assert.ok(kartNewCastle >= 70 && kartNewCastle <= 100, `kart newcastle lapTime ${kartNewCastle} not in [70, 100]`);
 
 const gpMonza = lapTime(TIER.gp, TRACKS.monza);
 assert.ok(gpMonza >= 65 && gpMonza <= 85, `gp monza lapTime ${gpMonza} not in [65, 85]`);
@@ -44,7 +44,7 @@ const ai2 = Array.from({ length: 5 }, (_, i) => {
   const st = aiStats(TIER.kart, rng2, i);
   return { name: `AI ${i + 1}`, st, tr: driverTraits(st, rng2, ARCHETYPES[i % ARCHETYPES.length]) };
 });
-const R2 = newRace(TIER.kart, TRACKS.riverside, player2, ai2, rng2);
+const R2 = newRace(TIER.kart, TRACKS.newcastle, player2, ai2, rng2);
 grid(R2, rng2);
 R2.state = 'racing';
 const events = [];

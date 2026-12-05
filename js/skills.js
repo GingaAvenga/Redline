@@ -80,7 +80,7 @@ export function playerStats(tier, lv = {}) {
 // so every upgrade moves you past a car or so rather than flipping you from last to first.
 export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
   const s = BASE(), q = rank / 9;
-  s.pace = 1.06 - .155 * q + (rng() - .5) * .01; s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
+  s.pace = (1.06 - .155 * q + (rng() - .5) * .01) * (tier.field || 1); // field: per-series strength, calibrated (tools/calibrate-field.mjs) s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
   s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .008; s.rel = .04 + rng() * .05;
   s.twoTire = true;
   return s;

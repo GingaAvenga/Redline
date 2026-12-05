@@ -1,7 +1,7 @@
 export const SUN = { dx: 0.65, dy: 0.76 };
 
-const MEDITERRANEAN = new Set(['monza', 'monaco', 'hillcrest']);
-const LUSH_GREEN = new Set(['spa', 'silverstone', 'lemans', 'suzuka', 'roadamerica', 'riverside']);
+const MEDITERRANEAN = new Set(['monza', 'monaco', 'southgarda']);
+const LUSH_GREEN = new Set(['spa', 'silverstone', 'lemans', 'suzuka', 'roadamerica', 'newcastle']);
 const COASTAL_STREET = new Set(['longbeach']);
 const AMERICAN_SPEEDWAY = new Set(['daytona', 'daytonarc', 'talladega', 'indy', 'bristol', 'iowa', 'martinsville', 'sebring']);
 

@@ -9,8 +9,8 @@ const ENDPOINTS = [
 ];
 
 export const VENUES = [
-  { id: 'riverside', name: 'New Castle Motorsports Park', discipline: 'kart', bbox: [39.81, -85.45, 39.90, -85.32], envPad: 250 },
-  { id: 'hillcrest', name: 'South Garda Karting', discipline: 'kart', bbox: [45.420, 10.500, 45.430, 10.512], envPad: 250 },
+  { id: 'newcastle', name: 'New Castle Motorsports Park', discipline: 'kart', bbox: [39.81, -85.45, 39.90, -85.32], envPad: 250 },
+  { id: 'southgarda', name: 'South Garda Karting', discipline: 'kart', bbox: [45.420, 10.500, 45.430, 10.512], envPad: 250 },
   { id: 'monza', name: 'Autodromo Nazionale Monza', discipline: 'road', bbox: [45.609, 9.275, 45.635, 9.302], envPad: 400, layout: 'Monza|Grand Prix|GP' },
   { id: 'silverstone', name: 'Silverstone Circuit', discipline: 'road', bbox: [52.062, -1.032, 52.084, -1.004], envPad: 400, layout: 'Grand Prix|GP' },
   { id: 'spa', name: 'Circuit de Spa-Francorchamps', discipline: 'road', bbox: [50.424, 5.956, 50.450, 5.984], envPad: 400 },

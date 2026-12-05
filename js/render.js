@@ -193,11 +193,9 @@ export function makeView(cv) {
   function skidMark(s, d, a, w, col, len) { addMark({ kind: 'skid', s, d, a, w, col, len }); }
   function skidMarkWorld(wx, wy, a, w, col, len) { addMark({ kind: 'skid', wx, wy, a, w, col, len }); }
   function scorchMark(s, d, r) { addMark({ kind: 'scorch', s, d, r }); }
+  // every car is a physics body now (pit lane included); track pose is only a fallback
   function carWorldPose(c) {
-    if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
-      return { x: c.x, y: c.y, a: c.theta };
-    }
-    return c.pitT > 0 ? pose(G, G.pit.stalls[c.id % 10], G.pit.laneD) : pose(G, c.s, c.d);
+    return Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) ? { x: c.x, y: c.y, a: c.theta } : pose(G, c.s, c.d);
   }
   function addDebris(wx, wy, vx, vy, kind, col, carW) {
     let w, h;
@@ -374,11 +372,7 @@ export function makeView(cv) {
     if (cam.follow && tgt && G) {
       const wq = carWorldPose(tgt);
       const mq = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
-      let ang = mq.a;
-      if (tgt.pitT <= 0 && !Number.isFinite(tgt.theta)) {
-        const ra = P(tgt.s - R.L * .35, tgt.d), fa = P(tgt.s + R.L * .35, tgt.d + (tgt.in?.str || 0) * G.hw * .12);
-        ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + tgt.yaw;
-      }
+      const ang = mq.a;
       const spdFrac = Math.min(1, (tgt.v || 0) / Math.max(1, R.k || 50));
       const mz = maxZoom();
       if (!manualZoom) {
@@ -478,12 +472,8 @@ export function makeView(cv) {
     for (const c of cars) {
       const wq = carWorldPose(c);
       const q = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
-      let ang = q.a;
-      if (c.pitT <= 0 && !Number.isFinite(c.theta)) {
-        const ra = P(c.s - R.L * .35, c.d), fa = P(c.s + R.L * .35, c.d + (c.in?.str || 0) * G.hw * .12);
-        ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + c.yaw;
-      }
-      if (c.pitT <= 0 && !c.out && wq) {
+      const ang = q.a;
+      if (c.pitState === 'none' && !c.out && wq) {
         const lockup = c.frontSat >= 1.0 && (c.in?.brk || 0) > 0.5;
         const wheelspin = c.rearSat >= 1.02 && (c.in?.thr || 0) > 0.7 && c.v < R.k * 0.45;
         const bigSlide = c.spinT > 0 || Math.abs(c.beta || 0) > 0.35;
@@ -509,15 +499,15 @@ export function makeView(cv) {
         if (c.me && !c.out) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, L * .85, L * .85); g.fill(); }
         else if (c.id === cam.targetId && !c.me) { g.fillStyle = 'rgba(245,197,24,.3)'; ell(g, 0, 0, L * .9, L * .9); g.fill(); }
         g.rotate(ang);
-        if (c.braking && c.pitT <= 0 && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -L * .52, -L * .14, L * .09, L * .065); g.fill(); ell(g, -L * .52, L * .14, L * .09, L * .065); g.fill(); }
-        if (c.boost && c.pitT <= 0 && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(1.5 * invZ, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
-        if (c.draftT > .35 && c.pitT <= 0 && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(0.8 * invZ, L * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-L * .45, sg * L * .22); g.lineTo(-L * 1.15, sg * L * .25); g.stroke(); } }
+        if (c.braking && c.pitState === 'none' && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -L * .52, -L * .14, L * .09, L * .065); g.fill(); ell(g, -L * .52, L * .14, L * .09, L * .065); g.fill(); }
+        if (c.boost && c.pitState === 'none' && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(1.5 * invZ, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
+        if (c.draftT > .35 && c.pitState === 'none' && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(0.8 * invZ, L * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-L * .45, sg * L * .22); g.lineTo(-L * 1.15, sg * L * .25); g.stroke(); } }
         drawCar(g, kind, L, c.c1, c.c2, c.num, c.in?.str || 0, ang);
         g.restore(); g.globalAlpha = 1;
         const mw = 5 * invZ, mh = 7 * invZ, my = q.y - L * .75 - 2 * invZ;
         if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, my], [q.x - mw, my - mh], [q.x + mw, my - mh]]); g.fill(); }
         else if (c.id === cam.targetId) { g.fillStyle = '#f5c518'; poly(g, [[q.x, my], [q.x - mw, my - mh], [q.x + mw, my - mh]]); g.fill(); }
-        if (c.pitT > 0 && c.pitDur > 0) {
+        if (c.pitState === 'box' && c.pitDur > 0) {
           g.strokeStyle = '#35c27a'; g.lineWidth = 2.5 * invZ; g.beginPath();
           g.arc(q.x, q.y, L * .8, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
         }

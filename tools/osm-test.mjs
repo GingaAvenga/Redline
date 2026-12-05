@@ -280,7 +280,7 @@ function pointToSegDist(p, a, b) {
 // 5. 18-venue manifest check
 {
   const expected = [
-    'riverside', 'hillcrest', 'monza', 'silverstone', 'spa', 'monaco',
+    'newcastle', 'southgarda', 'monza', 'silverstone', 'spa', 'monaco',
     'suzuka', 'lemans', 'sebring', 'daytonarc', 'longbeach', 'roadamerica',
     'indy', 'iowa', 'bristol', 'martinsville', 'daytona', 'talladega',
   ];

@@ -5,8 +5,8 @@ import { OSM_TRACKS } from './osm-data.js';
 // corner: share of lap time decided by corner speed (vs straight speed); the speed profile is calibrated to it.
 
 export const TRACKS = {
-  riverside: { corner: 0.6, n: 'New Castle Motorsports Park', loc: 'Indiana, USA', type: 'kart', base: 10, wear: 1, crash: 1.2, pit: 3 },
-  hillcrest: { corner: 0.62, n: 'South Garda Karting', loc: 'Lonato, Italy', type: 'kart', base: 11, wear: 1.1, crash: 1.2, pit: 3 },
+  newcastle: { corner: 0.6, n: 'New Castle Motorsports Park', loc: 'Indiana, USA', type: 'kart', base: 10, wear: 1, crash: 1.2, pit: 3 },
+  southgarda: { corner: 0.62, n: 'South Garda Karting', loc: 'Lonato, Italy', type: 'kart', base: 11, wear: 1.1, crash: 1.2, pit: 3 },
   monza: { corner: 0.33, n: 'Monza', loc: 'Italy', type: 'road', base: 13, wear: .8, crash: 1, pit: 3, drsZones: [{ detect: 0.91, start: 0.97, end: 0.14 }, { detect: 0.48, start: 0.53, end: 0.67 }] },
   silverstone: { corner: 0.5, n: 'Silverstone', loc: 'United Kingdom', type: 'road', base: 14, wear: 1.1, crash: 1, pit: 3, drsZones: [{ detect: 0.29, start: 0.33, end: 0.39 }, { detect: 0.57, start: 0.61, end: 0.72 }] },
   spa: { corner: 0.47, n: 'Spa-Francorchamps', loc: 'Belgium', type: 'road', base: 16, wear: 1, crash: 1.1, pit: 3, drsZones: [{ detect: 0.19, start: 0.25, end: 0.39 }, { detect: 0.92, start: 0.97, end: 0.03 }] },
