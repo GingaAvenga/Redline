@@ -1,6 +1,6 @@
 # Redline
 
-**Latest build:** [Open Redline (standalone HTML)](https://gingaavenga.github.io/Redline/) · [Direct file](https://gingaavenga.github.io/Redline/redline-standalone.html)
+**Latest build:** [Open Redline (standalone HTML)](https://gingaavenga.github.io/Redline/) · [Direct file](https://gingaavenga.github.io/Redline/redline-standalone.html) (live once GitHub Pages is enabled for the repository with "GitHub Actions" as the source)
 
 Idle motorsport management game built with plain HTML, CSS, and ES modules (zero runtime dependencies; Node.js is used only for bundling and headless tests). Manage a team from Kart Club across 13 series in four career branches (open-wheel, American open-wheel, stock car, and sports car/endurance) over 18 real-world OpenStreetMap circuits.
 
@@ -31,6 +31,7 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 - **Real-world circuits:** 18 circuits (2 kart, 8 road, 2 street, 6 banked ovals) scaled in real meters with surrounding environment geometry imported from OpenStreetMap.
 - **Rendering and camera:** Top-down Canvas 2D with regional daylight themes, procedural surface textures, offscreen environment cache, kerbs and brake boards, series-specific car art, smooth follow/overview camera, interactive minimap, crash effects, and `prefers-reduced-motion` support.
 - **Race control:** Conserve/Normal/Push modes, manual or automated pit wall policy (wear threshold, safety-car pits, late push, wear conservation, auto-start), `1×`/`2×`/`5×`/`10×` speed with auto-slow on close battles, incidents, pit windows, and the final lap, live input telemetry, and keyboard shortcuts (`1`–`3` mode, `[` `]` speed, `B` box, `F` follow, `Space` start/next).
+- **Goals and race story:** a next-goals strip (upgrade to save for, promotion progress, championship fight), a championship rival tagged in every race, a post-race story (grid to finish, laps led, fastest lap, clean race, rival result) and a fastest-lap bonus (cash, fame and a championship point for a top-10 finisher).
 - **Progression:** Per-series Car, Driver, and Team Operations skill trees; real-world-scale budgets ($40K Kart Club to $140M Grand Prix, 1.6× cost growth per level); position, lap, and sector payouts; persistent 10-car seasons with championship bonuses; 10-race sponsor contracts (lap, podium, or clean-race bonuses); browser `localStorage` saves (`redline-v3`); and offline progression at half rate for up to 8 hours. Promotion requires both enough feeder-series fame and a completed feeder garage.
 
 ## Project layout
@@ -41,7 +42,7 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 | `js/data.js` | 13 series tiers, career branches, car footprints, points table, fictional liveries and drivers |
 | `js/osm-data.js` | Imported OpenStreetMap track centerlines and environment polygons for all 18 circuits |
 | `js/tracks.js` | Circuit metadata (corner weight, wear/crash multipliers, pit loss, oval banking) |
-| `js/geometry.js` | Catmull-Rom smoothing, even resampling, minimum-curvature racing line, speed profile, banking, pit-lane geometry, surface lookup |
+| `js/geometry.js` | Catmull-Rom smoothing of the OSM centrelines, even resampling, minimum-curvature racing line, speed profile, banking, pit-lane geometry, surface lookup |
 | `js/physics.js` | 2D rigid-body dynamics, Pacejka lateral tire model, surface grip, car-car and car-wall OBB impulse collisions |
 | `js/sim.js` | Headless race simulation, AI racecraft, pit wall policy, series systems, incidents, safety car, recovery trucks, excitement detection |
 | `js/skills.js` | Per-series Car/Driver/Team Operations skill trees, driver archetypes, player/AI stats, promotion checks |
@@ -69,10 +70,24 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 | `npm run geo:test` | Real-meter track widths, spline smoothing, and car scale checks (`tools/geometry-scale-test.mjs`) |
 | `npm run render:test` | Headless mock-canvas checks for environment themes and track rendering (`tools/render-env-test.mjs`) |
 | `npm run osm:test` | OSM way filtering, loop stitching, and environment pruning tests (`tools/osm-test.mjs`) |
-| `npm run physics` | Headless race stats across series: finishing positions, lap times, incidents, and overlap frame count (`tools/physics.mjs`) |
+| `npm test` | All the fast checks above in one go (about 3 minutes) |
+| `npm run golden` | Fingerprint of three fixed-seed races; `-- --verify` fails if behaviour changed (use it to prove a refactor is pure; `-- --record` after an intended change) |
+| `npm run physics` | Race stats across series: finishing position by garage level, lap time vs target, incidents, and stacked-car samples (`tools/physics.mjs`) |
 | `npm run underdog` | Win, podium, top-6, DNF, and safety-car rates by garage completion (`tools/underdog.mjs`) |
-| `npm run career` | Simulated career time to max a series garage (`tools/progression.mjs`) |
-| `npm run calibrate` | Tunes race purses to hit target active hours per series depth (`tools/calibrate.mjs`) |
+| `npm run career` | Simulated career: races and time to max a series garage (`tools/progression.mjs`) |
+| `npm run calibrate` | Suggests race purses so each garage takes its target number of races (`tools/calibrate.mjs`) |
+| `npm run calibrate:field` | Suggests each series' AI field strength so a half-built garage finishes about P6 (`tools/calibrate-field.mjs`) |
+
+The balance tools share one race harness (`tools/harness.mjs`) that builds the field exactly as the game does. With the force physics a race takes a few seconds to simulate, so they run small samples; expect some noise.
+
+## How the code is organized
+
+- **Pure modules, no DOM:** `data`, `tracks`, `osm-data`, `geometry`, `physics`, `sim`, `skills`, `economy`, `season`, `flavor`. They run in Node, which is what makes the headless tests and balance tools possible. Keep it that way.
+- **Browser modules:** `render-env`, `render-art`, `render` (drawing only: they read race state, never change it) and `main` (state, saving, UI, the loop).
+- **Simulation step** (`sim.js` → `sub`): timers → AI thinking (`think`: racing line, attack, defend, avoid) → `paceAndBoosts` → at 20 Hz `planSpeed`, `steer`, `pedals`, `recover`, `pitLane` → `stepCar` (physics, barriers, lap scoring) → car-to-car collisions (`resolve`).
+- **Adding content:** a series is a row in `TIERS` (`data.js`) plus a skill tree in `skills.js` and story lines in `flavor.js`; a circuit is an entry in `tracks.js` plus geometry imported with `tools/import-osm.mjs`; an upgrade is a node type in `NODE` (`skills.js`) used by a tree.
+- **Balance numbers live in data**: budgets, purses and field strengths in `data.js`, upgrade effects in `skills.js`, prize shares in `economy.js`. Re-run `npm run underdog` / `npm run career` after changing them.
+- **Saves** are versioned (`redline-v3`); `main.js` migrates older saves and renamed ids on load.
 
 ## Notes
 

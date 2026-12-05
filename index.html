@@ -166,6 +166,11 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 .spon-act{background:#171a1f;border:1px solid #3d4450;border-radius:9px;padding:10px 12px;display:grid;gap:4px}
 .spon-act small{color:var(--mute);font-size:13px}
 .trophy{font-size:13px;color:var(--yel);font-weight:700}
+.goals{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(4vw,16px) 0;max-width:1440px;margin:0 auto}
+.goal{flex:1 1 240px;min-height:44px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:14px/1.35 "Titillium Web",sans-serif;color:var(--mute);cursor:pointer}
+.goal b{color:var(--ink)}.goal.ready{border-color:var(--green)}.goal.ready b{color:var(--green)}.goal:hover{border-color:#4a505a}
+.story-list{margin:8px 0 10px;padding-left:18px;list-style:disc;display:grid;gap:2px;font-size:14px}
+.tag.riv{background:transparent;border:1px solid var(--yel);color:var(--yel)}
 @keyframes in{from{opacity:0;transform:translateY(8px)}}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}.bar i{transition:none}}
 </style></head><body>
@@ -177,6 +182,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
     <div class="chip"><small>Fan bonus</small><b class="num" id="fan">×1.00</b></div>
   </div>
 </header>
+<nav class="goals" id="goals" aria-label="Next goals"></nav>
 <main>
   <div class="col">
     <section class="card">
@@ -260,7 +266,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
     <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
   </div>
 </main>
-<footer><span>Prototype v0.5 · circuit layouts from OpenStreetMap · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<footer><span>Prototype v0.6 · circuit data <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
 <div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/main.js"></script>

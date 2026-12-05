@@ -34,15 +34,23 @@ export function createSeason(tier, playerNum, num = 1, rng = Math.random) {
   return { num, round: 0, total: seasonLength(tier), rivals, player: { pts: 0, wins: 0, pods: 0 } };
 }
 
+// Your championship rival: the driver just ahead of you in the standings (just behind if you lead).
+export function seasonRival(season, teamInfo) {
+  const table = seasonStandings(season, teamInfo), me = table.findIndex(r => r.me);
+  const rival = table[me === 0 ? 1 : me - 1];
+  return rival ? { rival, ahead: me > 0, gap: Math.abs(rival.pts - table[me].pts), myPos: me + 1 } : null;
+}
+
 export function seasonStandings(season, teamInfo) {
   const me = { me: true, id: 'me', name: teamInfo.name, num: teamInfo.num, c1: teamInfo.c1, c2: teamInfo.c2, team: teamInfo.team, ...season.player };
   return [me, ...season.rivals].sort((a, b) => b.pts - a.pts || b.wins - a.wins || b.pods - a.pods);
 }
 
-export function recordSeasonRace(season, tier, order, teamInfo) {
+// fastest: the car that set the race's fastest lap; it earns a bonus point if it finished in the top 10.
+export function recordSeasonRace(season, tier, order, teamInfo, fastest = null) {
   order.forEach((c, i) => {
     if (c.out) return;
-    const pos = i + 1, pts = PTS[pos - 1] || 0;
+    const pos = i + 1, pts = (PTS[pos - 1] || 0) + (c === fastest && pos <= 10 ? 1 : 0);
     const target = c.me ? season.player : season.rivals.find(r => r.id === c.rivalId);
     if (!target) return;
     target.pts += pts;
