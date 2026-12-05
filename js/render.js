@@ -106,17 +106,18 @@ export function makeView(cv) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.12;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x16211a);
+  scene.fog = new THREE.FogExp2(0x16211a, 0.0022);
 
-  const hemi = new THREE.HemisphereLight(0xdbe8ff, 0x243026, 0.9);
+  const hemi = new THREE.HemisphereLight(0x99c8f5, 0x3b4a3e, 0.95);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff4e0, 1.8);
-  sun.position.set(55, 85, 45);
+  const sun = new THREE.DirectionalLight(0xfff0d4, 2.4);
+  sun.position.set(65, 72, 48);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 10;
@@ -126,8 +127,14 @@ export function makeView(cv) {
   sun.shadow.camera.right = sd;
   sun.shadow.camera.top = sd;
   sun.shadow.camera.bottom = -sd;
-  sun.shadow.bias = -0.0005;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.03;
+  sun.shadow.radius = 2.5;
   scene.add(sun);
+
+  const rim = new THREE.DirectionalLight(0xc2d8ff, 0.45);
+  rim.position.set(-55, 28, -45);
+  scene.add(rim);
 
   const camera = new THREE.OrthographicCamera(-60, 60, 40, -40, 1, 500);
   const camOffset = new THREE.Vector3(
@@ -158,8 +165,23 @@ export function makeView(cv) {
   const skidGeo = new THREE.PlaneGeometry(1, 0.35);
   const scorchGeo = new THREE.CircleGeometry(1, 14);
   const debrisGeo = new THREE.BoxGeometry(0.55, 0.22, 0.35);
-  const partGeo = new THREE.SphereGeometry(0.32, 6, 5);
+  const partGeo = new THREE.IcosahedronGeometry(0.34, 1);
+  const sparkGeo = new THREE.BoxGeometry(0.14, 0.14, 0.55);
   const ringGeo = new THREE.RingGeometry(0.75, 1, 24);
+  const shadowGeo = new THREE.PlaneGeometry(1.3, 0.78);
+  const shadowTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    gr.addColorStop(0, 'rgba(0,0,0,0.45)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    return tex;
+  })();
+  const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
   const projVec = new THREE.Vector3();
 
   function elevAt(s) {
@@ -259,7 +281,10 @@ export function makeView(cv) {
     clearCars();
     resetFx();
 
-    scene.background.setHex(T.type === 'street' ? 0x1a1d22 : 0x16211a);
+    const bgHex = T.type === 'street' ? 0x1a1d22 : 0x16211a;
+    scene.background.setHex(bgHex);
+    scene.fog.color.setHex(bgHex);
+    hemi.groundColor.setHex(T.type === 'street' ? 0x3c3a44 : 0x3b4a3e);
     trackGroup = buildTrackScene(G, T, { cx0, cy0, scale, elevAt });
     scene.add(trackGroup);
     layout();
@@ -292,14 +317,15 @@ export function makeView(cv) {
       fxGroup.remove(old.mesh);
       old.mesh.material.dispose();
     }
-    const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, depthWrite: false });
-    const mesh = new THREE.Mesh(partGeo, mat);
+    const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: kind === 'spark' ? 0.95 : 0.72, depthWrite: false });
+    const mesh = new THREE.Mesh(kind === 'spark' ? sparkGeo : partGeo, mat);
     const w = toWorld(wx, wy);
     mesh.position.set(w.x, w.y + 0.35, w.z);
     const s = Math.max(0.25, r * scale * 2.2);
     mesh.scale.setScalar(s);
+    if (kind === 'spark') mesh.lookAt(w.x + vx * scale, w.y + 0.35, w.z + vy * scale);
     fxGroup.add(mesh);
-    parts.push({ mesh, vx: vx * scale, vy: kind === 'fire' ? 4.5 : 2.2, vz: vy * scale, s, t: 0, life, kind });
+    parts.push({ mesh, groundY: w.y + 0.1, vx: vx * scale, vy: kind === 'fire' ? 4.5 : kind === 'spark' ? 3.5 : 2.2, vz: vy * scale, s, t: 0, life, kind });
   }
 
   function addMark(m) {
@@ -433,6 +459,11 @@ export function makeView(cv) {
         let entry = carMeshes.get(c.id);
         if (!entry) {
           const mesh = buildCarMesh(kind, L, c.c1, c.c2);
+          const sh = new THREE.Mesh(shadowGeo, shadowMat);
+          sh.rotation.x = -Math.PI / 2;
+          sh.position.y = 0.02;
+          sh.scale.setScalar(Math.max(1, L * 0.9));
+          mesh.add(sh);
           scene.add(mesh);
           entry = { mesh };
           carMeshes.set(c.id, entry);
@@ -461,6 +492,14 @@ export function makeView(cv) {
         entry.mesh.position.set(q.x, q.z, q.y);
         entry.mesh.rotation.y = -ang;
         entry.mesh.visible = true;
+        if (entry.mesh.userData) {
+          const { brakeLights, boostMesh } = entry.mesh.userData;
+          if (brakeLights) brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
+          if (boostMesh) {
+            boostMesh.visible = !!(c.boost && c.pitT <= 0 && !c.out);
+            if (boostMesh.visible && boostMesh.material) boostMesh.material.color.setHex(GLOW_HEX[c.boost] || 0x35c27a);
+          }
+        }
       }
 
       // Safety car
@@ -518,10 +557,15 @@ export function makeView(cv) {
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i]; p.t += dt;
         if (p.t >= p.life) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); parts.splice(i, 1); continue; }
+        if (p.kind === 'spark') p.vy -= 12 * dt;
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y += p.vy * dt;
         p.mesh.position.z += p.vz * dt;
-        p.mesh.material.opacity = 1 - p.t / p.life;
+        if (p.kind === 'spark' && p.mesh.position.y < p.groundY) {
+          p.mesh.position.y = p.groundY;
+          p.vy *= -0.4;
+        }
+        p.mesh.material.opacity = (1 - p.t / p.life) * (p.kind === 'spark' ? 0.95 : 0.72);
         if (p.kind === 'smoke') p.mesh.scale.setScalar(p.s * (1 + p.t * 1.5));
       }
     }
