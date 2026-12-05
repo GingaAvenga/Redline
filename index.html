@@ -25,7 +25,7 @@ main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:18px;
 .col{display:grid;gap:18px;align-content:start}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#16211a;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}
@@ -49,14 +49,19 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .res td small{display:inline;margin:0 0 0 6px}.res .r{text-align:right}
 .res tr.me td{background:rgba(227,38,27,.2);font-weight:700}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
-.dash{display:grid;gap:12px;margin-top:14px}
-.tyre{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
-.telem{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:center;font-size:13px;color:var(--mute)}
-.telem .trow{display:grid;grid-template-columns:30px minmax(0,1fr);gap:6px;align-items:center}
+.dash{display:grid;gap:10px;margin-top:12px}
+.telem-strip{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto;gap:8px;align-items:center;flex:1 1 200px;font-size:13px;color:var(--mute)}
+.telem{display:grid;grid-template-columns:repeat(3,minmax(72px,1fr));gap:10px;align-items:center;font-size:12px;color:var(--mute);flex:1 1 240px}
+.telem .trow{display:grid;grid-template-columns:28px minmax(0,1fr);gap:5px;align-items:center}
 .telem .bar{height:8px}.telem .bar i{transition:none}.telem #t-brk{background:var(--red)}.telem .strb{position:relative;height:8px;background:#2a2e35;border-radius:4px;overflow:hidden}.telem #t-str{position:absolute;top:0;bottom:0;width:8px;left:50%;transform:translateX(-50%);background:#fff;border-radius:2px}
-.bar{display:block;height:12px;background:#2a2e35;border-radius:6px;overflow:hidden}
+.bar{display:block;height:10px;background:#2a2e35;border-radius:5px;overflow:hidden}
 .bar i{display:block;height:100%;width:100%;background:var(--green);transition:width .2s,background .3s}
-.ctl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.dash .btn{min-height:34px;padding:0 11px;font-size:14px}
+.dash .chk{min-height:34px;font-size:14px;gap:6px}
+.dash .chk input[type=checkbox]{width:17px;height:17px}
+.dash .chk input[type=range]{width:92px}
 .seg{display:inline-flex;border:1px solid #3a3f48;border-radius:9px;overflow:hidden}
 .seg .btn{border:0;border-radius:0}.seg .btn+.btn{border-left:1px solid #3a3f48}
 .btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #3a3f48;background:#262a31;color:var(--ink);font:600 15px "Titillium Web",sans-serif;cursor:pointer}
@@ -67,16 +72,26 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .chk{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--mute);min-height:44px}
 .chk input[type=checkbox]{width:20px;height:20px;accent-color:var(--red)}
 .chk input[type=range]{width:110px;accent-color:var(--red)}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 @media(max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.stat{background:#171a1f;border-radius:8px;padding:8px 10px}
-.stat small{display:block;color:var(--mute);font-size:13px}.stat b{font-size:19px}
-.keys{color:var(--mute);font-size:13px;margin:0}
+.stat{background:#171a1f;border-radius:8px;padding:5px 8px}
+.stat small{display:block;color:var(--mute);font-size:12px}.stat b{font-size:16px;line-height:1.2}
+.strat{background:#171a1f;border:1px solid #2a2e35;border-radius:8px;padding:0 10px}
+.strat summary{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;cursor:pointer;font-size:14px;font-weight:600;color:var(--ink);list-style:none}
+.strat summary::-webkit-details-marker{display:none}
+.strat summary::before{content:"▸";display:inline-block;margin-right:6px;color:var(--mute);transition:transform .15s}
+.strat[open] summary::before{transform:rotate(90deg)}
+.strat-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto;font-weight:400}
+.strat-sum{font-size:12px;color:var(--mute)}
+.strat-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;padding:4px 0 10px;border-top:1px solid #2a2e35}
+@media(max-width:680px){.strat-body{grid-template-columns:1fr}}
+.keys{color:var(--mute);font-size:12px;margin:0}
 ol,ul{list-style:none;margin:0;padding:0}
 #board li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 62px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:15px;cursor:pointer}
 #board li.me{background:rgba(227,38,27,.2);font-weight:700}
 #board li.sel{outline:1px solid var(--yel)}
 .camctl{position:absolute;right:8px;bottom:8px;z-index:2;display:flex;gap:4px;background:rgba(12,14,17,.85);border:1px solid #3a3f48;border-radius:8px;padding:4px}
+.tvcap{position:absolute;left:8px;top:8px;z-index:2;background:rgba(12,14,17,.85);border:1px solid #3a3f48;border-left:3px solid #f5c518;border-radius:6px;padding:4px 10px;font-size:13px;font-weight:600;pointer-events:none}
 .camctl .btn{min-height:28px;padding:0 8px;font-size:13px}
 #board .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #board .g{color:var(--mute);text-align:right;min-width:62px}
@@ -139,6 +154,24 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 .req{display:block;margin-top:4px}
 .tag.out{background:#555;color:#fff}
 .scflag{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:2;background:var(--yel);color:#111;font-weight:900;font-style:italic;padding:4px 14px;border-radius:6px;font-size:15px;letter-spacing:.02em;pointer-events:none}
+.polnote{font-size:13px;color:var(--yel);font-weight:600}
+.chk select{flex:none;min-height:36px;padding:0 8px;font-size:14px}
+#season li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 44px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:14px}
+#season li.me{background:rgba(227,38,27,.2);font-weight:700}
+#season .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#season .pts{text-align:right;font-weight:700}
+#season .st{color:var(--mute);font-size:12px;text-align:right}
+.spon-offers{display:grid;gap:8px}
+.spon-card{background:#171a1f;border:1px solid var(--line);border-radius:9px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.spon-card small{display:block;color:var(--mute);font-size:13px}
+.spon-act{background:#171a1f;border:1px solid #3d4450;border-radius:9px;padding:10px 12px;display:grid;gap:4px}
+.spon-act small{color:var(--mute);font-size:13px}
+.trophy{font-size:13px;color:var(--yel);font-weight:700}
+.goals{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(4vw,16px) 0;max-width:1440px;margin:0 auto}
+.goal{flex:1 1 240px;min-height:44px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:14px/1.35 "Titillium Web",sans-serif;color:var(--mute);cursor:pointer}
+.goal b{color:var(--ink)}.goal.ready{border-color:var(--green)}.goal.ready b{color:var(--green)}.goal:hover{border-color:#4a505a}
+.story-list{margin:8px 0 10px;padding-left:18px;list-style:disc;display:grid;gap:2px;font-size:14px}
+.tag.riv{background:transparent;border:1px solid var(--yel);color:var(--yel)}
 @keyframes in{from{opacity:0;transform:translateY(8px)}}
 @media(prefers-reduced-motion:reduce){.toast{animation:none}.bar i{transition:none}}
 </style></head><body>
@@ -150,37 +183,37 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
     <div class="chip"><small>Fan bonus</small><b class="num" id="fan">×1.00</b></div>
   </div>
 </header>
+<nav class="goals" id="goals" aria-label="Next goals"></nav>
 <main>
   <div class="col">
     <section class="card">
       <div class="fig" id="fig">
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
-        <div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Reset</button></div>
+        <div class="tvcap" id="tvcap" hidden></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>
       </div>
       <div class="dash">
-        <div class="tyre"><span>Tire life</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
-        <div class="telem" aria-label="Live driver inputs">
-          <div class="trow"><span>THR</span><span class="bar"><i id="t-thr" style="width:0%"></i></span></div>
-          <div class="trow"><span>BRK</span><span class="bar"><i id="t-brk" style="width:0%"></i></span></div>
-          <div class="trow"><span>STR</span><span class="strb"><i id="t-str"></i></span></div>
+        <div class="telem-strip">
+          <div class="tyre"><span>Tire</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
+          <div class="telem" aria-label="Live driver inputs">
+            <div class="trow"><span>THR</span><span class="bar"><i id="t-thr" style="width:0%"></i></span></div>
+            <div class="trow"><span>BRK</span><span class="bar"><i id="t-brk" style="width:0%"></i></span></div>
+            <div class="trow"><span>STR</span><span class="strb"><i id="t-str"></i></span></div>
+          </div>
         </div>
-        <div class="ctl">
+        <div class="ctl live" id="speedrow">
           <div class="seg" role="group" aria-label="Driving mode">
             <button class="btn" data-mode="conserve">Conserve</button><button class="btn" data-mode="normal">Normal</button><button class="btn" data-mode="push">Push</button>
           </div>
           <button class="btn" id="box">Box this lap</button>
-        </div>
-        <div class="ctl">
-          <span class="ctl" id="autorow">
-            <label class="chk"><input type="checkbox" id="auto"> Auto-pit at</label>
-            <label class="chk"><input type="range" id="thr" min="40" max="95" step="5" aria-label="Auto-pit wear threshold"><span class="num" id="thrv">65%</span> wear</label>
-          </span>
-          <span class="seg" id="tirerow" role="group" aria-label="Tires at the next stop"><button class="btn" data-tires="4">4 tires</button><button class="btn" data-tires="2">2 tires</button></span>
-          <label class="chk"><input type="checkbox" id="astart"> Start next race automatically</label>
+          <div class="seg" role="group" aria-label="Simulation speed">
+            <button class="btn" data-speed="1">1×</button><button class="btn" data-speed="2">2×</button><button class="btn" data-speed="5">5×</button><button class="btn" data-speed="10">10×</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="autoslow"> Auto-slow</label>
+          <span class="polnote" id="slownote" hidden></span>
         </div>
         <div class="stats">
           <div class="stat"><small>Position</small><b class="num" id="s-pos">–</b></div>
@@ -192,13 +225,32 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
           <div class="stat"><small id="s-sysl">Top speed</small><b class="num" id="s-sys">–</b></div>
           <div class="stat"><small>Pace vs field</small><b class="num" id="s-pace">–</b></div>
         </div>
-        <p class="keys">Your car races itself: it follows the racing line, picks its moves and leaves room when someone is alongside. You set the pace and the strategy. Conserve is 4% slower but saves tires. Push is 3% faster, wears tires much faster and raises crash risk. Worn tires fall off a cliff past about 65% wear. Keys: 1 · 2 · 3 for modes, B to box, Space to start.</p>
+        <details class="strat" id="strat">
+          <summary><span>Strategy &amp; automation</span><span class="strat-meta"><span class="polnote" id="polnote" hidden></span><span class="strat-sum" id="stratsum"></span></span></summary>
+          <div class="strat-body">
+            <div class="ctl" id="autorow">
+              <label class="chk"><input type="checkbox" id="auto"> Auto-pit at</label>
+              <label class="chk"><input type="range" id="thr" min="40" max="95" step="5" aria-label="Auto-pit wear threshold"><span class="num" id="thrv">65%</span> wear</label>
+              <label class="chk"><input type="checkbox" id="scpit"> SC pit at</label>
+              <label class="chk"><input type="range" id="scthr" min="20" max="70" step="5" aria-label="Safety car pit wear threshold"><span class="num" id="scthrv">35%</span> wear</label>
+            </div>
+            <div class="ctl" id="polrow">
+              <span class="seg" id="tirerow" role="group" aria-label="Tires at the next stop"><button class="btn" data-tires="4">4 tires</button><button class="btn" data-tires="2">2 tires</button></span>
+              <label class="chk">Push final <select id="pushlast"><option value="0">Off</option><option value="1">1 lap</option><option value="2">2 laps</option><option value="3">3 laps</option></select></label>
+              <label class="chk">Conserve at <select id="conswear"><option value="0">Off</option><option value="50">50% wear</option><option value="60">60% wear</option><option value="70">70% wear</option></select></label>
+              <label class="chk"><input type="checkbox" id="astart"> Auto-start next race</label>
+            </div>
+          </div>
+        </details>
+        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV camera · Space start</p>
       </div>
     </section>
     <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>
   </div>
   <div class="col">
     <section class="card"><h2>Running order</h2><ol id="board"></ol><ul id="feed" aria-live="polite"></ul></section>
+    <section class="card"><h2>Season standings <small class="from" id="s-meta"></small></h2><ol id="season"></ol></section>
+    <section class="card"><h2>Sponsor contract</h2><div id="sponsor"></div></section>
     <section class="card"><h2>Your team</h2>
       <form class="team" id="teamform">
         <label>Team name<input type="text" id="tname" maxlength="24" autocomplete="off"></label>
@@ -215,7 +267,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
     <section class="card"><h2>Career tree</h2><div id="tree"></div></section>
   </div>
 </main>
-<footer><span>Prototype v0.5 · circuit layouts are hand-traced approximations · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
+<footer><span>Prototype v0.6.1 · circuit data <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
 <div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>

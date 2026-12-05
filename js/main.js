@@ -1,12 +1,14 @@
 // Game shell: economy, saving, race lifecycle and UI. Simulation lives in sim.js, drawing in render.js.
-import { TIERS, TIER, BRANCHES, LIV, DRIVERS, PTS } from './data.js';
+import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
-import { newRace, grid, step, standings, raceLaps } from './sim.js';
+import { newRace, grid, step, standings, raceLaps, lapTime, isExciting } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
-import { treeFor, reqMet, playerStats, aiStats, RULES, BRANCH_NAMES, treeProgress, driverTraits, ARCHETYPES } from './skills.js';
-import { nodeCost, lapMoney, finishMoney } from './economy.js';
+import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
+import { nodeCost, lapMoney, finishMoney, sectorMoney, fastestLapMoney } from './economy.js';
+import { DEFAULT_POLICY, createSeason, seasonStandings, seasonRival, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
+import { createDirector, directShot } from './director.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,25 +21,41 @@ function fmt(n) {
 const dur = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.max(1, Math.round(s / 60)) + 'm';
 const secs = t => t == null ? '–' : t >= 60 ? Math.floor(t / 60) + ':' + (t % 60).toFixed(2).padStart(5, '0') : t.toFixed(2) + 's';
 const DEV = location.hash === '#dev';
+const ptsLabel = n => `${n} pt${n === 1 ? "" : "s"}`;
 
 /* ---------- save ---------- */
 const KEY = 'redline-v3';
-const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, round: {}, unlocked: ['kart'], lv: {}, ballast: {},
+const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unlocked: ['kart'], lv: {}, ballast: {},
+  policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', auto: false, thr: 65, tires: 4, autoStart: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
 let S = fresh(), migrated = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
-  if (d && d.v === 3) { S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team); if (!Array.isArray(S.journal)) S.journal = []; }
+  if (d && d.v === 3) {
+    S = Object.assign(fresh(), d); S.team = Object.assign(fresh().team, d.team);
+    if (!Array.isArray(S.journal)) S.journal = [];
+    if (!S.policy || typeof S.policy !== 'object') S.policy = {};
+    if (!Object.keys(S.policy).length) S.policy[S.tier] = { ...DEFAULT_POLICY, autoPit: !!d.auto, pitWear: d.thr || 65, tires: d.tires || 4 };
+    for (const k of ['auto', 'thr', 'tires', 'round']) delete S[k]; // superseded by pit-wall policies and seasons
+    for (const [t, id] of Object.entries(S.trackSel)) S.trackSel[t] = RENAMED_TRACKS[id] || id;
+    for (const k of Object.keys(S.best)) { const [t, id] = k.split(':'); if (RENAMED_TRACKS[id]) { S.best[t + ':' + RENAMED_TRACKS[id]] = S.best[k]; delete S.best[k]; } }
+    if (!S.seasons || typeof S.seasons !== 'object') S.seasons = {};
+    if (!S.trophies || typeof S.trophies !== 'object') S.trophies = {};
+    if (!S.sponsor || typeof S.sponsor !== 'object') S.sponsor = { active: null, offers: generateOffers() };
+    if (!S.sponsor.active && (!Array.isArray(S.sponsor.offers) || !S.sponsor.offers.length)) S.sponsor.offers = generateOffers();
+  }
   else {
     const o = JSON.parse(localStorage.getItem('redline-v2'));
     if (o && o.v === 2) { // keep the team, fame and bank; garages are per series now
-      for (const k of ['money', 'tf', 'trackSel', 'round', 'unlocked', 'best', 'races', 'wins', 'mode', 'auto', 'thr', 'autoStart']) if (k in o) S[k] = o[k];
+      for (const k of ['money', 'tf', 'unlocked', 'races', 'wins', 'mode', 'autoStart']) if (k in o) S[k] = o[k];
       S.team = Object.assign(fresh().team, o.team); S.tier = TIER[o.tier] ? o.tier : 'kart'; migrated = true;
     }
   }
   if (!TIER[S.tier]) S.tier = 'kart';
 } catch (e) { }
+S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
 
 /* ---------- derived ---------- */
@@ -61,31 +79,48 @@ const story = txt => esc(txt.replace(/\{driver\}/g, S.team.driver).replace(/\{te
 const ballastN = () => tier().feat.bop ? (S.ballast[S.tier] || 0) : 0;
 const team = () => ({ name: S.team.driver, num: S.team.num, c1: hex(S.team.c1, '#e3261b'), c2: hex(S.team.c2, '#f3f3f1'), team: S.team.name });
 const comp = st => st.pace * (.5 * st.grip + .5 * st.top);
+function policyOf(id) {
+  if (!S.policy[id]) S.policy[id] = { ...DEFAULT_POLICY };
+  return S.policy[id];
+}
+function seasonOf(id) {
+  if (!S.seasons[id]) S.seasons[id] = createSeason(TIER[id], S.team.num, 1, Math.random);
+  return S.seasons[id];
+}
 
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; $('toasts').append(d); setTimeout(() => d.remove(), 5500); }
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
-let R = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = 1;
+// TV camera: a director follows the most exciting battle on track (js/director.js).
+let tv = null;
+function setTv(on) {
+  tv = on ? createDirector() : null; S.tvCam = !!on; save();
+  if (!on) $('tvcap').hidden = true;
+}
+if (S.tvCam) tv = createDirector();
+const SPEEDS = [1, 2, 5, 10];
+let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
 
 function aiField() {
-  const t = tier(), pool = [...LIV[t.liv]].sort(() => Math.random() - .5).slice(0, 9), names = [...DRIVERS].sort(() => Math.random() - .5), used = new Set([+S.team.num]);
-  const archs = Object.keys(ARCHETYPES);
-  return pool.map((l, i) => { let n; do { n = 2 + Math.floor(Math.random() * 97); } while (used.has(n)); used.add(n); const st = aiStats(t, Math.random, i), arch = archs[Math.floor(Math.random() * archs.length)]; return { name: names[i], num: n, c1: l[0], c2: l[1], team: l[2], st, drv: driverTraits(t, st, arch, Math.random) }; });
+  return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
 }
 function syncPlayer() {
-  const me = R.cars[0], p = team();
-  Object.assign(me, { name: p.name, num: p.num, c1: p.c1, c2: p.c2, team: p.team, mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires });
+  const me = R.cars[0], p = team(), pol = policyOf(S.tier);
+  Object.assign(me, { name: p.name, num: p.num, c1: p.c1, c2: p.c2, team: p.team, baseMode: S.mode, policy: pol, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires });
+  if (!pol.pushLast && !pol.conserveWear) me.mode = S.mode;
 }
 function setupRace() {
-  const t = tier(), tr = track(), st = stats();
-  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: S.auto, thr: S.thr / 100, tires: S.tires, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
+  if (tv) tv = createDirector();
+  const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
   grid(R, Math.random);
-  phase = 'grid'; playerDnfT = 0; feed = []; floaters = [];
+  raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
+  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
   view.setTrack(tr); view.resetFx();
   showOv('grid'); renderGrid(); hud();
 }
-function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; showOv('lights'); }
+function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; view.setFollow(true); showOv('lights'); }
 function showOv(which) { for (const k of ['grid', 'lights', 'res']) $('ov-' + k).classList.toggle('on', k === which); }
 
 function log(text, mine) {
@@ -96,47 +131,80 @@ function log(text, mine) {
 function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
-    if (e.type === 'lap' && me) {
-      const g = lapPrize(R.laps); S.money += g;
-      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: '+' + usd(g), t: 0 });
-      const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt;
+    if ((e.type === 'sector' || e.type === 'lap') && me) {
+      const base = sectorMoney(tier(), R.laps, mult()), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
+      if (sb > 0) renderSponsor();
+      const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: (e.type === 'sector' ? `S${e.sector} ` : '') + '+' + usd(g), t: 0 });
+      if (e.type === 'lap') { const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt; }
     } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
-      log(`Contact: ${e.b.name} and ${e.a.name}`, mine);
+      if (mine) raceClean = false;
+      log(`${e.tier === 'shunt' ? 'Heavy shunt' : 'Contact'}: ${e.b.name} and ${e.a.name}`, mine);
       if (mine) {
         const self = e.a.me ? e.a : e.b, other = e.a.me ? e.b : e.a;
         toast(`Contact with ${other.name}! You lost time` + (self.damage > .005 ? ` and have ${Math.round(self.damage * 100)}% damage. Pit to repair it.` : '.'));
       }
-    } else if (e.type === 'spin') { log(`${e.c.name} spins`, me); if (me) toast(e.c.wear > .85 ? 'You spun on worn-out tires!' : 'You spun! Back on track.'); }
+    } else if (e.type === 'spin') { if (me) raceClean = false; log(`${e.c.name} spins`, me); if (me) toast(e.c.wear > .85 ? 'You spun on worn-out tires!' : 'You spun! Back on track.'); }
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
     else if (e.type === 'dnf') {
+      if (me) raceClean = false;
       log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
       if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
     }
-    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4)) log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me);
+    else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
+      if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
+    else if (e.type === 'towed') { log(`Marshals free ${e.c.name}'s stranded car`, me); if (me) toast('Stuck! The marshals pushed you back on track.'); }
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
   }
 }
 function endRace() {
-  const order = standings(R), pos = order.findIndex(c => c.me) + 1, t = tier(), out = R.cars[0].out, pts = out ? 0 : PTS[pos - 1] || 0;
-  const fm = Math.round(pts * 3 ** t.depth), cash = racePrize(pos, out);
-  S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1) S.wins++;
+  const order = standings(R), me = R.cars[0], pos = order.indexOf(me) + 1, t = tier(), out = me.out, pts = out ? 0 : PTS[pos - 1] || 0;
+  // fastest lap: bonus cash, fame and a championship point if you finish in the top 10
+  const fastest = R.fastest ? R.cars[R.fastest.id] : null, myFastest = fastest === me && !out && pos <= 10;
+  const flCash = myFastest ? fastestLapMoney(t, mult()) : 0;
+  const fm = Math.round((pts + (myFastest ? 1 : 0)) * 3 ** t.depth), cash = racePrize(pos, out) + flCash;
+  S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.money += cash; S.races++; if (pos === 1 && !out) S.wins++;
+  const rivalCar = raceRival && order.find(c => c.rivalId === raceRival.rival.id);
+  const story = { grid: me.gridPos, pos: out ? 0 : pos, led: me.led, clean: raceClean, out, why: me.why,
+    fastest: fastest && R.fastest ? { mine: myFastest, name: fastest.name, t: R.fastest.t, cash: flCash } : null,
+    rival: rivalCar ? { name: rivalCar.name, pos: order.indexOf(rivalCar) + 1, out: rivalCar.out, beat: !out && (rivalCar.out || order.indexOf(me) < order.indexOf(rivalCar)) } : null };
+  const sp = settleSponsorRace(S.sponsor, { pos: out ? 0 : pos, out, clean: raceClean, racePurse: t.purse * mult() });
+  if (sp.bonus > 0) S.money += sp.bonus;
+  if (sp.completed) {
+    toast(`Sponsor contract with ${sp.name} complete! Total earned: ${usd(sp.totalEarned)}.`);
+    S.journal.unshift({ s: t.n, n: sp.name, l: 'Contract', x: `Completed 10-race deal with ${sp.name}, earning ${usd(sp.totalEarned)}.` });
+    S.journal.length = Math.min(S.journal.length, 80);
+  }
+  const ssn = seasonOf(t.id), sr = recordSeasonRace(ssn, t, order, team(), fastest);
+  let seasonNote = null;
+  if (sr.done) {
+    const bonusCash = sr.bonusCash * mult();
+    S.money += bonusCash; S.tf[t.id] = (S.tf[t.id] || 0) + sr.bonusFame;
+    const tr = S.trophies[t.id] || (S.trophies[t.id] = { titles: 0, seasons: 0, bestPos: 99 });
+    tr.seasons++; tr.bestPos = Math.min(tr.bestPos, sr.champPos);
+    if (sr.isTitle) tr.titles++;
+    const titleMsg = sr.isTitle ? `Championship won in ${t.n}!` : `Finished P${sr.champPos} in ${t.n} Season ${ssn.num}.`;
+    toast(`${titleMsg} +${usd(bonusCash)} · +${fmt(sr.bonusFame)} fame`);
+    S.journal.unshift({ s: t.n, n: `Season ${ssn.num}`, l: sr.isTitle ? '🏆 Champion' : `P${sr.champPos}`, x: `${titleMsg} Bonus: ${usd(bonusCash)} and ${fmt(sr.bonusFame)} fame.` });
+    S.journal.length = Math.min(S.journal.length, 80);
+    seasonNote = { num: ssn.num, champPos: sr.champPos, isTitle: sr.isTitle, bonusCash, bonusFame: sr.bonusFame };
+    S.seasons[t.id] = createSeason(t, S.team.num, ssn.num + 1, Math.random);
+  }
   let bopNote = '';
   if (t.feat.bop) {
     const b = S.ballast[t.id] || 0;
     if (pos === 1 && b < 3) { S.ballast[t.id] = b + 1; bopNote = `Success ballast added: now ${b + 1}.`; }
     else if (pos > 3 && b > 0) { S.ballast[t.id] = b - 1; bopNote = `Success ballast reduced: now ${b - 1}.`; }
   }
-  S.round[t.id] = (S.round[t.id] || 0) + 1;
   const i = t.tracks.indexOf(trackId()); S.trackSel[t.id] = t.tracks[(i + 1) % t.tracks.length];
   phase = 'done'; doneT = 6;
-  renderResults(order, out ? 0 : pos, cash, fm, bopNote); showOv('res');
-  checkUnlocks(); renderCareer(); save();
+  renderResults(order, out ? 0 : pos, cash, fm, bopNote, sp.bonus, seasonNote, story); showOv('res');
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); renderJournal(); save();
 }
 function checkUnlocks() {
   for (const t of TIERS) if (!S.unlocked.includes(t.id) && isUnlocked(t.id)) { S.unlocked.push(t.id); toast(`${t.n} unlocked! Find it in the career tree.`); }
@@ -146,15 +214,23 @@ function away(sec) {
   if (!(sec >= 30)) return;
   sec = Math.min(sec, 8 * 3600);
   const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
-  let pos = 1; for (let k = 0; k < 9; k++) if (1.06 - .155 * k / 9 > eff) pos++; // the graded AI field
-  const races = sec / (laps * tr.base * 1.12 / Math.max(.6, eff) + 20), pts = PTS[pos - 1] || 0;
-  const cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
-  S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += Math.floor(races);
-  checkUnlocks(); renderCareer();
-  toast(`While you were away (${dur(sec)}): about ${Math.floor(races)} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
+  const pos = 1 + seasonOf(t.id).rivals.filter(r => comp(r.st) > eff).length; // typical finish against this season's field
+  const races = sec / (laps * lapTime(t, tr) * 1.12 / Math.max(.6, eff) + 20), whole = Math.floor(races), pts = PTS[pos - 1] || 0;
+  let cash = races * (laps * lapPrize(laps) + racePrize(pos, false)) * .5, fm = Math.round(races * pts * 3 ** t.depth * .5);
+  if (whole > 0) {
+    const off = advanceOffline(S, t, team(), whole, pos, laps * lapPrize(laps) * .5, t.purse * mult() * .5, Math.random);
+    cash += off.bonusCash; fm += off.bonusFame;
+  }
+  S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += whole;
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor();
+  toast(`While you were away (${dur(sec)}): about ${whole} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
 }
 
 /* ---------- overlays ---------- */
+function rivalLine() {
+  const rv = raceRival; if (!rv || !seasonOf(S.tier).round) return '';
+  return `<p class="hint">Championship: you're P${rv.myPos}, ${ptsLabel(rv.gap)} ${rv.ahead ? 'behind' : 'ahead of'} <b>#${rv.rival.num} ${esc(rv.rival.name)}</b>, your rival this race.</p>`;
+}
 // How a circuit splits between corner speed (Corner/grip upgrades) and straight speed (top-speed upgrades)
 function character(tr) {
   const c = geo(tr).cornerShare, pc = Math.round(c * 100);
@@ -168,22 +244,37 @@ function renderGrid() {
   const rules = Object.keys(t.feat).map(k => RULES[k]).filter(Boolean);
   if (t.feat.fuel) rules.push(`Your tank lasts about ${(laps * .42 * st.fuel).toFixed(1)} laps here.`);
   if (t.feat.bop) rules.push(`Your success ballast: ${ballastN()} (${(ballastN() * 1.2).toFixed(1)}% slower).`);
-  $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Round ${(S.round[t.id] || 0) + 1}</small><h3>${esc(tr.n)}</h3>
-  <p>${esc(tr.loc)} · ${laps} laps · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
+  const ssn = seasonOf(t.id);
+  $('ov-grid').innerHTML = `<div class="ovc"><small>${esc(t.n)} · Season ${ssn.num} · Round ${ssn.round + 1}/${ssn.total}</small><h3>${esc(tr.n)}</h3>
+  <p>${esc(tr.loc)} · ${laps} laps · ~${secs(lapTime(t, tr))}/lap · ${t.pits ? 'pit stops allowed' : 'no pit stops'}</p>
   <label class="sel">Circuit <select id="trk">${t.tracks.map(id => `<option value="${id}"${id === tr.id ? ' selected' : ''}>${esc(TRACKS[id].n)}</option>`).join('')}</select></label>
   <p class="hint">Purse: ${usd(racePrize(1, false))} to win, ${usd(racePrize(3, false))} for P3, ${usd(racePrize(6, false))} for P6, ${usd(racePrize(10, false))} for P10, plus ${usd(lapPrize(laps))} a lap.</p>
-  <p class="hint">${character(tr)}</p>
+  <p class="hint">${character(tr)}</p>${rivalLine()}
   <p class="hint">${tires}</p>${rules.length ? `<ul class="rules">${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
   <button class="btn go" id="go">Start race</button><small class="kh">or press Space</small></div>`;
 }
-function renderResults(order, pos, cash, fm, note) {
+// Race story: what happened to you, in a few lines.
+function storyLines(s) {
+  const out = [];
+  if (s.out) out.push(`Started P${s.grid}, retired (${s.why === 'Crash' ? 'crash damage' : 'mechanical failure'})`);
+  else { const g = s.grid - s.pos; out.push(`Started P${s.grid}, finished P${s.pos}` + (g > 0 ? ` <b class="up">(+${g})</b>` : g < 0 ? ` (${g})` : '')); }
+  if (s.led) out.push(`Led ${s.led} lap${s.led > 1 ? 's' : ''}`);
+  if (s.fastest) out.push(s.fastest.mine ? `<b class="up">Fastest lap</b> ${secs(s.fastest.t)}: +${usd(s.fastest.cash)} and a bonus point` : `Fastest lap: ${esc(s.fastest.name)}, ${secs(s.fastest.t)}`);
+  if (!s.out && s.clean) out.push('Clean race: no contact, spins or barrier hits');
+  if (s.rival) out.push(s.rival.beat ? `<b class="up">Beat your rival</b> ${esc(s.rival.name)}` + (s.rival.out ? ' (retired)' : ` (P${s.rival.pos})`) : `Rival ${esc(s.rival.name)} finished ahead` + (s.rival.out ? '' : ` (P${s.rival.pos})`));
+  return out;
+}
+function renderResults(order, pos, cash, fm, note, sponBonus = 0, seasonNote = null, story = null) {
   const w = order[0];
   const rows = order.map((c, i) => {
     const gap = c.out ? `DNF · ${c.why}` : i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
+  const spLine = sponBonus > 0 ? ` · <b class="up">+${usd(sponBonus)}</b> sponsor` : '';
+  const ssLine = seasonNote ? `<p class="hint"><b>${seasonNote.isTitle ? '🏆 Champion!' : `Season ${seasonNote.num} finished P${seasonNote.champPos}`}</b> · <b class="up">+${usd(seasonNote.bonusCash)}</b> · <b class="up">+${fmt(seasonNote.bonusFame)}</b> fame</p>` : '';
   $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
-  <p class="num"><b class="up">+${usd(cash)}</b> prize money · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>
+  <p class="num"><b class="up">+${usd(cash)}</b> prize money${spLine} · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>${ssLine}
+  ${story ? `<ul class="story-list">${storyLines(story).map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button><span class="kh" id="cd"></span></div></div>`;
 }
@@ -203,7 +294,7 @@ function renderGarage() {
   updateGarage();
 }
 function fxText(n, l, mx) {
-  const a = n.txt(l), i = a.lastIndexOf(' '), b = n.txt(l + 1);
+  const a = n.txt(l), b = n.txt(l + 1);
   return esc(a) + (mx ? '' : ' → ' + esc(b.slice(b.lastIndexOf(' ') + 1)));
 }
 function updateGarage() {
@@ -225,18 +316,30 @@ $('garage').addEventListener('click', e => {
   renderJournal();
   if (treeProgress(t.id, lv).done) toast(`${t.n} garage complete! ` + (TIERS.some(x => x.parent === t.id) ? 'Earn the fame and the next series opens up.' : 'This is the top of the ladder.'));
   checkUnlocks(); renderCareer();
-  if (R) { R.cars[0].st = stats(); if (phase === 'grid') renderGrid(); }
+  if (R) {
+    const prevBias = R.cars[0].drv?.lineBias ?? 0;
+    R.cars[0].st = stats();
+    R.cars[0].drv = { ...driverTraits(t, R.cars[0].st, 'Balanced', Math.random), lineBias: prevBias };
+    if (phase === 'grid') renderGrid();
+  }
   renderGarage(); hud(); save();
 });
 
 /* ---------- static UI ---------- */
+function setSimSpeed(v) { speed = S.simSpeed = SPEEDS.includes(v) ? v : 1; slowHold = 0; slowReason = ''; save(); hud(); }
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.mode; hud(); }));
-document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { S.tires = +b.dataset.tires; hud(); save(); }));
-const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitT > 0 || me.done) return; me.pitReq = !me.pitReq; hud(); };
+document.querySelectorAll('[data-speed]').forEach(b => b.addEventListener('click', () => setSimSpeed(+b.dataset.speed)));
+$('autoslow').addEventListener('change', e => { S.autoSlow = e.target.checked; if (!S.autoSlow) { slowHold = 0; slowReason = ''; } save(); hud(); });
+document.querySelectorAll('[data-tires]').forEach(b => b.addEventListener('click', () => { policyOf(S.tier).tires = +b.dataset.tires; hud(); save(); }));
+const toggleBox = () => { const me = R.cars[0]; if (!tier().pits || phase !== 'racing' || me.pitState !== 'none' || me.done || me.out) return; me.pitReq = !me.pitReq; hud(); };
 $('box').addEventListener('click', toggleBox);
-$('auto').addEventListener('change', e => { S.auto = e.target.checked; save(); });
-$('thr').addEventListener('input', e => { S.thr = +e.target.value; $('thrv').textContent = S.thr + '%'; });
-$('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; save(); });
+$('auto').addEventListener('change', e => { policyOf(S.tier).autoPit = e.target.checked; updateStratSummary(); save(); });
+$('thr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).pitWear = v; $('thrv').textContent = v + '%'; updateStratSummary(); save(); });
+$('scpit').addEventListener('change', e => { policyOf(S.tier).scPit = e.target.checked; updateStratSummary(); save(); });
+$('scthr').addEventListener('input', e => { const v = +e.target.value; policyOf(S.tier).scWear = v; $('scthrv').textContent = v + '%'; updateStratSummary(); save(); });
+$('pushlast').addEventListener('change', e => { policyOf(S.tier).pushLast = +e.target.value; hud(); save(); });
+$('conswear').addEventListener('change', e => { policyOf(S.tier).conserveWear = +e.target.value; hud(); save(); });
+$('astart').addEventListener('change', e => { S.autoStart = e.target.checked; doneT = 6; updateStratSummary(); save(); });
 $('fig').addEventListener('click', e => {
   if (e.target.id === 'go') startRace();
   if (e.target.id === 'next') setupRace();
@@ -245,14 +348,15 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
-    else if (a === 'follow') view.setFollow(!view.getCam().follow);
-    else if (a === 'reset') view.resetCam();
+    else if (a === 'tv') setTv(!tv);
+    else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
+    else if (a === 'reset') { setTv(false); view.resetCam(); }
     hud();
   }
 });
 $('board').addEventListener('click', e => {
   const li = e.target.closest('li[data-car]'); if (!li) return;
-  view.setTarget(+li.dataset.car); view.setFollow(true); hud();
+  setTv(false); view.setTarget(+li.dataset.car); view.setFollow(true); hud();
 });
 $('fig').addEventListener('change', e => { if (e.target.id === 'trk') { S.trackSel[tier().id] = e.target.value; setupRace(); } });
 document.addEventListener('keydown', e => {
@@ -260,7 +364,9 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === '1') S.mode = 'conserve'; else if (k === '2') S.mode = 'normal'; else if (k === '3') S.mode = 'push';
   else if (k === 'b') toggleBox();
-  else if (k === 'f') view.setFollow(!view.getCam().follow);
+  else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
+  else if (k === 't') setTv(!tv);
+  else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
   hud();
@@ -274,7 +380,7 @@ $('teamform').addEventListener('input', () => {
   S.team.driver = $('dname').value.trim().slice(0, 20) || 'You';
   const n = Math.round(+$('tnum').value); if (n >= 0 && n <= 99) S.team.num = n;
   S.team.c1 = hex($('tc1').value, S.team.c1); S.team.c2 = hex($('tc2').value, S.team.c2);
-  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderJournal(); renderGarage(); }, 250); save();
+  drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderSeason(); renderJournal(); renderGarage(); }, 250); save();
 });
 $('teamform').addEventListener('submit', e => e.preventDefault());
 function sizeCanvas(cv) {
@@ -290,6 +396,24 @@ function drawPreview() {
   $('prevcap').textContent = `${S.team.name} · #${S.team.num} ${S.team.driver} · ${tier().n} car`;
 }
 
+function renderSeason() {
+  const ssn = seasonOf(S.tier), table = seasonStandings(ssn, team());
+  $('s-meta').textContent = `${tier().n} · Season ${ssn.num} · Round ${ssn.round}/${ssn.total}`;
+  $('season').innerHTML = table.map((r, i) => `<li class="${r.me ? 'me' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${r.c1};border-color:${r.c2}"></span><span class="nm"><b>#${r.num}</b> ${esc(r.name)}</span><span class="st num">${r.wins ? r.wins + 'W' : r.pods ? r.pods + 'P' : ''}</span><span class="pts num">${r.pts} pts</span></li>`).join('');
+}
+function renderSponsor() {
+  const sp = S.sponsor, el = $('sponsor');
+  if (sp.active) {
+    const a = sp.active;
+    el.innerHTML = `<div class="spon-act"><b>${esc(a.name)}</b><small>${esc(a.desc)}</small><small class="num">${a.left} of ${a.total} races left · Earned ${usd(a.earned)}</small></div>`;
+  } else {
+    el.innerHTML = `<div class="spon-offers">${sp.offers.map(o => `<div class="spon-card"><div><b>${esc(o.name)}</b><small>${esc(o.desc)} · ${o.total} races</small></div><button class="btn" data-sign="${o.type}">Sign</button></div>`).join('')}</div>`;
+  }
+}
+$('sponsor').addEventListener('click', e => {
+  const b = e.target.closest('[data-sign]'); if (!b) return;
+  if (signOffer(S.sponsor, b.dataset.sign)) { renderSponsor(); save(); toast(`Signed sponsor deal with ${S.sponsor.active.name}.`); }
+});
 function renderJournal() {
   $('journal').innerHTML = S.journal.length ? S.journal.map(j => `<li><small>${esc(j.s)} · ${esc(j.n)} ${j.l}</small>${story(j.x)}</li>`).join('') : '<li class="empty">Your team\'s story starts with its first upgrade.</li>';
 }
@@ -305,7 +429,8 @@ function renderCareer() {
       const status = cur ? 'Racing here now' : open ? `${fmt(S.tf[id] || 0)} fame earned` : `To step up from ${TIER[t.parent].n}:`;
       const need = open ? '' : `<small class="req">Fame ${fmt(Math.min(pf, t.unlock))}/${fmt(t.unlock)}</small><span class="bar"><i style="width:${Math.min(100, pf / t.unlock * 100)}%"></i></span>
         <small class="req">Garage ${gp.have}/${gp.total} levels</small><span class="bar"><i style="width:${gp.have / gp.total * 100}%"></i></span>`;
-      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}</b><small>${status}</small>${need}</button>`;
+      const trp = S.trophies[id]?.titles ? ` <span class="trophy">🏆 ${S.trophies[id].titles}</span>` : '';
+      return `<button class="tile${cur ? ' cur' : ''}" data-tier="${id}"${open ? '' : ' disabled'}><canvas class="ico" data-car="${t.car}"></canvas><b>${t.n}${trp}</b><small>${status}</small>${need}</button>`;
     }).join('')}</div></div>`;
   }).join('');
   const p = team();
@@ -313,7 +438,7 @@ function renderCareer() {
 }
 $('tree').addEventListener('click', e => {
   const b = e.target.closest('.tile[data-tier]'); if (!b || b.disabled || b.dataset.tier === S.tier) return;
-  S.tier = b.dataset.tier; setupRace(); renderCareer(); renderGarage(); drawPreview(); save();
+  S.tier = b.dataset.tier; syncControls(); setupRace(); renderCareer(); renderGarage(); renderSeason(); drawPreview(); save();
 });
 
 let armed = null;
@@ -321,9 +446,28 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderJournal(); drawPreview();
+  S = fresh(); speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
-function syncControls() { $('auto').checked = S.auto; $('thr').value = S.thr; $('thrv').textContent = S.thr + '%'; $('astart').checked = S.autoStart; }
+function updateStratSummary() {
+  const t = tier(), pol = policyOf(S.tier), parts = [];
+  if (t.pits && pol.autoPit) parts.push(`Auto-pit ${pol.pitWear}%`);
+  if (t.pits && pol.scPit) parts.push(`SC ${pol.scWear}%`);
+  if (t.feat.twotire && R?.cars[0]?.st?.twoTire) parts.push(`${pol.tires} tires`);
+  if (pol.pushLast) parts.push(`Push last ${pol.pushLast}L`);
+  if (pol.conserveWear) parts.push(`Conserve ${pol.conserveWear}%`);
+  if (S.autoStart) parts.push('Auto-start');
+  $('stratsum').textContent = parts.length ? parts.join(' · ') : 'Manual';
+}
+function syncControls() {
+  const p = policyOf(S.tier);
+  $('auto').checked = p.autoPit; $('thr').value = p.pitWear; $('thrv').textContent = p.pitWear + '%';
+  $('scpit').checked = p.scPit; $('scthr').value = p.scWear; $('scthrv').textContent = p.scWear + '%';
+  $('pushlast').value = String(p.pushLast); $('conswear').value = String(p.conserveWear);
+  $('astart').checked = S.autoStart;
+  $('autoslow').checked = S.autoSlow;
+  document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
+  updateStratSummary();
+}
 
 // developer panel: open the page with #dev
 if (DEV) {
@@ -347,6 +491,25 @@ function sysStat(t, me) {
   if (t.feat.draft) return ['Draft', me.boost === 'DRAFT' ? 'In the draft' : 'Clean air'];
   return ['Top speed', Math.round(t.vmax * Math.pow(comp(me.st), .35)) + ' km/h'];
 }
+// Next goals: the upgrade to save for, the road to the next series, and the championship fight.
+let lastGoalsHtml = '';
+function renderGoals() {
+  const t = tier(), lv = lvOf(t.id), pr = treeProgress(t.id, lv);
+  const next = treeFor(t.id).filter(n => (lv[n.key] || 0) < n.max).map(n => ({ n, c: nodeCost(t, n, lv[n.key] || 0) })).sort((a, b) => a.c - b.c)[0];
+  const up = !next ? ['done', '<b>Garage complete</b> · every upgrade bought']
+    : S.money >= next.c ? ['ready', `<b>Upgrade ready:</b> ${esc(next.n.n)} for ${usd(next.c)}`]
+    : ['', `<b>Next upgrade:</b> ${esc(next.n.n)} · ${usd(next.c - S.money)} to go`];
+  const kids = TIERS.filter(x => x.parent === t.id), locked = kids.filter(x => !isUnlocked(x.id));
+  const prom = !kids.length ? ['done', '<b>Top of this ladder</b>']
+    : !locked.length ? ['ready', `<b>Promotion earned:</b> ${kids.map(k => esc(k.n)).join(' or ')} in the career tree`]
+    : ['', `<b>Step up to ${locked.map(k => esc(k.n)).join(' / ')}:</b> fame ${fmt(Math.min(S.tf[t.id] || 0, locked[0].unlock))}/${fmt(locked[0].unlock)} · garage ${pr.have}/${pr.total}`];
+  const ssn = seasonOf(t.id), rv = seasonRival(ssn, team());
+  const champ = ['', `<b>Season ${ssn.num}:</b> ` + (!ssn.round ? `${ssn.total} rounds to go` : `P${rv.myPos} after ${ssn.round}/${ssn.total} · ${ptsLabel(rv.gap)} ${rv.ahead ? 'behind' : 'ahead of'} ${esc(rv.rival.name)}`)];
+  const html = [[up, 'garage-title'], [prom, 'tree'], [champ, 'season']].map(([[cls, txt], go]) => `<button class="goal ${cls}" data-go="${go}">${txt}</button>`).join('');
+  if (html !== lastGoalsHtml) { lastGoalsHtml = html; $('goals').innerHTML = html; }
+}
+$('goals').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) $(b.dataset.go).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+let lastBoardHtml = '', lastFeedHtml = '';
 function hud() {
   if (!R) return;
   const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
@@ -356,13 +519,20 @@ function hud() {
   $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
   $('tpct').textContent = Math.round(life * 100) + '%';
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
+  document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
+  const sn = $('slownote'), slowing = racing && !(me.out && playerDnfT <= 0) && S.autoSlow && speed > 1 && slowHold > 0;
+  sn.hidden = !slowing; if (slowing) sn.textContent = `1× · ${slowReason}`;
   const box = $('box');
-  box.disabled = !t.pits || !racing || me.pitT > 0 || me.done;
-  box.textContent = !t.pits ? 'No pit stops here' : me.pitT > 0 ? `In the pits ${me.pitT.toFixed(1)}s` : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap';
+  const inPits = me.pitState !== 'none';
+  box.disabled = !t.pits || !racing || inPits || me.done || me.out;
+  box.textContent = !t.pits ? 'No pit stops here' : me.pitState === 'box' ? `Pit stop ${me.pitT.toFixed(1)}s` : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap';
   box.setAttribute('aria-pressed', me.pitReq);
   $('autorow').hidden = !t.pits;
   $('tirerow').hidden = !(t.feat.twotire && me.st.twoTire);
-  document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === S.tires));
+  document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === policyOf(S.tier).tires));
+  const pn = $('polnote'), ovr = racing && me.mode !== S.mode;
+  pn.hidden = !ovr; if (ovr) pn.textContent = `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`;
+  updateStratSummary();
   const pos = order.indexOf(me) + 1;
   $('s-pos').textContent = phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`;
   $('s-lap').textContent = `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`;
@@ -374,57 +544,92 @@ function hud() {
   const [sl, sv] = sysStat(t, me); $('s-sysl').textContent = sl; $('s-sys').textContent = sv;
   const avg = R.cars.slice(1).reduce((a, c) => a + comp(c.st), 0) / (R.cars.length - 1), pv = (comp(me.st) * me.ballast / avg - 1) * 100;
   $('s-pace').textContent = (pv >= 0 ? '+' : '') + pv.toFixed(1) + '%'; $('s-pace').style.color = pv >= 0 ? 'var(--green)' : 'var(--red)';
-  updateGarage();
-  $('board').innerHTML = order.map((c, i) => {
+  updateGarage(); renderGoals();
+  const boardHtml = order.map((c, i) => {
     let g;
     if (phase === 'grid' || phase === 'lights') g = 'Grid';
     else if (c.out) g = 'DNF';
     else if (c.done) g = i === 0 ? 'Finished' : c.laps < lead.laps ? `+${lead.laps - c.laps} lap` : '+' + (c.finT - lead.finT).toFixed(1) + 's';
     else if (i === 0) g = 'Leader';
     else { const d = lead.done ? lead.laps - c.p : lead.p - c.p; g = d >= 1 ? `+${Math.floor(d)} lap` : '+' + (d * R.base).toFixed(1) + 's'; }
-    const tag = c.out ? '<span class="tag out">OUT</span>' : c.pitT > 0 ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
+    const tag = c.out ? '<span class="tag out">OUT</span>' : c.pitState !== 'none' ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
     const lf = Math.round((1 - c.wear) * 100), sel = c.id === view.getCam().targetId && !c.me;
-    return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
+    const riv = raceRival && c.rivalId === raceRival.rival.id ? ' <span class="tag riv" title="Your championship rival">RIVAL</span>' : '';
+    return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)}${riv} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
+  if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
   const fb = document.querySelector('[data-cam="follow"]');
-  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow);
+  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow && !tv);
+  document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
-  $('feed').innerHTML = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
   const cd = $('cd'); if (cd) cd.textContent = S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space';
   if (DEV) $('devspeed').textContent = speed + '×';
 }
 
 /* ---------- loop ---------- */
-let lt = performance.now(), acc = 0;
+let lt = performance.now(), acc = 0, lastThr = -1, lastBrk = -1, lastStr = -1;
 function loop(now) {
-  const rawDt = Math.min(.1, (now - lt) / 1000);
+  const rawDt = Math.min(.1, (now - lt) / 1000); lt = now;
   if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
-  const dt = rawDt * speed * (R && R.cars[0].out && phase === 'racing' && playerDnfT <= 0 ? 4 : 1); lt = now;
+  let effSpeed = speed;
+  if (phase === 'racing') {
+    if (R.cars[0].out && playerDnfT <= 0) effSpeed = Math.max(speed, 4);
+    else if (S.autoSlow && speed > 1) {
+      const pre = isExciting(R);
+      if (pre) { slowHold = 2.5; slowReason = pre; }
+      else if (slowHold > 0) slowHold = Math.max(0, slowHold - rawDt);
+      if (slowHold > 0) effSpeed = 1;
+    }
+  }
+  const dt = rawDt * effSpeed;
   if (phase === 'lights') {
-    lightT += dt;
+    lightT += rawDt;
     const n = Math.min(5, Math.floor(lightT / .55) + 1);
     document.querySelectorAll('#ov-lights i').forEach((l, i) => l.classList.toggle('on', i < n && lightT < goAt));
     if (lightT >= goAt) { phase = 'racing'; R.state = 'racing'; setTimeout(() => { if (phase !== 'grid') showOv(null); }, 450); }
   }
-  if (phase === 'racing') { syncPlayer(); const evs = step(R, dt, Math.random); handle(evs); view.onEvents(evs, R); }
-  if (phase === 'done' && S.autoStart) { doneT -= dt; if (doneT <= 0) { setupRace(); startRace(); } }
-  for (const f of floaters) f.t += dt / speed; floaters = floaters.filter(f => f.t < 1.4);
+  if (phase === 'racing') {
+    syncPlayer();
+    const evs = step(R, dt, Math.random);
+    if (S.autoSlow && speed > 1 && !(R.cars[0].out && playerDnfT <= 0)) {
+      const post = isExciting(R, evs);
+      if (post) { slowHold = 2.5; slowReason = post; }
+    }
+    handle(evs); view.onEvents(evs, R);
+  }
+  if (phase === 'done' && S.autoStart) { doneT -= rawDt; if (doneT <= 0) { setupRace(); startRace(); } }
+  if (floaters.length) {
+    for (const f of floaters) f.t += rawDt;
+    floaters = floaters.filter(f => f.t < 1.4);
+  }
+  if (tv && R && phase === 'racing') {
+    if (tv.id !== null && !view.getCam().follow) setTv(false); // the viewer grabbed the camera
+    else {
+      view.cutTo(directShot(tv, R, rawDt));
+      const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;
+    }
+  } else if (tv) $('tvcap').hidden = true;
   view.draw(R, tier().car, floaters, rawDt);
   if (R) {
     const tgt = R.cars[view.getCam().targetId] || R.cars[0];
-    $('t-thr').style.width = Math.round((tgt.in?.thr || 0) * 100) + '%';
-    $('t-brk').style.width = Math.round((tgt.in?.brk || 0) * 100) + '%';
-    $('t-str').style.left = (50 + (tgt.in?.str || 0) * 44) + '%';
+    const thr = Math.round((tgt.in?.thr || 0) * 100);
+    const brk = Math.round((tgt.in?.brk || 0) * 100);
+    const str = Math.round((50 + (tgt.in?.str || 0) * 44) * 10) / 10;
+    if (thr !== lastThr) { lastThr = thr; $('t-thr').style.width = thr + '%'; }
+    if (brk !== lastBrk) { lastBrk = brk; $('t-brk').style.width = brk + '%'; }
+    if (str !== lastStr) { lastStr = str; $('t-str').style.left = str + '%'; }
   }
-  acc += dt / speed; if (acc > .2) { acc = 0; hud(); }
+  acc += rawDt; if (acc > .2) { acc = 0; hud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);
 }
 
 /* ---------- boot ---------- */
 syncControls(); syncTeamForm();
-setupRace(); renderCareer(); renderGarage(); renderJournal(); checkUnlocks();
-if (migrated) toast('Welcome to v0.3! Every series now has its own garage, so upgrades start fresh. Your team, bank and fame carried over.');
+setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); checkUnlocks();
+if (migrated) toast('Welcome back! Your team, bank and fame carried over to the new version. Every series now has its own garage.');
 away((Date.now() - S.last) / 1000); S.last = Date.now();
 drawPreview(); hud(); save();
 const ro = new ResizeObserver(() => { view.layout(); drawPreview(); }); ro.observe($('fig'));

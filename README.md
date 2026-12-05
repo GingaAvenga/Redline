@@ -1,70 +1,96 @@
 # Redline
 
-An idle motorsport management game. Run a team from the local kart club up through branching careers in open-wheel, IndyCar, stock car and sports car racing: tune the car, manage tires, call pit stops and climb the series ladder, with races that keep running while the game is closed.
+**Latest build:** [Open Redline (standalone HTML)](https://gingaavenga.github.io/Redline/) · [Direct file](https://gingaavenga.github.io/Redline/redline-standalone.html) (live once GitHub Pages is enabled for the repository with "GitHub Actions" as the source)
 
-**Status:** early prototype (v0.5). Plain HTML, CSS and JavaScript modules, no build step.
+Idle motorsport management game built with plain HTML, CSS, and ES modules (zero runtime dependencies; Node.js is used only for bundling and headless tests). Manage a team from Kart Club across 13 series in four career branches (open-wheel, American open-wheel, stock car, and sports car/endurance) over 18 real-world OpenStreetMap circuits.
 
-## Running it
+## Running and building
 
-ES modules don't load from `file://`, so serve the folder locally:
+GitHub Pages deploys `redline-standalone.html` automatically via [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on pushes to `main` and manual workflow dispatch.
+
+### Standalone bundle (works from `file://`)
 
 ```sh
-python3 -m http.server 8000
-# then open http://localhost:8000
+npm run build
+# outputs redline-standalone.html (gitignored)
 ```
 
-Any static file server works (`npx serve`, VS Code Live Server, …).
+### Local dev server (unbundled ES modules)
+
+```sh
+npm start
+# serves index.html at http://localhost:8000
+```
+
+Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`, `16×`).
+
+## Features
+
+- **Physics and simulation:** Headless 2D rigid-body vehicle model with Pacejka lateral tires, oval banking, surface friction (`asphalt`, `pit`, `kerb`, `grass`, `gravel`), OBB car-car and car-wall impulse collisions, physical drivable pit lanes, spin/crash recovery, safety cars/cautions, and recovery trucks.
+- **Series systems:** DRS (Formula 2), Overtake Mode and active aero (Grand Prix), push-to-pass (Indy NXT/IndyCar), hybrid ERS (IndyCar/Hypercar), drafting and two-tire stops (stock cars), Balance of Performance success ballast (GT4/GT3), and fuel stints (LMP2/Hypercar).
+- **Real-world circuits:** 18 circuits (2 kart, 8 road, 2 street, 6 banked ovals) scaled in real meters with surrounding environment geometry imported from OpenStreetMap.
+- **Rendering and camera:** Top-down Canvas 2D with regional daylight themes, procedural surface textures, offscreen environment cache, kerbs and brake boards, series-specific car art, smooth follow/overview camera, a TV camera that cuts to the most exciting battle or incident on track, interactive minimap, crash effects, and `prefers-reduced-motion` support.
+- **Race control:** Conserve/Normal/Push modes, manual or automated pit wall policy (wear threshold, safety-car pits, late push, wear conservation, auto-start), `1×`/`2×`/`5×`/`10×` speed with auto-slow on close battles, incidents, pit windows, and the final lap, live input telemetry, and keyboard shortcuts (`1`–`3` mode, `[` `]` speed, `B` box, `F` follow, `T` TV camera, `Space` start/next).
+- **Goals and race story:** a next-goals strip (upgrade to save for, promotion progress, championship fight), a championship rival tagged in every race, a post-race story (grid to finish, laps led, fastest lap, clean race, rival result) and a fastest-lap bonus (cash, fame and a championship point for a top-10 finisher).
+- **Progression:** Per-series Car, Driver, and Team Operations skill trees; real-world-scale budgets ($40K Kart Club to $140M Grand Prix, 1.6× cost growth per level); position, lap, and sector payouts; persistent 10-car seasons with championship bonuses; 10-race sponsor contracts (lap, podium, or clean-race bonuses); browser `localStorage` saves (`redline-v3`); and offline progression at half rate for up to 8 hours. Promotion requires both enough feeder-series fame and a completed feeder garage.
 
 ## Project layout
 
-| Path | What it holds |
+| Path | Role |
 | --- | --- |
-| `index.html` | Page structure and styles |
-| `js/data.js` | Content: series tiers, career branches, upgrades, liveries, driver names |
-| `js/tracks.js` | Circuit layouts (hand-traced control points, generated ovals) |
-| `js/geometry.js` | Track geometry: evenly sampled centreline, minimum-curvature racing line, corner speed profile |
-| `js/skills.js` | Per-series skill trees (Car / Driver / Team operations), series systems and the promotion check |
-| `js/flavor.js` | Story line for every level of every upgrade in every series |
-| `js/economy.js` | Series budgets, upgrade prices and position-weighted prize money |
-| `js/sim.js` | Race physics: hitboxes, racing line, overtaking, side-by-side awareness, slipstream, DRS / Overtake Mode / push-to-pass / hybrid / fuel, tire wear, pit stops, incidents. Pure logic, no DOM |
-| `js/render.js` | Canvas drawing: circuits and top-down car art |
-| `js/main.js` | Game shell: economy, saving, offline progress, race lifecycle, UI |
-| `tools/physics.mjs` | Headless physics and balance check: overlaps, incidents, rookie vs maxed-out finishing positions |
-| `tools/underdog.mjs` | Win / podium / DNF odds and safety cars per race for rookie, half, 75% and fully built garages |
-| `tools/progression.mjs` | Simulated career: races and hours to fully build a series' garage, buying the cheapest upgrade after each race |
-| `tools/calibrate.mjs` | Finds each series' race purse so its garage takes the target time to build |
+| `index.html` | App shell, styles, HUD, strategy drawer, garage, season/sponsor panels, career tree |
+| `js/data.js` | 13 series tiers, career branches, car footprints, points table, fictional liveries and drivers |
+| `js/osm-data.js` | Imported OpenStreetMap track centerlines and environment polygons for all 18 circuits |
+| `js/tracks.js` | Circuit metadata (corner weight, wear/crash multipliers, pit loss, oval banking) |
+| `js/geometry.js` | Catmull-Rom smoothing of the OSM centrelines, even resampling, minimum-curvature racing line, speed profile, banking, pit-lane geometry, surface lookup |
+| `js/physics.js` | 2D rigid-body dynamics, Pacejka lateral tire model, surface grip, car-car and car-wall OBB impulse collisions |
+| `js/sim.js` | Headless race simulation, AI racecraft, pit wall policy, series systems, incidents, safety car, recovery trucks, excitement detection |
+| `js/skills.js` | Per-series Car/Driver/Team Operations skill trees, driver archetypes, player/AI stats, promotion checks |
+| `js/economy.js` | Series garage budgets, 1.6× upgrade pricing, position/lap/sector prize formulas |
+| `js/season.js` | Persistent seasons, standings, championship bonuses, 10-race sponsor contracts, offline progression |
+| `js/flavor.js` | Team journal upgrade story lines per series and level |
+| `js/render-env.js` | Regional daylight themes, procedural surface patterns, offscreen environment cache |
+| `js/render-art.js` | Track art (kerbs, runoff, brake boards, pit lane) and series-specific top-down car rendering |
+| `js/director.js` | TV camera director: scores battles and incidents and picks the shot, with hold times so it doesn't flicker |
+| `js/render.js` | Live canvas viewport, broadcast/follow camera, minimap, HUD markers, skid marks and crash effects |
+| `js/main.js` | Browser shell, `localStorage` save/migration, offline catch-up, animation loop, controls, `#dev` bar |
+| `tools/build-html.mjs` | Bundles `index.html` and `js/*.js` into `redline-standalone.html` |
+| `tools/import-osm.mjs` | Overpass API CLI for importing circuit tracks and environment geometry from OpenStreetMap |
+| `.github/workflows/pages.yml` | Builds and deploys `redline-standalone.html` to GitHub Pages |
 
-The simulation is kept separate from rendering and UI on purpose, so it can be balanced and tested headlessly, and so the presentation layer can change later (e.g. a desktop wrapper for Steam) without touching game rules.
+## Scripts and tests
 
-## Balance testing
+| Command | Purpose |
+| --- | --- |
+| `npm run build` | Bundle `redline-standalone.html` (`tools/build-html.mjs`) |
+| `npm start` | Serve `index.html` locally on port `8000` |
+| `npm run check` | Core assertions across economy, skill trees, pit policy, seasons, sponsors, offline catch-up, collisions, and all 18 circuits (`tools/check.mjs`) |
+| `node tools/physics-unit-test.mjs` | Unit tests for vehicle dynamics, tires, and OBB collisions |
+| `node tools/force-physics-test.mjs` | Integration tests for force physics, drivable pit lane, and track completion |
+| `npm run pacing:test` | Lap time, sector event, and `isExciting` auto-slow checks (`tools/pacing-test.mjs`) |
+| `npm run geo:test` | Real-meter track widths, spline smoothing, and car scale checks (`tools/geometry-scale-test.mjs`) |
+| `npm run render:test` | Headless mock-canvas checks for environment themes and track rendering (`tools/render-env-test.mjs`) |
+| `npm run osm:test` | OSM way filtering, loop stitching, and environment pruning tests (`tools/osm-test.mjs`) |
+| `npm test` | All the fast checks above in one go (about 3 minutes) |
+| `npm run golden` | Fingerprint of three fixed-seed races; `-- --verify` fails if behaviour changed (use it to prove a refactor is pure; `-- --record` after an intended change) |
+| `npm run physics` | Race stats across series: finishing position by garage level, lap time vs target, incidents, and stacked-car samples (`tools/physics.mjs`) |
+| `npm run underdog` | Win, podium, top-6, DNF, and safety-car rates by garage completion (`tools/underdog.mjs`) |
+| `npm run career` | Simulated career: races and time to max a series garage (`tools/progression.mjs`) |
+| `npm run calibrate` | Suggests race purses so each garage takes its target number of races (`tools/calibrate.mjs`) |
+| `npm run calibrate:field` | Suggests each series' AI field strength so a half-built garage finishes about P6 (`tools/calibrate-field.mjs`) |
 
-```sh
-node tools/physics.mjs
-```
+The balance tools share one race harness (`tools/harness.mjs`) that builds the field exactly as the game does. With the force physics a race takes a few seconds to simulate, so they run small samples; expect some noise.
 
-Runs races across several series and prints average finishing position for a rookie, half-built and fully built car, lap times, incident rates and any frames where two cars overlapped (should be 0).
+## How the code is organized
 
-Open the game with `#dev` on the URL for a developer panel (cash, fame, 4× and 16× sim speed).
-
-## Progression rules
-
-- Each series has its own garage; nothing carries over except the bank, fame and team identity.
-- Stepping up needs **both** enough fame earned in the feeder series **and** that series' garage fully built.
-- Garage budgets are real-world scale: about $40K for club karting, $450K for Formula 4 or GT4, $2.8M for Formula 2, $7.5M for IndyCar, $20M for the Cup Series, $90M for Hypercar and $140M for Grand Prix. Each level costs 1.6× the one before.
-- Most prize money depends on where you finish (the winner earns five times P10); a fifth is paid per lap.
-- Target time to build a garage (`tools/calibrate.mjs`): about 1.5 hours of active play in karting, 2 hours one step up, 2.5, 3 and 3.5 hours higher up, plus offline progress.
-- The AI field is graded from front-runners to backmarkers, so each upgrade moves you past roughly one car. Target odds (`tools/underdog.mjs`): rookie about P9; half-built garage about P6 with a podium roughly one race in ten; 75% about P3 and wins 13-19%; fully built about P2 and wins 30-45%.
-
-## Roadmap
-
-- Rally discipline (stage-based, time-trial format)
-- Multi-class traffic in endurance races, cautions and restarts in stock cars
-- More accurate circuit layouts from real coordinate data
-- Save versioning and migration, big-number support
-- Settings, controller input, achievements
-- Desktop build for Steam (Electron + Steamworks)
+- **Pure modules, no DOM:** `data`, `tracks`, `osm-data`, `geometry`, `physics`, `sim`, `skills`, `economy`, `season`, `flavor`. They run in Node, which is what makes the headless tests and balance tools possible. Keep it that way.
+- **Browser modules:** `render-env`, `render-art`, `render` (drawing only: they read race state, never change it) and `main` (state, saving, UI, the loop).
+- **Simulation step** (`sim.js` → `sub`): timers → AI thinking (`think`: racing line, attack, defend, avoid) → `paceAndBoosts` → at 20 Hz `planSpeed`, `steer`, `pedals`, `recover`, `pitLane` → `stepCar` (physics, barriers, lap scoring) → car-to-car collisions (`resolve`).
+- **Adding content:** a series is a row in `TIERS` (`data.js`) plus a skill tree in `skills.js` and story lines in `flavor.js`; a circuit is an entry in `tracks.js` plus geometry imported with `tools/import-osm.mjs`; an upgrade is a node type in `NODE` (`skills.js`) used by a tree.
+- **Balance numbers live in data**: budgets, purses and field strengths in `data.js`, upgrade effects in `skills.js`, prize shares in `economy.js`. Re-run `npm run underdog` / `npm run career` after changing them.
+- **Saves** are versioned (`redline-v3`); `main.js` migrates older saves and renamed ids on load.
 
 ## Notes
 
-- Real circuit names are used in the prototype. They may be trademarks; a commercial release would need licences or renamed circuits.
-- All teams and drivers are fictional.
+- Circuit layouts and surrounding features use OpenStreetMap data (`© OpenStreetMap contributors`). Real circuit names are used in this prototype; commercial distribution would require licences or renamed circuits.
+- All teams, sponsors, and drivers are fictional.

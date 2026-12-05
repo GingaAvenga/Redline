@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { TRACKS } from '../js/tracks.js';
+import { geo } from '../js/geometry.js';
+import { TIER } from '../js/data.js';
+import { playerStats, aiStats } from '../js/skills.js';
+import { newRace } from '../js/sim.js';
+
+const EXPECTED_HW = { road: 7.5, street: 6.0, kart: 4.5, oval: 11.0 };
+
+// 1. All 18 tracks have real-meter half-widths and ds <= 9
+for (const t of Object.values(TRACKS)) {
+  const G = geo(t);
+  assert.equal(G.hw, EXPECTED_HW[t.type], `${t.id} G.hw should be ${EXPECTED_HW[t.type]}, got ${G.hw}`);
+  assert.ok(G.ds <= 9, `${t.id} G.ds should be <= 9, got ${G.ds}`);
+}
+
+// 2. Synthetic 90-degree corner track is smoothed by centripetal Catmull-Rom
+{
+  const synth = {
+    id: 'synth-90',
+    type: 'road',
+    corner: 0.5,
+    base: 10,
+    pts: [[0, 0], [100, 0], [100, 100], [0, 100]],
+  };
+  const G = geo(synth);
+  let maxTurn = 0;
+  for (let i = 0; i < G.N; i++) {
+    const d = G.ang[(i + 1) % G.N] - G.ang[i];
+    const turn = Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+    if (turn > maxTurn) maxTurn = turn;
+  }
+  assert.ok(maxTurn < Math.PI / 2, `maxTurn ${maxTurn} should be < Math.PI / 2`);
+  assert.ok(maxTurn < 0.6, `maxTurn ${maxTurn} should be < 0.6 rad`);
+}
+
+// 3. Real-meter car sizing in newRace for Monza (GP) and Le Mans (Hypercar)
+{
+  let seed = 1;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const makeCrew = tier => {
+    const st = playerStats(tier, {});
+    const player = { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, mode: 'normal', ballast: 1 };
+    const ai = Array.from({ length: 9 }, (_, i) => ({
+      name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: aiStats(tier, rng, i),
+    }));
+    return { player, ai };
+  };
+
+  const gp = makeCrew(TIER.gp);
+  const rMonza = newRace(TIER.gp, TRACKS.monza, gp.player, gp.ai, rng);
+  assert.ok(rMonza.L >= 4 && rMonza.L <= 6, `Monza GP R.L=${rMonza.L} should be in [4, 6]`);
+  assert.ok(rMonza.W < rMonza.G.hw, `Monza GP R.W=${rMonza.W} should be < G.hw=${rMonza.G.hw}`);
+
+  const hyp = makeCrew(TIER.hyper);
+  const rLemans = newRace(TIER.hyper, TRACKS.lemans, hyp.player, hyp.ai, rng);
+  assert.ok(rLemans.L >= 4 && rLemans.L <= 6, `Le Mans Hyper R.L=${rLemans.L} should be in [4, 6]`);
+  assert.ok(rLemans.W < rLemans.G.hw, `Le Mans Hyper R.W=${rLemans.W} should be < G.hw=${rLemans.G.hw}`);
+}
+
+// IRL barrier geometry checks across all 18 tracks
+{
+  for (const t of Object.values(TRACKS)) {
+    const G = geo(t);
+    assert.equal(G.wallPos.length, G.N, `${t.id} wallPos length`);
+    assert.equal(G.wallNeg.length, G.N, `${t.id} wallNeg length`);
+    assert.equal(G.wallFromOsm.length, G.N, `${t.id} wallFromOsm length`);
+    for (let i = 0; i < G.N; i++) {
+      if (t.type === 'street') {
+        assert.ok(Math.abs(G.wallPos[i] - G.hw * 1.16) < 1e-6 && Math.abs(G.wallNeg[i] - G.hw * 1.16) < 1e-6, `${t.id} street wall mismatch`);
+      } else if (t.type === 'oval') {
+        const outer = G.pitSide > 0 ? G.wallNeg[i] : G.wallPos[i];
+        const inner = G.pitSide > 0 ? G.wallPos[i] : G.wallNeg[i];
+        assert.ok(Math.abs(outer - G.hw * 1.12) < 1e-6, `${t.id} oval outer wall mismatch`);
+        assert.ok(inner >= G.hw * 1.55 - 1e-6, `${t.id} oval inner wall too close: ${inner}`);
+      } else {
+        assert.ok(G.wallPos[i] >= G.hw + 2.0 - 1e-6 && G.wallNeg[i] >= G.hw + 2.0 - 1e-6, `${t.id} road/kart wall too close`);
+      }
+    }
+  }
+  for (const id of ['spa', 'sebring']) {
+    const G = geo(TRACKS[id]);
+    let covered = 0;
+    for (let i = 0; i < G.N; i++) if (G.wallFromOsm[i] !== 0) covered++;
+    assert.ok(covered / G.N > 0.5, `${id} expected >50% OSM barrier coverage, got ${(100 * covered / G.N).toFixed(1)}%`);
+  }
+}
+
+console.log('geometry-scale-test: all assertions passed');
