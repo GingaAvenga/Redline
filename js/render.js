@@ -285,7 +285,8 @@ export function makeView(cv) {
     scene.background.setHex(bgHex);
     scene.fog.color.setHex(bgHex);
     hemi.groundColor.setHex(T.type === 'street' ? 0x3c3a44 : 0x3b4a3e);
-    trackGroup = buildTrackScene(G, T, toWorld, scale);
+    const tr = buildTrackScene(G, T, toWorld, scale);
+    trackGroup = tr.group || tr;
     scene.add(trackGroup);
     layout();
   }
@@ -458,14 +459,15 @@ export function makeView(cv) {
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
         if (!entry) {
-          const mesh = buildCarMesh(kind, L, c.c1, c.c2);
+          const built = buildCarMesh(kind, L, c.c1, c.c2);
+          const mesh = built.mesh || built;
           const sh = new THREE.Mesh(shadowGeo, shadowMat);
           sh.rotation.x = -Math.PI / 2;
           sh.position.y = 0.02;
           sh.scale.setScalar(Math.max(1, L * 0.9));
           mesh.add(sh);
           scene.add(mesh);
-          entry = { mesh };
+          entry = { mesh, brakeLights: built.brakeLights || mesh.userData?.brakeLights, boostMesh: built.boostMesh || mesh.userData?.boostMesh };
           carMeshes.set(c.id, entry);
         }
         const q = c.pitT > 0 ? pitXY(c.id) : P(c.s, c.d);
@@ -492,19 +494,17 @@ export function makeView(cv) {
         entry.mesh.position.set(q.x, q.z, q.y);
         entry.mesh.rotation.y = -ang;
         entry.mesh.visible = true;
-        if (entry.mesh.userData) {
-          const { brakeLights, boostMesh } = entry.mesh.userData;
-          if (brakeLights) brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
-          if (boostMesh) {
-            boostMesh.visible = !!(c.boost && c.pitT <= 0 && !c.out);
-            if (boostMesh.visible && boostMesh.material) boostMesh.material.color.setHex(GLOW_HEX[c.boost] || 0x35c27a);
-          }
+        const { brakeLights, boostMesh } = entry;
+        if (brakeLights) brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
+        if (boostMesh) {
+          boostMesh.visible = !!(c.boost && c.pitT <= 0 && !c.out);
+          if (boostMesh.visible && boostMesh.material) boostMesh.material.color.setHex(GLOW_HEX[c.boost] || 0x35c27a);
         }
       }
 
       // Safety car
       if (R.sc > 0 && R.scLead) {
-        if (!scMesh) { scMesh = buildSafetyCarMesh(L * 1.05); scene.add(scMesh); }
+        if (!scMesh) { const sb = buildSafetyCarMesh(L * 1.05); scMesh = sb.mesh || sb; scene.add(scMesh); }
         const sq = P(R.scLead.s + R.L * 2.2, R.scLead.d);
         scMesh.position.set(sq.x, sq.z, sq.y);
         scMesh.rotation.y = -sq.a;
@@ -516,7 +516,8 @@ export function makeView(cv) {
       // Recovery trucks
       const trucks = R.trucks || [];
       while (truckMeshes.length < trucks.length) {
-        const tm = buildTruckMesh(L);
+        const tb = buildTruckMesh(L);
+        const tm = tb.mesh || tb;
         scene.add(tm);
         truckMeshes.push(tm);
       }
