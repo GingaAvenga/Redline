@@ -86,4 +86,25 @@ for (const t of Object.values(TRACKS)) {
   }
 }
 
+// Real-world winding & pit-straight alignment
+{
+  const gMon = geo(TRACKS.monaco);
+  let area2 = 0;
+  for (let i = 0; i < gMon.N; i++) {
+    const j = (i + 1) % gMon.N;
+    area2 += gMon.cx[i] * gMon.cy[j] - gMon.cx[j] * gMon.cy[i];
+  }
+  assert.ok(area2 > 0, `Monaco must run clockwise (+area2), got ${area2.toFixed(0)}`);
+  for (const id of ['monaco', 'spa', 'silverstone', 'monza', 'suzuka']) {
+    const G = geo(TRACKS[id]);
+    assert.equal(G.pitSide, 1, `${id} pitSide should be 1 (inside/right)`);
+    let maxKPit = 0;
+    for (let i = 0; i < G.N; i++) {
+      const sRel = ((((i * G.ds + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+      if (sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) maxKPit = Math.max(maxKPit, G.ks[i]);
+    }
+    assert.ok(maxKPit < 0.005, `${id} pit straight max curvature ${maxKPit.toFixed(4)} should be < 0.005`);
+  }
+}
+
 console.log('geometry-scale-test: all assertions passed');

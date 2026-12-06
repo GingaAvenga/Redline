@@ -129,7 +129,7 @@ export function geo(t) {
   // pit lane side: outside for road courses, infield for ovals
   let mx = 0, my = 0; for (let i = 0; i < N; i++) { mx += cx[i]; my += cy[i]; } mx /= N; my /= N;
   const out = Math.hypot(cx[0] + nx[0] * hw - mx, cy[0] + ny[0] * hw - my) > Math.hypot(cx[0] - nx[0] * hw - mx, cy[0] - ny[0] * hw - my) ? 1 : -1;
-  const pitSide = t.type === 'oval' ? -out : out;
+  const pitSide = t.pitSide ?? (t.type === 'oval' ? -out : out);
 
   // banking angle in radians (>= 0)
   const bank = new Float64Array(N);
@@ -157,16 +157,24 @@ export function geo(t) {
   }
 
   // pit lane geometry
-  const halfSpan = Math.min(hw * 11, L * 0.16);
-  const blendLen = Math.min(hw * 5, L * 0.07);
+  const halfSpan = Math.min(hw * 14, L * 0.18);
+  const blendLen = Math.min(hw * 8, L * 0.10);
+  const laneD = pitSide * hw * 2.35;
+  const halfW = hw * 0.62;
+  const fastD = laneD - pitSide * halfW * 0.34;
+  const boxD = laneD + pitSide * halfW * 0.38;
+  const boxMargin = Math.min(22, halfSpan * 0.24);
+  const boxSpan = Math.max(8, halfSpan - boxMargin);
   const stalls = [];
-  for (let slot = 0; slot < 10; slot++) stalls.push((-0.5 + slot / 9) * (halfSpan * 2));
+  for (let slot = 0; slot < 10; slot++) stalls.push(-boxSpan + (slot / 9) * (boxSpan * 2));
   const pit = {
     halfSpan,
     blendLen,
     side: pitSide,
-    laneD: pitSide * hw * 2.2,
-    halfW: hw * 0.45,
+    laneD,
+    fastD,
+    boxD,
+    halfW,
     entryStartS: -(halfSpan + blendLen),
     limitStartS: -halfSpan,
     limitEndS: halfSpan,
@@ -297,22 +305,23 @@ export function project(G, x, y, hintIdx = -1) {
 export function pitOffsetAt(G, sRel) {
   const { pit, hw } = G;
   const edgeD = pit.side * hw * 0.72;
+  const fastD = pit.fastD ?? pit.laneD;
   if (sRel <= pit.entryStartS || sRel >= pit.exitEndS) return edgeD;
-  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return pit.laneD;
+  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return fastD;
   if (sRel < pit.limitStartS) {
     const u = (sRel - pit.entryStartS) / (pit.limitStartS - pit.entryStartS);
     const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
-    return edgeD + (pit.laneD - edgeD) * b;
+    return edgeD + (fastD - edgeD) * b;
   }
   const u = (sRel - pit.limitEndS) / (pit.exitEndS - pit.limitEndS);
   const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
-  return pit.laneD + (edgeD - pit.laneD) * b;
+  return fastD + (edgeD - fastD) * b;
 }
 
 export function surfaceAt(G, s, d, segIdx, inPit = false) {
   const { L, hw, pit, gravelSide } = G;
   const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
-  if (inPit || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
+  if (inPit || (sRel >= pit.limitStartS && sRel <= pit.limitEndS && Math.abs(d - pit.laneD) <= pit.halfW + 1.4) || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
     return 'pit';
   }
   if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';

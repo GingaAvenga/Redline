@@ -1,14 +1,18 @@
 // 3D diorama models: physical cars with steering front wheels, OSM-driven circuit scenery,
 // regional daylight materials, animated water shader, continuous kerbs/barriers, and bridge/banking geometry.
 import * as THREE from 'three';
-import { CAR } from './data.js';
+import { CAR, LIV } from './data.js';
 import { pose, pitOffsetAt } from './geometry.js';
 import { themeFor, buildEnvCache, SUN } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import {
   TRACK_Y,
+  pitRoadCenterD,
   makeTrackProfile,
   makeTrackClearance,
+  clipPolylineByClearance,
+  roundPolylineCorners,
+  buildVisualTrackSamples,
   findFallbackGarage,
   findFallbackGrandstand,
 } from './track3d-math.js';
@@ -249,7 +253,7 @@ export function buildCarMesh(kind, L, c1, c2) {
     // Floor plank & diffuser
     addBox(group, L * 0.68, L * 0.028, W * 0.66, matCarbon, -L * 0.06, rF * 0.46, 0);
     // Tapered monocoque & nose
-    addBox(group, L * 0.68, L * 0.105, W * 0.26, mat1, -L * 0.02, rF * 1.02, 0);
+    addBox(group, L * 0.68, L * 0.105, W * 0.26, mat1, -L * 0.02, rF * 1.06, 0);
     addBox(group, L * 0.28, L * 0.065, W * 0.15, mat1, L * 0.35, rF * 0.85, 0, 0, 0, -0.1);
     // Sculpted sidepods + accent stripe
     addBox(group, L * 0.38, L * 0.105, W * (isGP ? 0.56 : 0.48), mat1, -L * 0.07, rF * 1.0, 0);
@@ -389,7 +393,7 @@ function makeCanvasTex(size, drawFn, repeat = 1, srgb = true) {
   tex.wrapT = THREE.RepeatWrapping;
   if (repeat !== 1) tex.repeat.set(repeat, repeat);
   if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -436,7 +440,7 @@ function createGrassTextures(theme, isStreet) {
         }
       }
     }
-  }, 14, true);
+  }, 64, true);
   return { map };
 }
 
@@ -566,6 +570,7 @@ function createBrakeBoardTexture(dist) {
   ctx.fillText(String(dist), 64, 58);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -822,6 +827,90 @@ function buildFlatRibbonGeo(leftPts, rightPts, yLeftFn, yRightFn, closed = false
   return geo;
 }
 
+// Clamped-miter flat ribbon with optional semicircular end-caps for smooth road junctions
+function buildMiterRibbonGeo(pts, halfW, yFn, uScale = 0.15, roundCaps = false) {
+  if (!pts || pts.length < 2) return null;
+  const clean = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = clean[clean.length - 1];
+    if (Math.hypot(pts[i].x - prev.x, pts[i].z - prev.z) > 1e-4) clean.push(pts[i]);
+  }
+  const n = clean.length;
+  if (n < 2) return null;
+
+  const segT = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = clean[i + 1].x - clean[i].x, dz = clean[i + 1].z - clean[i].z;
+    const dl = Math.hypot(dx, dz) || 1;
+    segT[i] = { x: dx / dl, z: dz / dl };
+  }
+
+  const lPts = new Array(n), rPts = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let nx, nz, miter = 1;
+    if (i === 0) {
+      nx = -segT[0].z; nz = segT[0].x;
+    } else if (i === n - 1) {
+      nx = -segT[n - 2].z; nz = segT[n - 2].x;
+    } else {
+      const t0 = segT[i - 1], t1 = segT[i];
+      const n0x = -t0.z, n0z = t0.x;
+      const n1x = -t1.z, n1z = t1.x;
+      const bx = n0x + n1x, bz = n0z + n1z;
+      const bl = Math.hypot(bx, bz);
+      if (bl < 1e-4) {
+        nx = n0x; nz = n0z;
+      } else {
+        nx = bx / bl; nz = bz / bl;
+        const dot = Math.max(0.55, nx * n0x + nz * n0z);
+        miter = Math.min(1.6, 1 / dot);
+      }
+    }
+    const off = halfW * miter;
+    lPts[i] = { x: clean[i].x - nx * off, z: clean[i].z - nz * off };
+    rPts[i] = { x: clean[i].x + nx * off, z: clean[i].z + nz * off };
+  }
+
+  const ribbon = buildFlatRibbonGeo(lPts, rPts, yFn, yFn, false, uScale);
+  if (!roundCaps || !ribbon) return ribbon;
+
+  const capSegs = 5;
+  const parts = [ribbon];
+  const addCap = (center, y, dirX, dirZ) => {
+    // dir points outward from the ribbon end; +Y winding: (center, pA, pB)
+    const ang0 = Math.atan2(dirZ, dirX);
+    const vCount = capSegs + 2;
+    const pos = new Float32Array(vCount * 3);
+    const uv = new Float32Array(vCount * 2);
+    const idx = new Uint32Array(capSegs * 3);
+    pos[0] = center.x; pos[1] = y; pos[2] = center.z;
+    uv[0] = 0.5; uv[1] = 0.5;
+    for (let k = 0; k <= capSegs; k++) {
+      const a = ang0 - Math.PI * 0.5 + (k / capSegs) * Math.PI;
+      const vi = k + 1;
+      pos[vi * 3] = center.x + Math.cos(a) * halfW;
+      pos[vi * 3 + 1] = y;
+      pos[vi * 3 + 2] = center.z + Math.sin(a) * halfW;
+      uv[vi * 2] = 0.5 + 0.5 * Math.cos(a);
+      uv[vi * 2 + 1] = 0.5 + 0.5 * Math.sin(a);
+    }
+    for (let k = 0; k < capSegs; k++) {
+      idx[k * 3] = 0;
+      idx[k * 3 + 1] = k + 2;
+      idx[k * 3 + 2] = k + 1;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.computeVertexNormals();
+    parts.push(g);
+  };
+  addCap(clean[0], yFn(0), -segT[0].x, -segT[0].z);
+  addCap(clean[n - 1], yFn(n - 1), segT[n - 2].x, segT[n - 2].z);
+  return mergeGeos(parts);
+}
+
 // Smooth mitered 3D extruded wall along a polyline (zero X-intersections!)
 function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, stripeLen = 0, closed = false) {
   const n = pts.length;
@@ -834,9 +923,18 @@ function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, 
     let tx = next.x - prev.x, tz = next.z - prev.z;
     const tl = Math.hypot(tx, tz) || 1;
     tx /= tl; tz /= tl;
+    let miter = 1;
+    if ((closed || (i > 0 && i + 1 < n)) && prev !== pts[i] && next !== pts[i]) {
+      const d0x = pts[i].x - prev.x, d0z = pts[i].z - prev.z;
+      const l0 = Math.hypot(d0x, d0z) || 1;
+      const n0x = -d0z / l0, n0z = d0x / l0;
+      const dot = Math.max(0.55, (-tz) * n0x + tx * n0z);
+      miter = Math.min(1.6, 1 / dot);
+    }
     dirs[i] = { nx: -tz, nz: tx };
-    left[i] = { x: pts[i].x - dirs[i].nx * halfThick, z: pts[i].z - dirs[i].nz * halfThick };
-    right[i] = { x: pts[i].x + dirs[i].nx * halfThick, z: pts[i].z + dirs[i].nz * halfThick };
+    const off = halfThick * miter;
+    left[i] = { x: pts[i].x - dirs[i].nx * off, z: pts[i].z - dirs[i].nz * off };
+    right[i] = { x: pts[i].x + dirs[i].nx * off, z: pts[i].z + dirs[i].nz * off };
   }
 
   const segs = closed ? n : n - 1;
@@ -949,6 +1047,7 @@ function buildCypressCrownGeo() {
 function addMergedGround(group, geos, mat, renderOrder = 0) {
   const merged = mergeGeos(geos);
   if (!merged) return;
+  mat.depthWrite = false;
   const mesh = new THREE.Mesh(merged, mat);
   mesh.receiveShadow = true;
   mesh.renderOrder = renderOrder;
@@ -979,13 +1078,13 @@ function buildOsmScenery(ctx) {
 
     if (f.outer) {
       if (kind === 'farmland') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.005, 48);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.006, 48);
         if (g) polyBuckets.farmland.push(g);
       } else if (kind === 'grass') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.009, 32);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.012, 32);
         if (g) polyBuckets.grass.push(g);
       } else if (kind === 'forest') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.013, 28);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.018, 28);
         if (g) polyBuckets.forest.push(g);
         if (item.trees) {
           for (const tr of item.trees) {
@@ -993,13 +1092,13 @@ function buildOsmScenery(ctx) {
           }
         }
       } else if (kind === 'water') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.016, 40);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 40);
         if (g) polyBuckets.water.push(g);
       } else if (kind === 'gravel') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.020, 14);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.030, 14);
         if (g) polyBuckets.gravel.push(g);
       } else if (kind === 'asphalt_paddock') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 24);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.040, 24);
         if (g) polyBuckets.asphalt_paddock.push(g);
       } else if (kind === 'building') {
         if (!clearance.isPolyClear(f.outer, 1.3)) continue;
@@ -1048,30 +1147,31 @@ function buildOsmScenery(ctx) {
       }
     } else if (f.line && f.line.length >= 2) {
       if (kind === 'service_road') {
-        const wPts = f.line.map(([x, y]) => toWorld(x, y));
         const rHalf = Math.max(0.12, 2.1 * scale);
-        const lPts = [], rPts = [];
-        for (let k = 0; k < wPts.length; k++) {
-          const p0 = wPts[Math.max(0, k - 1)], p1 = wPts[Math.min(wPts.length - 1, k + 1)];
-          const dx = p1.x - p0.x, dz = p1.z - p0.z, dl = Math.hypot(dx, dz) || 1;
-          const nx = -dz / dl, nz = dx / dl;
-          lPts.push({ x: wPts[k].x - nx * rHalf, z: wPts[k].z - nz * rHalf });
-          rPts.push({ x: wPts[k].x + nx * rHalf, z: wPts[k].z + nz * rHalf });
+        const runs = clipPolylineByClearance(
+          f.line,
+          (x, y) => clearance.asphaltClearance(x, y) > -1.0,
+          2.5,
+          2.0
+        );
+        for (const run of runs) {
+          const smooth = roundPolylineCorners(run, 6.5, 4);
+          const wPts = smooth.map(([x, y]) => toWorld(x, y));
+          const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.035, 0.2, true);
+          if (g) serviceRoadGeos.push(g);
         }
-        const g = buildFlatRibbonGeo(lPts, rPts, () => 0.028, null, false, 0.2);
-        if (g) serviceRoadGeos.push(g);
       } else if (kind === 'barrier') {
-        const runs = [];
-        let cur = [];
-        for (let k = 0; k < f.line.length; k++) {
-          const [bx, by] = f.line[k];
-          if (clearance.asphaltClearance(bx, by) > 0.9) cur.push(toWorld(bx, by));
-          else { if (cur.length >= 2) runs.push(cur); cur = []; }
-        }
-        if (cur.length >= 2) runs.push(cur);
+        const runs = clipPolylineByClearance(
+          f.line,
+          (x, y) => clearance.asphaltClearance(x, y) > 1.0 && clearance.pitClearance(x, y) > 1.4,
+          2.0,
+          3.0
+        );
         const bH = Math.max(0.11, 1.15 * scale), bT = Math.max(0.035, 0.35 * scale);
         for (const run of runs) {
-          const g = buildWallRibbonGeo(run, () => 0.025, bH, bT, barrierColW, null, 0, false);
+          const smooth = roundPolylineCorners(run, 3.5, 3);
+          const wPts = smooth.map(([x, y]) => toWorld(x, y));
+          const g = buildWallRibbonGeo(wPts, () => 0.036, bH, bT, barrierColW, null, 0, false);
           if (g) osmBarrierGeos.push(g);
         }
       }
@@ -1089,8 +1189,8 @@ function buildOsmScenery(ctx) {
   }
   const hasEnoughOsmGravel = polyBuckets.gravel.length >= 3;
   addMergedGround(group, polyBuckets.gravel, gravelMat, 5);
-  addMergedGround(group, polyBuckets.asphalt_paddock, new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), roughness: 0.88, metalness: 0.04 }), 6);
-  addMergedGround(group, serviceRoadGeos, new THREE.MeshStandardMaterial({ color: theme.serviceRoad, roughness: 0.9, metalness: 0.03 }), 7);
+  addMergedGround(group, serviceRoadGeos, new THREE.MeshStandardMaterial({ color: theme.serviceRoad, roughness: 0.9, metalness: 0.03 }), 6);
+  addMergedGround(group, polyBuckets.asphalt_paddock, new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), roughness: 0.88, metalness: 0.04 }), 7);
 
   if (bldgWallGeos.length) {
     group.add(setShadow(new THREE.Mesh(mergeGeos(bldgWallGeos), new THREE.MeshStandardMaterial({
@@ -1125,21 +1225,22 @@ function buildOsmScenery(ctx) {
 }
 
 function buildRoadSurface(ctx) {
-  const { G, T, toWorld, scale, group, N, hw, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
+  const { G, T, toWorld, scale, group, vTrack, hw, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
+  const VN = vTrack.N;
   const trackCols = [-1, -0.5, 0, 0.5, 1];
   const nCols = trackCols.length;
-  const aPos = new Float32Array(N * nCols * 3);
-  const aUv = new Float32Array(N * nCols * 2);
-  const aCol = new Float32Array(N * nCols * 3);
-  const aIdx = new Uint32Array(N * (nCols - 1) * 6);
+  const aPos = new Float32Array(VN * nCols * 3);
+  const aUv = new Float32Array(VN * nCols * 2);
+  const aCol = new Float32Array(VN * nCols * 3);
+  const aIdx = new Uint32Array(VN * (nCols - 1) * 6);
   const leftEdge1 = [], leftEdge2 = [], rightEdge1 = [], rightEdge2 = [];
   const edgeW = Math.max(0.32, G.hw * 0.055);
 
-  for (let i = 0; i < N; i++) {
-    const s = i * G.ds;
-    const cx = G.cx[i], cy = G.cy[i], nx = G.nx[i], ny = G.ny[i];
-    const lineD = G.line[i] || 0;
-    const brakeDark = (G.cn[i] || 0) * 0.14;
+  for (let i = 0; i < VN; i++) {
+    const s = vTrack.s[i];
+    const cx = vTrack.cx[i], cy = vTrack.cy[i], nx = vTrack.nx[i], ny = vTrack.ny[i];
+    const lineD = vTrack.line[i] || 0;
+    const brakeDark = (vTrack.cn[i] || 0) * 0.14;
     for (let c = 0; c < nCols; c++) {
       const dM = trackCols[c] * G.hw;
       const w = toWorld(cx + nx * dM, cy + ny * dM);
@@ -1158,7 +1259,7 @@ function buildRoadSurface(ctx) {
     rightEdge1.push(toWorld(cx + nx * (G.hw - edgeW), cy + ny * (G.hw - edgeW)));
     rightEdge2.push(toWorld(cx + nx * G.hw, cy + ny * G.hw));
 
-    const j = (i + 1) % N;
+    const j = (i + 1) % VN;
     for (let c = 0; c < nCols - 1; c++) {
       const a = i * nCols + c, b = a + 1, c2 = j * nCols + c, d = c2 + 1;
       const base = (i * (nCols - 1) + c) * 6;
@@ -1176,26 +1277,27 @@ function buildRoadSurface(ctx) {
   const trackMesh = new THREE.Mesh(asphaltGeo, new THREE.MeshStandardMaterial({
     map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.035,
     vertexColors: true, roughness: 0.82, metalness: 0.05,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   }));
   trackMesh.receiveShadow = true;
   trackMesh.castShadow = T.id === 'suzuka';
+  trackMesh.renderOrder = 10;
   group.add(trackMesh);
 
-  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(i * G.ds, -G.hw) + 0.008, i => profile.surfaceYAt(i * G.ds, -(G.hw - edgeW)) + 0.008, true);
-  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(i * G.ds, G.hw - edgeW) + 0.008, i => profile.surfaceYAt(i * G.ds, G.hw) + 0.008, true);
-  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; group.add(m); }
-  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; group.add(m); }
+  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.002, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.002, true);
+  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.002, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.002, true);
+  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
+  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
 
   if (T.id === 'suzuka' && profile.overIdx >= 0) {
     const bridgePtsL = [], bridgePtsR = [], bridgeY = [];
-    const spanSteps = Math.ceil(profile.bridgeHalfSpan * N);
+    const spanSteps = Math.ceil(profile.bridgeHalfSpan * VN);
+    const overVi = profile.overIdx * vTrack.sub;
     for (let k = -spanSteps; k <= spanSteps; k++) {
-      const idx = ((profile.overIdx + k) % N + N) % N;
-      const el = profile.elevAt(idx * G.ds);
+      const idx = ((overVi + k) % VN + VN) % VN;
+      const el = profile.elevAt(vTrack.s[idx]);
       if (el <= 0.04) continue;
-      bridgePtsL.push(toWorld(G.cx[idx] - G.nx[idx] * (G.hw + 0.6), G.cy[idx] - G.ny[idx] * (G.hw + 0.6)));
-      bridgePtsR.push(toWorld(G.cx[idx] + G.nx[idx] * (G.hw + 0.6), G.cy[idx] + G.ny[idx] * (G.hw + 0.6)));
+      bridgePtsL.push(toWorld(vTrack.cx[idx] - vTrack.nx[idx] * (G.hw + 0.6), vTrack.cy[idx] - vTrack.ny[idx] * (G.hw + 0.6)));
+      bridgePtsR.push(toWorld(vTrack.cx[idx] + vTrack.nx[idx] * (G.hw + 0.6), vTrack.cy[idx] + vTrack.ny[idx] * (G.hw + 0.6)));
       bridgeY.push(TRACK_Y + el);
     }
     const bridgeWallCol = new THREE.Color(0xcbd5e1);
@@ -1223,66 +1325,212 @@ function buildRoadSurface(ctx) {
 
 function buildPitLane(ctx) {
   const { G, toWorld, scale, group, art, profile, asphaltMap, asphaltBump } = ctx;
-  const pitSteps = Math.max(28, Math.ceil((G.pit.exitEndS - G.pit.entryStartS) / 3.0));
+  const pitSteps = Math.max(48, Math.ceil((G.pit.exitEndS - G.pit.entryStartS) / 1.5));
   const pitCtr = [], pitY = [];
   for (let k = 0; k <= pitSteps; k++) {
     const sRel = G.pit.entryStartS + (G.pit.exitEndS - G.pit.entryStartS) * (k / pitSteps);
-    const pc = pose(G, sRel, pitOffsetAt(G, sRel));
+    const pc = pose(G, sRel, pitRoadCenterD(G, sRel));
     pitCtr.push(toWorld(pc.x, pc.y));
-    pitY.push(TRACK_Y - 0.004 + profile.elevAt(sRel));
+    pitY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
   }
   const pitHalfW = G.pit.halfW * scale;
-  const pitL = [], pitR = [];
-  for (let k = 0; k <= pitSteps; k++) {
-    const p0 = pitCtr[Math.max(0, k - 1)], p1 = pitCtr[Math.min(pitSteps, k + 1)];
-    const dx = p1.x - p0.x, dz = p1.z - p0.z, dl = Math.hypot(dx, dz) || 1;
-    const nx = -dz / dl, nz = dx / dl;
-    pitL.push({ x: pitCtr[k].x - nx * pitHalfW, z: pitCtr[k].z - nz * pitHalfW });
-    pitR.push({ x: pitCtr[k].x + nx * pitHalfW, z: pitCtr[k].z + nz * pitHalfW });
-  }
-  const pitGeo = buildFlatRibbonGeo(pitL, pitR, k => pitY[k], k => pitY[k], false, 0.1);
+  const pitGeo = buildMiterRibbonGeo(pitCtr, pitHalfW, k => pitY[k], 0.1, false);
   if (pitGeo) {
     const pitMesh = new THREE.Mesh(pitGeo, new THREE.MeshStandardMaterial({
       map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.025,
-      color: 0xe4e8ee, roughness: 0.84, metalness: 0.04, side: THREE.DoubleSide,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      color: 0xe4e8ee, roughness: 0.84, metalness: 0.04,
     }));
     pitMesh.receiveShadow = true;
+    pitMesh.renderOrder = 9;
     group.add(pitMesh);
   }
   const pitWallPts = [], pitWallY = [];
-  const pwSteps = Math.max(10, Math.ceil((G.pit.limitEndS - G.pit.limitStartS) / 6));
+  const pwSteps = Math.max(24, Math.ceil((G.pit.limitEndS - G.pit.limitStartS) / 2.5));
   const pitWallD = G.pit.side * (G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5);
   for (let k = 0; k <= pwSteps; k++) {
     const sRel = G.pit.limitStartS + (G.pit.limitEndS - G.pit.limitStartS) * (k / pwSteps);
     const q = pose(G, sRel, pitWallD);
     pitWallPts.push(toWorld(q.x, q.y));
-    pitWallY.push(TRACK_Y + profile.elevAt(sRel));
+    pitWallY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
   }
   const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false);
   if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, makeStdMat(0xffffff, 0.72, 0.1, { vertexColors: true }))));
 
-  const stallGeos = [];
-  for (const sStall of art.pitStalls || []) {
-    const q = pose(G, sStall, G.pit.laneD);
+  // Fast-lane / pit-box divider line
+  const divL = [], divR = [], divY = [];
+  const divHalf = Math.max(0.03, 0.12 * scale);
+  for (let k = 0; k <= pwSteps; k++) {
+    const sRel = G.pit.limitStartS + (G.pit.limitEndS - G.pit.limitStartS) * (k / pwSteps);
+    const q = pose(G, sRel, G.pit.laneD);
     const w = toWorld(q.x, q.y);
-    const g = new THREE.PlaneGeometry(Math.max(0.14, 3.6 * scale), Math.max(0.1, G.pit.halfW * 1.45 * scale));
-    g.rotateX(-Math.PI / 2); g.rotateY(-q.a);
-    g.translate(w.x, TRACK_Y + 0.008 + profile.elevAt(sStall), w.z);
-    stallGeos.push(g);
+    const nx = -Math.sin(q.a), nz = Math.cos(q.a);
+    divL.push({ x: w.x - nx * divHalf, z: w.z - nz * divHalf });
+    divR.push({ x: w.x + nx * divHalf, z: w.z + nz * divHalf });
+    divY.push(TRACK_Y - 0.003 + profile.elevAt(sRel));
   }
-  if (stallGeos.length) {
-    const sm = new THREE.Mesh(mergeGeos(stallGeos), new THREE.MeshStandardMaterial({
-      color: 0xe6e8ec, transparent: true, opacity: 0.38, roughness: 0.8,
-      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+  const divGeo = buildFlatRibbonGeo(divL, divR, k => divY[k], k => divY[k], false, 0.1);
+  if (divGeo) {
+    const divMesh = new THREE.Mesh(divGeo, new THREE.MeshStandardMaterial({
+      color: 0xf4f6f8, roughness: 0.65, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
     }));
-    sm.receiveShadow = true;
-    group.add(sm);
+    divMesh.renderOrder = 12;
+    group.add(divMesh);
   }
+
+  const boxD = G.pit.boxD ?? G.pit.laneD;
+  const boxLen = Math.max(0.18, 5.6 * scale);
+  const boxW = Math.max(0.12, G.pit.halfW * 0.85 * scale);
+  const stripT = Math.max(0.025, 0.22 * scale);
+
+  const padGeo = new THREE.PlaneGeometry(boxLen, boxW);
+  padGeo.rotateX(-Math.PI / 2);
+  padGeo.translate(0, 0.0015, 0);
+
+  const accentParts = [];
+  const frontBarGeo = new THREE.PlaneGeometry(Math.max(0.05, 0.38 * scale), boxW * 0.96);
+  frontBarGeo.rotateX(-Math.PI / 2);
+  frontBarGeo.translate(boxLen * 0.45, 0.0022, 0);
+  accentParts.push(frontBarGeo);
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const cLong = new THREE.PlaneGeometry(boxLen * 0.22, stripT);
+      cLong.rotateX(-Math.PI / 2);
+      cLong.translate(sx * (boxLen * 0.5 - boxLen * 0.11), 0.0022, sz * (boxW * 0.5 - stripT * 0.5));
+      accentParts.push(cLong);
+      const cLat = new THREE.PlaneGeometry(stripT, boxW * 0.28);
+      cLat.rotateX(-Math.PI / 2);
+      cLat.translate(sx * (boxLen * 0.5 - stripT * 0.5), 0.0022, sz * (boxW * 0.5 - boxW * 0.14));
+      accentParts.push(cLat);
+    }
+  }
+  const accentGeo = mergeGeos(accentParts);
+
+  const crewH = Math.max(0.16, 1.75 * scale);
+  const legGeo = new THREE.CylinderGeometry(crewH * 0.08, crewH * 0.09, crewH * 0.42, 6);
+  legGeo.translate(0, crewH * 0.21, 0);
+  const torsoGeo = new THREE.CylinderGeometry(crewH * 0.14, crewH * 0.11, crewH * 0.36, 7);
+  torsoGeo.translate(0, crewH * 0.59, 0);
+  const helmetGeo = new THREE.SphereGeometry(crewH * 0.125, 8, 6);
+  helmetGeo.translate(0, crewH * 0.87, 0);
+  const visorGeo = new THREE.BoxGeometry(crewH * 0.14, crewH * 0.06, crewH * 0.06);
+  visorGeo.translate(0, crewH * 0.87, -G.pit.side * crewH * 0.10);
+  const crewLegMat = makeStdMat(0x1e242c, 0.82, 0.05);
+  const crewVisorMat = makeStdMat(0x10141a, 0.2, 0.4);
+
+  const standH = Math.max(0.18, 1.85 * scale);
+  const armLen = Math.max(0.14, G.pit.halfW * 0.28 * scale);
+  const poleR = Math.max(0.01, 0.04 * scale);
+  const discR = Math.max(0.045, 0.34 * scale);
+  const discT = Math.max(0.015, 0.07 * scale);
+  const standGeo = new THREE.CylinderGeometry(poleR, poleR * 1.3, standH, 6);
+  standGeo.translate(0, standH * 0.5, 0);
+  const armGeo = new THREE.CylinderGeometry(poleR * 0.85, poleR * 0.85, armLen, 6);
+  armGeo.translate(0, armLen * 0.5, 0);
+  const discGeo = new THREE.CylinderGeometry(discR, discR, discT * 1.15, 14);
+  discGeo.rotateZ(Math.PI / 2);
+  discGeo.translate(0, armLen, 0);
+  const trimGeo = new THREE.CylinderGeometry(discR * 1.24, discR * 1.24, discT * 0.72, 14);
+  trimGeo.rotateZ(Math.PI / 2);
+  trimGeo.translate(0, armLen, 0);
+  const standMat = makeStdMat(0x2d343f, 0.55, 0.45);
+
+  const crewD = boxD + G.pit.side * (G.pit.halfW * 0.44);
+  const lolliD = boxD + G.pit.side * (G.pit.halfW * 0.28);
+  const lolliDownAngle = -G.pit.side * (Math.PI * 0.52);
+  const crewBobAmp = Math.max(0.015, 0.08 * scale);
+  const pitStalls = [];
+
+  for (let slot = 0; slot < 10; slot++) {
+    const sStall = G.pit.stalls[slot] ?? art.pitStalls?.[slot] ?? 0;
+    const defTeam = LIV.open[slot % LIV.open.length];
+    const c1 = defTeam[0], c2 = defTeam[1];
+
+    const padMat = new THREE.MeshStandardMaterial({
+      color: c1, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: c2, roughness: 0.55, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    });
+    const suitMat = makeStdMat(c1, 0.7, 0.08);
+    const helmetMat = makeStdMat(c2, 0.32, 0.2);
+    const lollipopDiscMat = new THREE.MeshStandardMaterial({
+      color: c2, emissive: c2, emissiveIntensity: 0.28, roughness: 0.35, metalness: 0.08,
+    });
+    const lollipopTrimMat = makeStdMat(c1, 0.4, 0.15);
+
+    const q = pose(G, sStall, boxD);
+    const w = toWorld(q.x, q.y);
+    const stallGroup = new THREE.Group();
+    const padMesh = new THREE.Mesh(padGeo, padMat);
+    padMesh.receiveShadow = true;
+    padMesh.renderOrder = 11;
+    stallGroup.add(padMesh);
+    if (accentGeo) {
+      const accentMesh = new THREE.Mesh(accentGeo, accentMat);
+      accentMesh.receiveShadow = true;
+      accentMesh.renderOrder = 12;
+      stallGroup.add(accentMesh);
+    }
+    stallGroup.position.set(w.x, TRACK_Y - 0.005 + profile.elevAt(sStall), w.z);
+    stallGroup.rotation.y = -q.a;
+    group.add(stallGroup);
+
+    const crew = [];
+    for (const sOff of [-1.5, 0, 1.5]) {
+      const qc = pose(G, sStall + sOff, crewD);
+      const wc = toWorld(qc.x, qc.y);
+      const baseY = TRACK_Y - 0.005 + profile.elevAt(sStall + sOff);
+      const fig = new THREE.Group();
+      fig.add(setShadow(new THREE.Mesh(legGeo, crewLegMat)));
+      fig.add(setShadow(new THREE.Mesh(torsoGeo, suitMat)));
+      fig.add(setShadow(new THREE.Mesh(helmetGeo, helmetMat)));
+      fig.add(new THREE.Mesh(visorGeo, crewVisorMat));
+      fig.position.set(wc.x, baseY, wc.z);
+      fig.rotation.y = -qc.a;
+      group.add(fig);
+      crew.push({ group: fig, baseY });
+    }
+
+    const lolliS = sStall + 2.9;
+    const ql = pose(G, lolliS, lolliD);
+    const wl = toWorld(ql.x, ql.y);
+    const lolliGroup = new THREE.Group();
+    lolliGroup.add(setShadow(new THREE.Mesh(standGeo, standMat)));
+    const lollipopPivot = new THREE.Group();
+    lollipopPivot.position.set(0, standH * 0.92, 0);
+    lollipopPivot.add(setShadow(new THREE.Mesh(armGeo, standMat)));
+    lollipopPivot.add(new THREE.Mesh(trimGeo, lollipopTrimMat));
+    lollipopPivot.add(new THREE.Mesh(discGeo, lollipopDiscMat));
+    lolliGroup.add(lollipopPivot);
+    lolliGroup.position.set(wl.x, TRACK_Y + profile.elevAt(lolliS), wl.z);
+    lolliGroup.rotation.y = -ql.a;
+    group.add(lolliGroup);
+
+    pitStalls.push({
+      slot,
+      sStall,
+      padMat,
+      accentMat,
+      suitMat,
+      helmetMat,
+      lollipopPivot,
+      lollipopDiscMat,
+      lollipopTrimMat,
+      lolliDownAngle,
+      crew,
+      crewBobAmp,
+    });
+  }
+
+  return pitStalls;
 }
 
 function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
-  const { G, toWorld, scale, group, theme, art, N, isOval, isStreet, profile, clearance, gravelMat } = ctx;
+  const { G, toWorld, scale, group, theme, art, N, vTrack, isOval, isStreet, profile, clearance, gravelMat } = ctx;
+  const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
   const kerbH = Math.max(0.035, 0.16 * scale), kerbHalfW = Math.max(0.05, Math.min(0.45, 0.62 * scale));
@@ -1298,15 +1546,14 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       if (!active[i]) { i++; continue; }
       const runPts = [], runY = [];
       let j = i;
-      while (j < N && active[j]) {
+      while (j < N && active[j]) j++;
+      const endK = j * sub;
+      for (let k = i * sub; k <= endK; k++) {
+        const vi = k % VN;
         const dM = side * kerbOffset;
-        runPts.push(toWorld(G.cx[j] + G.nx[j] * dM, G.cy[j] + G.ny[j] * dM));
-        runY.push(profile.surfaceYAt(j * G.ds, side * G.hw) - 0.005);
-        j++;
+        runPts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
+        runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw) - 0.005);
       }
-      const endIdx = j % N;
-      runPts.push(toWorld(G.cx[endIdx] + G.nx[endIdx] * side * kerbOffset, G.cy[endIdx] + G.ny[endIdx] * side * kerbOffset));
-      runY.push(profile.surfaceYAt(endIdx * G.ds, side * G.hw) - 0.005);
       if (runPts.length >= 2) {
         const kg = buildWallRibbonGeo(runPts, k => runY[k], kerbH, kerbHalfW, kerbColA, kerbColB, Math.max(0.18, 2.4 * scale), false);
         if (kg) kerbGeos.push(kg);
@@ -1332,12 +1579,14 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       if (!active[i]) { i++; continue; }
       const lP = [], rP = [], ys = [];
       let j = i;
-      while (j < N && active[j]) {
-        const pIn = toWorld(G.cx[j] + G.nx[j] * side * (G.hw + 0.8), G.cy[j] + G.ny[j] * side * (G.hw + 0.8));
-        const pOut = toWorld(G.cx[j] + G.nx[j] * side * (G.hw * 2.15), G.cy[j] + G.ny[j] * side * (G.hw * 2.15));
+      while (j < N && active[j]) j++;
+      const endK = Math.min(VN - 1, j * sub - 1);
+      for (let k = i * sub; k <= endK; k++) {
+        const vi = k % VN;
+        const pIn = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw + 0.8), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw + 0.8));
+        const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 2.15), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 2.15));
         if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
-        ys.push(0.032 + profile.elevAt(j * G.ds));
-        j++;
+        ys.push(0.046 + profile.elevAt(vTrack.s[vi]));
       }
       if (lP.length >= 2) {
         const rg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 0.12);
@@ -1347,8 +1596,9 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     }
   }
   if (runoffGeos.length) {
-    const rm = new THREE.Mesh(mergeGeos(runoffGeos), new THREE.MeshStandardMaterial({ color: theme.runoff, roughness: 0.9, metalness: 0.03 }));
+    const rm = new THREE.Mesh(mergeGeos(runoffGeos), new THREE.MeshStandardMaterial({ color: theme.runoff, roughness: 0.9, metalness: 0.03, depthWrite: false }));
     rm.receiveShadow = true;
+    rm.renderOrder = 8;
     group.add(rm);
   }
 
@@ -1370,12 +1620,14 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
         if (!ok[i]) { i++; continue; }
         const lP = [], rP = [], ys = [];
         let j = i;
-        while (j < N && ok[j]) {
-          const pIn = toWorld(G.cx[j] + G.nx[j] * side * (G.hw * 1.45), G.cy[j] + G.ny[j] * side * (G.hw * 1.45));
-          const pOut = toWorld(G.cx[j] + G.nx[j] * side * (G.hw * 3.0), G.cy[j] + G.ny[j] * side * (G.hw * 3.0));
+        while (j < N && ok[j]) j++;
+        const endK = Math.min(VN - 1, j * sub - 1);
+        for (let k = i * sub; k <= endK; k++) {
+          const vi = k % VN;
+          const pIn = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 1.45), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 1.45));
+          const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 3.0), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 3.0));
           if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
-          ys.push(0.024 + profile.elevAt(j * G.ds));
-          j++;
+          ys.push(0.030 + profile.elevAt(vTrack.s[vi]));
         }
         if (lP.length >= 2) {
           const gg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 0.14);
@@ -1389,7 +1641,8 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
 }
 
 function buildSafetyBarriers(ctx, osmBarrierGeos) {
-  const { G, toWorld, scale, group, theme, N, isOval, isStreet, profile } = ctx;
+  const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance } = ctx;
+  const VN = vTrack.N, sub = vTrack.sub;
   const trackWallGeos = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale), wallThick = Math.max(0.035, 0.36 * scale);
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
@@ -1397,10 +1650,10 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
       const pts = [], ys = [];
-      for (let i = 0; i < N; i++) {
-        const dM = side * (side > 0 ? G.wallPos[i] : G.wallNeg[i]);
-        pts.push(toWorld(G.cx[i] + G.nx[i] * dM, G.cy[i] + G.ny[i] * dM));
-        ys.push(profile.surfaceYAt(i * G.ds, side * G.hw));
+      for (let vi = 0; vi < VN; vi++) {
+        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        pts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
+        ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, null, 0, true);
       if (g) trackWallGeos.push(g);
@@ -1411,11 +1664,16 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       if (!condFn(i)) { i++; continue; }
       const pts = [], ys = [];
       let j = i;
-      while (j < N && condFn(j)) {
-        const dM = side * (side > 0 ? G.wallPos[j] : G.wallNeg[j]);
-        pts.push(toWorld(G.cx[j] + G.nx[j] * dM, G.cy[j] + G.ny[j] * dM));
-        ys.push(profile.surfaceYAt(j * G.ds, side * G.hw));
-        j++;
+      while (j < N && condFn(j)) j++;
+      const endK = Math.min(VN - 1, j * sub - 1);
+      for (let k = i * sub; k <= endK; k++) {
+        const vi = k % VN;
+        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+        const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+        if (clearance.pitClearance(wx, wy) <= 1.4) continue;
+        pts.push(toWorld(wx, wy));
+        ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       if (pts.length >= 2) {
         const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false);
@@ -1451,18 +1709,19 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   const sfGeo = new THREE.PlaneGeometry(Math.max(0.28, 2.2 * scale), hw * 1.96);
   sfGeo.rotateX(-Math.PI / 2);
   const sfStrip = new THREE.Mesh(sfGeo, new THREE.MeshStandardMaterial({
-    map: createCheckerTexture(), roughness: 0.72, metalness: 0.04,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    map: createCheckerTexture(), roughness: 0.72, metalness: 0.04, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   }));
   sfStrip.rotation.y = -sfPose.a;
-  sfStrip.position.set(sfWorld.x, sfY + 0.012, sfWorld.z);
+  sfStrip.position.set(sfWorld.x, sfY + 0.0025, sfWorld.z);
   sfStrip.receiveShadow = true;
+  sfStrip.renderOrder = 13;
   group.add(sfStrip);
 
   const gridGeos = [];
   const lineT = Math.max(0.025, 0.22 * scale), boxW = Math.max(0.16, 2.1 * scale), boxL = Math.max(0.22, 2.6 * scale);
   for (const gb of art.gridBoxes || []) {
-    const q = pose(G, gb.s, gb.d), w = toWorld(q.x, q.y), gy = profile.surfaceYAt(gb.s, gb.d) + 0.011;
+    const q = pose(G, gb.s, gb.d), w = toWorld(q.x, q.y), gy = profile.surfaceYAt(gb.s, gb.d) + 0.002;
     const fb = new THREE.PlaneGeometry(lineT, boxW);
     fb.rotateX(-Math.PI / 2); fb.translate(boxL * 0.4, 0, 0); fb.rotateY(-q.a); fb.translate(w.x, gy, w.z);
     gridGeos.push(fb);
@@ -1472,21 +1731,21 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       gridGeos.push(sb);
     }
   }
-  if (gridGeos.length) { const gm = new THREE.Mesh(mergeGeos(gridGeos), whitePaintMat); gm.receiveShadow = true; group.add(gm); }
+  if (gridGeos.length) { const gm = new THREE.Mesh(mergeGeos(gridGeos), whitePaintMat); gm.receiveShadow = true; gm.renderOrder = 12; group.add(gm); }
 
   const secGeos = [];
   for (const secS of art.sectors || []) {
     const q = pose(G, secS, 0), w = toWorld(q.x, q.y);
     const sg = new THREE.PlaneGeometry(Math.max(0.05, 0.45 * scale), hw * 1.92);
-    sg.rotateX(-Math.PI / 2); sg.rotateY(-q.a); sg.translate(w.x, profile.surfaceYAt(secS, 0) + 0.011, w.z);
+    sg.rotateX(-Math.PI / 2); sg.rotateY(-q.a); sg.translate(w.x, profile.surfaceYAt(secS, 0) + 0.0025, w.z);
     secGeos.push(sg);
   }
   if (secGeos.length) {
     const sm = new THREE.Mesh(mergeGeos(secGeos), new THREE.MeshStandardMaterial({
-      color: 0xf5c518, transparent: true, opacity: 0.65, roughness: 0.7,
-      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+      color: 0xf5c518, transparent: true, opacity: 0.65, roughness: 0.7, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
     }));
-    sm.receiveShadow = true; group.add(sm);
+    sm.receiveShadow = true; sm.renderOrder = 13; group.add(sm);
   }
 
   if (T.drsZones && T.drsZones.length) {
@@ -1494,15 +1753,15 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     for (const z of T.drsZones) {
       const q = pose(G, z.start * G.L, 0), w = toWorld(q.x, q.y);
       const dg = new THREE.PlaneGeometry(Math.max(0.08, 0.7 * scale), hw * 1.92);
-      dg.rotateX(-Math.PI / 2); dg.rotateY(-q.a); dg.translate(w.x, profile.surfaceYAt(z.start * G.L, 0) + 0.012, w.z);
+      dg.rotateX(-Math.PI / 2); dg.rotateY(-q.a); dg.translate(w.x, profile.surfaceYAt(z.start * G.L, 0) + 0.0025, w.z);
       drsGeos.push(dg);
     }
     if (drsGeos.length) {
       const dm = new THREE.Mesh(mergeGeos(drsGeos), new THREE.MeshStandardMaterial({
-        color: 0x35c27a, emissive: 0x1a6b42, emissiveIntensity: 0.35, roughness: 0.6,
-        polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+        color: 0x35c27a, emissive: 0x1a6b42, emissiveIntensity: 0.35, roughness: 0.6, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
       }));
-      dm.receiveShadow = true; group.add(dm);
+      dm.receiveShadow = true; dm.renderOrder = 14; group.add(dm);
     }
   }
 
@@ -1554,6 +1813,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     for (const b of osmBuildingsBox) if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
     return false;
   };
+  const bayTrimMats = [];
   const gar = findFallbackGarage(G, clearance, overlapsBuilding);
   if (gar) {
     const gw = toWorld(gar.pose.x, gar.pose.y);
@@ -1563,10 +1823,23 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     addBox(garGroup, gLen * 1.03, gH * 0.14, gDep * 1.15, makeStdMat(0xe8ecf0, 0.52, 0.12), 0, gH * 1.02, -G.pit.side * gDep * 0.08);
     const bayMat = new THREE.MeshStandardMaterial({ color: 0xffe4a8, emissive: 0xffc864, emissiveIntensity: 1.65, roughness: 0.35 });
     const bayFaceZ = -G.pit.side * (gDep * 0.5 + 0.015);
-    for (let b = 0; b < 6; b++) {
-      const bay = new THREE.Mesh(new THREE.BoxGeometry((gLen / 6) * 0.66, gH * 0.52, 0.04), bayMat);
-      bay.position.set(((b + 0.5) / 6 - 0.5) * gLen * 0.88, gH * 0.28, bayFaceZ);
+    const baySlotW = gar.aligned
+      ? Math.min(gLen / 10, Math.abs(((G.pit.stalls[1] ?? 0) - (G.pit.stalls[0] ?? 0)) * scale) || gLen / 10)
+      : gLen / 10;
+    const bayGeo = new THREE.BoxGeometry(baySlotW * 0.68, gH * 0.50, 0.04);
+    const fasciaGeo = new THREE.BoxGeometry(baySlotW * 0.82, gH * 0.16, 0.06);
+    for (let b = 0; b < 10; b++) {
+      const bayX = gar.aligned
+        ? Math.max(-gLen * 0.46, Math.min(gLen * 0.46, (G.pit.stalls[b] ?? 0) * scale))
+        : ((b + 0.5) / 10 - 0.5) * gLen * 0.90;
+      const bay = new THREE.Mesh(bayGeo, bayMat);
+      bay.position.set(bayX, gH * 0.27, bayFaceZ);
       garGroup.add(bay);
+      const trimMat = makeStdMat(LIV.open[b % LIV.open.length][0], 0.45, 0.15);
+      bayTrimMats.push(trimMat);
+      const fascia = new THREE.Mesh(fasciaGeo, trimMat);
+      fascia.position.set(bayX, gH * 0.66, bayFaceZ);
+      garGroup.add(fascia);
     }
     garGroup.position.set(gw.x, 0.02, gw.z); garGroup.rotation.y = -gar.pose.a; group.add(garGroup);
   }
@@ -1589,12 +1862,15 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     }
   }
 
-  return (count) => {
-    for (let i = 0; i < startLightMats.length; i++) {
-      const on = i < count;
-      startLightMats[i].color.setHex(on ? 0xff3b28 : 0x3b0d0d);
-      startLightMats[i].emissiveIntensity = on ? 3.5 : 0.1;
-    }
+  return {
+    setStartLights(count) {
+      for (let i = 0; i < startLightMats.length; i++) {
+        const on = i < count;
+        startLightMats[i].color.setHex(on ? 0xff3b28 : 0x3b0d0d);
+        startLightMats[i].emissiveIntensity = on ? 3.5 : 0.1;
+      }
+    },
+    bayTrimMats,
   };
 }
 
@@ -1669,28 +1945,90 @@ export function buildTrackScene(G, T, toWorld, scale) {
   };
 
   const { map: grassTex } = createGrassTextures(theme, isStreet);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(520, 520), new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.94, metalness: 0.02 }));
-  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), new THREE.MeshStandardMaterial({
+    map: grassTex, roughness: 0.94, metalness: 0.02,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+  }));
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.renderOrder = 0;
   group.add(ground);
 
+  const vTrack = buildVisualTrackSamples(G, 2.0);
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   const ctx = {
     G, T, toWorld, scale, group, theme, envCache, art,
-    N: G.N, hw: G.hw * scale,
+    N: G.N, vTrack, hw: G.hw * scale,
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground,
     asphaltMap, asphaltBump,
     gravelMat: new THREE.MeshStandardMaterial({ map: createGravelTexture(theme), roughness: 0.96, metalness: 0 }),
-    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
+    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1 }),
   };
 
   const { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
   buildRoadSurface(ctx);
-  buildPitLane(ctx);
+  const pitStalls = buildPitLane(ctx);
   buildKerbsAndRunoff(ctx, hasEnoughOsmGravel);
   buildSafetyBarriers(ctx, osmBarrierGeos);
-  const setStartLights = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
+  const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
+
+  function setPitTeams(cars) {
+    if (!cars) return;
+    for (let slot = 0; slot < pitStalls.length; slot++) {
+      const car = (Array.isArray(cars) ? cars.find(c => c && c.id === slot) : null) ?? cars[slot];
+      if (!car) continue;
+      const st = pitStalls[slot];
+      if (car.c1) {
+        st.padMat.color.set(car.c1);
+        st.suitMat.color.set(car.c1);
+        st.lollipopTrimMat.color.set(car.c1);
+        if (bayTrimMats[slot]) bayTrimMats[slot].color.set(car.c1);
+      }
+      if (car.c2) {
+        st.accentMat.color.set(car.c2);
+        st.helmetMat.color.set(car.c2);
+        st.lollipopDiscMat.color.set(car.c2);
+        st.lollipopDiscMat.emissive.set(car.c2);
+      }
+    }
+  }
+
+  let lastCrewTime = null;
+  function updatePitCrew(cars, timeSec = 0) {
+    const dt = (lastCrewTime === null || timeSec < lastCrewTime) ? 0.05 : Math.max(0.016, Math.min(0.15, timeSec - lastCrewTime));
+    lastCrewTime = timeSec;
+    const pivotAlpha = 1 - Math.exp(-10 * dt);
+    const crewAlpha = 1 - Math.exp(-14 * dt);
+    const list = Array.isArray(cars) ? cars : [];
+
+    for (let slot = 0; slot < pitStalls.length; slot++) {
+      const st = pitStalls[slot];
+      let stopping = false;
+      let servicing = false;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || (c.id % 10) !== slot) continue;
+        if (c.pitState === 'box') {
+          stopping = true;
+          servicing = true;
+          break;
+        }
+        if (c.pitState === 'lane') {
+          const dist = st.sStall - profile.sRelOf(c.s || 0);
+          if (dist >= -2 && dist <= 30) stopping = true;
+        }
+      }
+      const targetRot = stopping ? st.lolliDownAngle : 0;
+      st.lollipopPivot.rotation.x += (targetRot - st.lollipopPivot.rotation.x) * pivotAlpha;
+      for (let k = 0; k < st.crew.length; k++) {
+        const cr = st.crew[k];
+        const targetY = servicing
+          ? cr.baseY + Math.abs(Math.sin(timeSec * 9.0 + slot * 1.3 + k * 2.1)) * st.crewBobAmp
+          : cr.baseY;
+        cr.group.position.y += (targetY - cr.group.position.y) * crewAlpha;
+      }
+    }
+  }
 
   return {
     group,
@@ -1699,6 +2037,8 @@ export function buildTrackScene(G, T, toWorld, scale) {
     bankAt: profile.bankAt,
     surfaceYAt: profile.surfaceYAt,
     setStartLights,
+    setPitTeams,
+    updatePitCrew,
     update(timeSec) {
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
     },

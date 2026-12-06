@@ -5,6 +5,7 @@ import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { drawCar, drawCarDot } from './render-art.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildTrackScene } from './models3d.js';
+import { computeShadowFrustum } from './track3d-math.js';
 
 export { drawCar };
 
@@ -40,16 +41,42 @@ function disposeObject(obj) {
   });
 }
 
-// Procedural golden-hour sky-dome IBL baked via PMREMGenerator for crisp clearcoat/metal/glass reflections
-function createSkyEnvMap(renderer) {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const envScene = new THREE.Scene();
-  const skyGeo = new THREE.SphereGeometry(60, 24, 16);
-  const sunDir = new THREE.Vector3(SUN.dx, 0.92, SUN.dy).normalize();
-  const skyMat = new THREE.ShaderMaterial({
+const SKY_PALETTES = {
+  med: {
+    zenith: 0x2666b8, midSky: 0x62a4e4, horizon: 0xf7dfbd, ground: 0x7a8a56, sunColor: 0xfff3d6,
+  },
+  coastal: {
+    zenith: 0x2b74c8, midSky: 0x6fb4ea, horizon: 0xe6eff6, ground: 0x6f7f78, sunColor: 0xfff7e6,
+  },
+  speedway: {
+    zenith: 0x2462b5, midSky: 0x63a6e6, horizon: 0xebe4d4, ground: 0x5c7d48, sunColor: 0xfff4dc,
+  },
+  lush: {
+    zenith: 0x2a66b6, midSky: 0x6baae2, horizon: 0xe2eaf2, ground: 0x557544, sunColor: 0xfff5e0,
+  },
+};
+
+function skyPaletteKey(T) {
+  const id = String(T?.id || '').toLowerCase();
+  if (id === 'monza' || id === 'monaco' || id === 'southgarda') return 'med';
+  if (id === 'longbeach') return 'coastal';
+  if (id === 'daytona' || id === 'daytonarc' || id === 'talladega' || id === 'indy' || id === 'bristol' || id === 'iowa' || id === 'martinsville' || id === 'sebring') return 'speedway';
+  return 'lush';
+}
+
+function createSkyMaterial(sunDir, palette) {
+  return new THREE.ShaderMaterial({
     side: THREE.BackSide,
-    uniforms: { uSunDir: { value: sunDir } },
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: sunDir.clone() },
+      uZenith: { value: new THREE.Color(palette.zenith) },
+      uMidSky: { value: new THREE.Color(palette.midSky) },
+      uHorizon: { value: new THREE.Color(palette.horizon) },
+      uGround: { value: new THREE.Color(palette.ground) },
+      uSunCol: { value: new THREE.Color(palette.sunColor) },
+    },
     vertexShader: `
       varying vec3 vDir;
       void main() {
@@ -59,23 +86,60 @@ function createSkyEnvMap(renderer) {
     `,
     fragmentShader: `
       uniform vec3 uSunDir;
+      uniform vec3 uZenith;
+      uniform vec3 uMidSky;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      uniform vec3 uSunCol;
       varying vec3 vDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
-        vec3 zenith = vec3(0.24, 0.54, 0.92);
-        vec3 horizon = vec3(1.0, 0.88, 0.72);
-        vec3 ground = vec3(0.32, 0.42, 0.28);
+        vec3 skyCol = mix(uHorizon, uMidSky, smoothstep(0.0, 0.24, max(0.0, h)));
+        skyCol = mix(skyCol, uZenith, smoothstep(0.18, 0.85, max(0.0, h)));
         vec3 col = h >= 0.0
-          ? mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.55))
-          : mix(horizon * 0.72, ground, pow(clamp(-h, 0.0, 1.0), 0.45));
+          ? skyCol
+          : mix(uHorizon * 0.82, uGround, pow(clamp(-h, 0.0, 1.0), 0.45));
+
+        if (h > 0.01) {
+          vec2 uv = d.xz / (h + 0.18) * 1.15;
+          float n = vnoise(uv) * 0.55 + vnoise(uv * 2.3 + 7.1) * 0.30 + vnoise(uv * 4.8 + 13.7) * 0.15;
+          float cloud = smoothstep(0.56, 0.80, n) * smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.65, 0.98, h));
+          col = mix(col, mix(uSunCol, vec3(1.0), 0.45), cloud * 0.38);
+        }
+
         float sunAmt = max(dot(d, uSunDir), 0.0);
-        col += vec3(1.0, 0.86, 0.62) * pow(sunAmt, 14.0) * 0.85;
-        col += vec3(1.0, 0.97, 0.88) * pow(sunAmt, 180.0) * 3.0;
+        col += uSunCol * pow(sunAmt, 12.0) * 0.42;
+        col += uSunCol * pow(sunAmt, 220.0) * 2.4;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
+}
+
+// Procedural sky-dome IBL baked via PMREMGenerator for crisp clearcoat/metal/glass reflections
+function createSkyEnvMap(renderer, sunDir, palette) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(60, 24, 16);
+  const skyMat = createSkyMaterial(sunDir, palette);
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
   const rt = pmrem.fromScene(envScene, 0.025);
   skyGeo.dispose();
@@ -93,24 +157,41 @@ export function makeView(cv) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x6d9756);
-  const envRT = createSkyEnvMap(renderer);
-  scene.environment = envRT.texture;
+  const sunDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
+  const defaultSkyPal = SKY_PALETTES.lush;
+  scene.background = new THREE.Color(defaultSkyPal.horizon);
+  scene.fog = new THREE.Fog(defaultSkyPal.horizon, 260, 1150);
+
+  const envCache = new Map();
+  const getEnvRT = key => {
+    let rt = envCache.get(key);
+    if (!rt) {
+      rt = createSkyEnvMap(renderer, sunDir, SKY_PALETTES[key] || defaultSkyPal);
+      envCache.set(key, rt);
+    }
+    return rt;
+  };
+  scene.environment = getEnvRT('lush').texture;
   scene.environmentIntensity = 0.55;
+
+  const skyMat = createSkyMaterial(sunDir, defaultSkyPal);
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 20), skyMat);
+  skyMesh.frustumCulled = false;
+  skyMesh.renderOrder = -1000;
+  scene.add(skyMesh);
 
   // Golden-hour 3-point daylight rig aligned with SUN = { dx: 0.65, dy: 0.76 }
   const hemi = new THREE.HemisphereLight(0x9acfff, 0x34482c, 0.52);
   scene.add(hemi);
 
-  const sunDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
   const sun = new THREE.DirectionalLight(0xffedd0, 3.1);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 10;
-  sun.shadow.camera.far = 340;
-  sun.shadow.bias = -0.0003;
-  sun.shadow.normalBias = 0.028;
-  sun.shadow.radius = 2.6;
+  sun.shadow.camera.near = 25;
+  sun.shadow.camera.far = 145;
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.014;
+  sun.shadow.radius = 2.0;
   scene.add(sun);
   scene.add(sun.target);
 
@@ -118,7 +199,14 @@ export function makeView(cv) {
   rim.position.set(-70, 38, -60);
   scene.add(rim);
 
-  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 1, 600);
+  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 25, 420);
+  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
+  let camMode = 'iso';
+  try {
+    if (new URLSearchParams(location.search).get('cam') === 'ground') camMode = 'ground';
+  } catch { }
+  let activeCamera = camMode === 'ground' ? perspCamera : camera;
+  let shadowExtent = 0;
   const camOffset = new THREE.Vector3(
     Math.sin(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST,
     Math.sin(ELEVATION) * CAM_DIST,
@@ -134,12 +222,14 @@ export function makeView(cv) {
   let G = null, T = null, W = 1, H = 1, dpr = 1;
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
   let trackObj = null, trackGroup = null;
+  let pitTeamKey = '';
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
   let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
+  let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
   let drag = null, miniRect = null;
   let calm = false;
   try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
@@ -164,8 +254,8 @@ export function makeView(cv) {
     c.width = c.height = 64;
     const g = c.getContext('2d');
     const gr = g.createRadialGradient(32, 32, 4, 32, 32, 30);
-    gr.addColorStop(0, 'rgba(10,12,16,0.52)');
-    gr.addColorStop(0.65, 'rgba(10,12,16,0.22)');
+    gr.addColorStop(0, 'rgba(10,12,16,0.34)');
+    gr.addColorStop(0.65, 'rgba(10,12,16,0.14)');
     gr.addColorStop(1, 'rgba(10,12,16,0)');
     g.fillStyle = gr;
     g.fillRect(0, 0, 64, 64);
@@ -173,21 +263,18 @@ export function makeView(cv) {
   })();
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex, transparent: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
   const skidMat = new THREE.MeshBasicMaterial({
     color: 0x0d0e11, transparent: true, opacity: 0.48, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
   const scorchMat = new THREE.MeshBasicMaterial({
     color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
 
   const projVec = new THREE.Vector3();
-  const sunRight = new THREE.Vector3();
-  const sunUp = new THREE.Vector3();
-  const lightOrigin = new THREE.Vector3();
 
   function surfaceYAt(s, d = 0) {
     return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
@@ -211,7 +298,7 @@ export function makeView(cv) {
     if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
       return { x: c.x, y: c.y, a: c.theta };
     }
-    if (c.pitT > 0 && G && G.pit) return pose(G, G.pit.stalls[c.id % 10], G.pit.laneD);
+    if (c.pitT > 0 && G && G.pit) return pose(G, G.pit.stalls[c.id % 10], G.pit.boxD ?? G.pit.laneD);
     return G ? pose(G, c.s, c.d) : { x: 0, y: 0, a: 0 };
   }
 
@@ -238,7 +325,7 @@ export function makeView(cv) {
 
   function resetCam() {
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
-    cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false;
+    cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false; lookDirInit = false;
   }
 
   function setFollow(on) {
@@ -253,12 +340,12 @@ export function makeView(cv) {
       targetZoom = Math.max(targetZoom, wantFollowZoom());
       if (calm) cam.zoom = targetZoom;
     }
-    if (!cam.follow) focusInit = false;
+    if (!cam.follow) { focusInit = false; lookDirInit = false; }
   }
 
   function setTarget(id) { cam.targetId = id || 0; }
   function cutTo(id) {
-    if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; }
+    if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; lookDirInit = false; }
     setFollow(true);
   }
 
@@ -318,7 +405,7 @@ export function makeView(cv) {
           const mx = (px - miniRect.mox) / miniRect.mk;
           const my = (py - miniRect.moy) / miniRect.mk;
           const w = toWorld(mx, my);
-          cam.follow = false; focusInit = false; targetZoom = cam.zoom;
+          cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
           cam.panX = w.x; cam.panY = w.z;
         }
         return;
@@ -330,7 +417,7 @@ export function makeView(cv) {
 
   cv.addEventListener('pointermove', e => {
     if (!drag) return;
-    cam.follow = false; focusInit = false; targetZoom = cam.zoom;
+    cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
     const off = screenToGroundOffset(e.clientX - drag.x, e.clientY - drag.y, cam.zoom);
     cam.panX = drag.px - off.wx;
     cam.panY = drag.py - off.wz;
@@ -375,17 +462,29 @@ export function makeView(cv) {
     scale = WORLD_SPAN / span;
 
     if (trackGroup) { scene.remove(trackGroup); disposeObject(trackGroup); trackGroup = null; trackObj = null; }
+    pitTeamKey = '';
     clearCars();
     resetFx();
 
     const theme = themeFor(T);
-    scene.background.set(theme.bg);
+    const skyKey = skyPaletteKey(T);
+    const skyPal = SKY_PALETTES[skyKey] || defaultSkyPal;
+    scene.background.setHex(skyPal.horizon);
+    scene.fog.color.setHex(skyPal.horizon);
+    scene.environment = getEnvRT(skyKey).texture;
+    skyMat.uniforms.uZenith.value.setHex(skyPal.zenith);
+    skyMat.uniforms.uMidSky.value.setHex(skyPal.midSky);
+    skyMat.uniforms.uHorizon.value.setHex(skyPal.horizon);
+    skyMat.uniforms.uGround.value.setHex(skyPal.ground);
+    skyMat.uniforms.uSunCol.value.setHex(skyPal.sunColor);
+
     hemi.groundColor.set(theme.grass);
     // Warm Mediterranean sun vs crisp afternoon sun
     const isMed = T.id === 'monza' || T.id === 'monaco' || T.id === 'southgarda';
     sun.color.setHex(isMed ? 0xffe4b5 : 0xffefd2);
     sun.intensity = isMed ? 3.2 : 3.0;
     hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
+    shadowExtent = 0;
 
     trackObj = buildTrackScene(G, T, (x, y) => ({ x: (x - cx0) * scale, y: 0, z: (y - cy0) * scale }), scale);
     trackGroup = trackObj.group || trackObj;
@@ -395,7 +494,7 @@ export function makeView(cv) {
 
   function layout() {
     if (!G) return;
-    focusInit = false;
+    focusInit = false; lookDirInit = false;
     const fig = cv.parentElement || cv;
     W = Math.max(1, fig.clientWidth);
     H = Math.max(1, fig.clientHeight);
@@ -444,7 +543,7 @@ export function makeView(cv) {
   }
 
   function addMark(m) {
-    if (marks.length >= 500) {
+    if (marks.length >= 900) {
       const old = marks.shift();
       fxGroup.remove(old.mesh);
     }
@@ -456,11 +555,13 @@ export function makeView(cv) {
       mesh = new THREE.Mesh(skidGeo, skidMat);
       mesh.rotation.y = -(m.a ?? q.a);
       mesh.scale.set(Math.max(0.14, m.len * scale * 1.9), 1, Math.max(0.07, m.w * scale * 1.4));
-      mesh.position.set(w.x, w.y + 0.014, w.z);
+      mesh.position.set(w.x, w.y + 0.003, w.z);
+      mesh.renderOrder = 16;
     } else {
       mesh = new THREE.Mesh(scorchGeo, scorchMat);
       mesh.scale.setScalar(Math.max(0.22, m.r * scale));
-      mesh.position.set(w.x, w.y + 0.016, w.z);
+      mesh.position.set(w.x, w.y + 0.0032, w.z);
+      mesh.renderOrder = 16;
     }
     fxGroup.add(mesh);
     marks.push({ mesh });
@@ -502,10 +603,26 @@ export function makeView(cv) {
     const u = G.hw, carW = R.W || R.L * 0.42;
     for (const e of evs) {
       if (e.type === 'lockup') {
-        const q = pose(G, e.s, e.d);
-        addMark({ kind: 'skid', s: e.s, d: e.d, a: q.a + (e.c?.yaw || 0), w: R.L * 0.18, len: R.L * 0.45 });
-        for (let i = 0; i < 4; i++) {
-          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.2 + Math.random() * 0.14), 0xf0f2f5, 0.72, 'smoke');
+        const c = e.c;
+        const wq = c ? carWorldPose(c) : pose(G, e.s, e.d);
+        const ang = Number.isFinite(c?.theta) ? wq.a : wq.a + (c?.yaw || 0);
+        const lf = R.veh ? R.veh.lf : R.L * 0.30;
+        const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
+        const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const anyLock = !!(c?.wheelLock?.[0] || c?.wheelLock?.[1]);
+        for (let i = 0; i < 2; i++) {
+          if (c?.cornerDmg?.[i]?.detached) continue;
+          if (anyLock && !c.wheelLock[i]) continue;
+          const ly = i === 0 ? halfT : -halfT;
+          const wx = wq.x + cosA * lf - sinA * ly;
+          const wy = wq.y + sinA * lf + cosA * ly;
+          const vWx = (c?.vx || 0) - (c?.omega || 0) * (wy - wq.y);
+          const vWy = (c?.vy || 0) + (c?.omega || 0) * (wx - wq.x);
+          const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
+          addMark({ kind: 'skid', wx, wy, s: e.s, d: e.d, a: skidAng, w: Math.max(0.24, carW * 0.17), len: R.L * 0.45 });
+          for (let k = 0; k < 2; k++) {
+            emit(wx, wy, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.18 + Math.random() * 0.12), 0xf0f2f5, 0.72, 'smoke');
+          }
         }
       } else if (e.type === 'rub') {
         const q = pose(G, e.s, e.d);
@@ -593,7 +710,7 @@ export function makeView(cv) {
   }
 
   function projectTo2D(wx, wy, wz) {
-    projVec.set(wx, wy, wz).project(camera);
+    projVec.set(wx, wy, wz).project(activeCamera);
     return {
       x: (projVec.x * 0.5 + 0.5) * W,
       y: (-projVec.y * 0.5 + 0.5) * H,
@@ -602,26 +719,20 @@ export function makeView(cv) {
   }
 
   function updateDynamicShadows(targetX, targetZ, halfW, halfH) {
-    // Fit 2048x2048 shadow frustum tightly to the visible ground viewport, snapped to texel grid
-    const extent = Math.min(135, Math.max(7, Math.hypot(halfW, halfH / Math.sin(ELEVATION)) * 1.28));
-    const texelSize = (extent * 2) / 2048;
-    // Build orthonormal basis around sunDir to snap shadow camera without shimmer
-    sunRight.set(-sunDir.z, 0, sunDir.x).normalize();
-    sunUp.crossVectors(sunDir, sunRight).normalize();
-    lightOrigin.set(targetX, 0, targetZ);
-    const rx = Math.round(lightOrigin.dot(sunRight) / texelSize) * texelSize;
-    const ry = Math.round(lightOrigin.dot(sunUp) / texelSize) * texelSize;
-    const snapX = sunRight.x * rx + sunUp.x * ry;
-    const snapZ = sunRight.z * rx + sunUp.z * ry;
-
-    sun.target.position.set(snapX, 0, snapZ);
-    sun.position.set(snapX + sunDir.x * 145, sunDir.y * 145, snapZ + sunDir.z * 145);
-    sun.shadow.camera.left = -extent;
-    sun.shadow.camera.right = extent;
-    sun.shadow.camera.top = extent;
-    sun.shadow.camera.bottom = -extent;
-    sun.shadow.normalBias = Math.max(0.008, extent * 0.0006);
+    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048);
+    shadowExtent = sh.extent;
+    sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
+    sun.position.set(sh.snapX + sunDir.x * 85, sh.snapY + sunDir.y * 85, sh.snapZ + sunDir.z * 85);
+    sun.shadow.camera.left = -sh.extent;
+    sun.shadow.camera.right = sh.extent;
+    sun.shadow.camera.top = sh.extent;
+    sun.shadow.camera.bottom = -sh.extent;
+    sun.shadow.bias = sh.bias;
+    sun.shadow.normalBias = sh.normalBias;
+    sun.shadow.radius = sh.radius;
     sun.shadow.camera.updateProjectionMatrix();
+    sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
   }
 
   function drawMinimap(R, targetX, targetZ, halfW, halfH) {
@@ -749,6 +860,14 @@ export function makeView(cv) {
       const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
       trackObj.setStartLights(lit);
     }
+    if (R && trackObj) {
+      const key = R.cars.map(c => c.c1 + c.c2).join('|');
+      if (key !== pitTeamKey && trackObj.setPitTeams) {
+        trackObj.setPitTeams(R.cars);
+        pitTeamKey = key;
+      }
+      if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
+    }
 
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     if (cam.follow && tgt && G) {
@@ -762,8 +881,33 @@ export function makeView(cv) {
       let aheadM = (7 + 22 * spdFrac) * (T.type === 'kart' ? 0.5 : 1) * zoomScale;
       const slideT = tgt.spinT > 0 ? 1 : Math.min(1, Math.max(0, (Math.abs(tgt.beta || 0) - 0.15) / 0.25));
       aheadM *= 1 - 0.65 * slideT;
-      const wantX = w.x + Math.cos(wq.a) * aheadM * scale;
-      const wantZ = w.z + Math.sin(wq.a) * aheadM * scale;
+      const trkA = pose(G, tgt.s, tgt.d).a;
+      const trkX = Math.cos(trkA), trkY = Math.sin(trkA);
+      let dirX = trkX, dirZ = trkY;
+      const vMag = Math.hypot(tgt.vx || 0, tgt.vy || 0);
+      if (vMag > 2.5 && !(tgt.spinT > 0)) {
+        const vxU = tgt.vx / vMag, vyU = tgt.vy / vMag;
+        const fwdAlign = vxU * trkX + vyU * trkY;
+        const velW = Math.min(1, Math.max(0, (vMag - 2.5) / 5.0)) * Math.min(1, Math.max(0, fwdAlign));
+        if (velW > 0) {
+          const bx = trkX + (vxU - trkX) * velW;
+          const bz = trkY + (vyU - trkY) * velW;
+          const bLen = Math.hypot(bx, bz);
+          if (bLen > 1e-4) { dirX = bx / bLen; dirZ = bz / bLen; }
+        }
+      }
+      if (!lookDirInit) {
+        lookDirX = dirX; lookDirZ = dirZ; lookDirInit = true;
+      } else {
+        const ldF = calm ? 1 : 1 - Math.exp(-6 * dt);
+        lookDirX += (dirX - lookDirX) * ldF;
+        lookDirZ += (dirZ - lookDirZ) * ldF;
+        const ldLen = Math.hypot(lookDirX, lookDirZ);
+        if (ldLen > 1e-4) { lookDirX /= ldLen; lookDirZ /= ldLen; }
+        else { lookDirX = dirX; lookDirZ = dirZ; }
+      }
+      const wantX = w.x + lookDirX * aheadM * scale;
+      const wantZ = w.z + lookDirZ * aheadM * scale;
       if (!focusInit) {
         focusX = wantX; focusZ = wantZ; focusInit = true;
       } else {
@@ -804,10 +948,35 @@ export function makeView(cv) {
     camera.updateProjectionMatrix();
 
     const targetX = cam.panX + sx, targetZ = cam.panY + sz;
-    camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
-    camera.lookAt(targetX, 0, targetZ);
-
-    updateDynamicShadows(targetX, targetZ, halfW, halfH);
+    if (camMode === 'ground' && G) {
+      activeCamera = perspCamera;
+      perspCamera.aspect = aspect;
+      perspCamera.updateProjectionMatrix();
+      const gTgt = tgt || (R && R.cars[0]);
+      const gwq = gTgt ? carWorldPose(gTgt) : pose(G, 0, 0);
+      const gw = toWorld(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0);
+      const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
+      const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
+      const sideX = -dirZ, sideZ = dirX;
+      const distBack = Math.max(2.2, 14 * scale);
+      const camH = Math.max(0.55, 2.6 * scale);
+      perspCamera.position.set(
+        gw.x - dirX * distBack + sideX * distBack * 0.16,
+        gw.y + camH,
+        gw.z - dirZ * distBack + sideZ * distBack * 0.16
+      );
+      perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
+      updateDynamicShadows(gw.x + dirX * distBack, gw.z + dirZ * distBack, 14, 14);
+    } else {
+      activeCamera = camera;
+      camera.left = -halfW; camera.right = halfW;
+      camera.top = halfH; camera.bottom = -halfH;
+      camera.updateProjectionMatrix();
+      camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+      camera.lookAt(targetX, 0, targetZ);
+      updateDynamicShadows(targetX, targetZ, halfW, halfH);
+    }
+    skyMesh.position.copy(activeCamera.position);
 
     // Projected screen length of a car to decide overview dot assist
     const carL = (R?.L || 4.8) * scale;
@@ -843,6 +1012,7 @@ export function makeView(cv) {
             brakeLights: built.brakeLights,
             boostMesh: built.boostMesh,
             frontWheels: built.frontWheels || [],
+            wheels: built.wheels || [],
           };
           carMeshes.set(c.id, entry);
         }
@@ -865,7 +1035,7 @@ export function makeView(cv) {
         const cz = c.z || 0;
         const zOff = cz * scale;
 
-        entry.mesh.position.set(w.x, w.y + zOff, w.z);
+        entry.mesh.position.set(w.x, w.y + 0.007 + zOff, w.z);
         entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
 
@@ -873,7 +1043,8 @@ export function makeView(cv) {
           entry.shadow.visible = !useDotAssist;
           const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
           const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
-          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.014, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.004, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.setScalar(shScale);
           entry.shadow.material.opacity = airFade;
@@ -897,24 +1068,39 @@ export function makeView(cv) {
 
         // Live tire smoke, gravel dust, and fire FX
         if (c.pitT <= 0 && !c.out && c.v > 4) {
-          const fSat = c.frontSat || 0, rSat = c.rearSat || 0;
-          if (c.spinT > 0 && Math.random() < 0.5) {
-            addMark({ kind: 'skid', wx: wq.x, wy: wq.y, s: c.s, d: c.d, a: ang, w: R.L * 0.18, len: R.L * 0.2 });
-            emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * 0.24, 0xebedf0, 0.55, 'smoke');
-          } else if ((c.wheelLock?.[0] || c.wheelLock?.[1] || (fSat > 0.96 && (c.in?.brk || 0) > 0.35)) && Math.random() < 0.35) {
-            const cosA = Math.cos(ang), sinA = Math.sin(ang);
-            const flLocked = c.wheelLock ? c.wheelLock[0] : true;
-            const frLocked = c.wheelLock ? c.wheelLock[1] : true;
-            for (const [locked, side] of [[flLocked, 1], [frLocked, -1]]) {
-              if (!locked) continue;
-              const fx = wq.x + cosA * R.L * 0.3 - sinA * side * carW * 0.36;
-              const fy = wq.y + sinA * R.L * 0.3 + cosA * side * carW * 0.36;
-              addMark({ kind: 'skid', wx: fx, wy: fy, s: c.s, d: c.d, a: ang, w: carW * 0.22, len: R.L * 0.22 });
-              emit(fx, fy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
+          const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          const lf = R.veh ? R.veh.lf : R.L * 0.30;
+          const lr = R.veh ? R.veh.lr : R.L * 0.30;
+          const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
+          const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
+          const peakA = R.alphaPeak || 0.14;
+          const markW = Math.max(0.24, carW * 0.17);
+          const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
+          for (let i = 0; i < 4; i++) {
+            if (c.cornerDmg?.[i]?.detached) continue;
+            const wx = wq.x + cosA * lx[i] - sinA * ly[i];
+            const wy = wq.y + sinA * lx[i] + cosA * ly[i];
+            const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
+            const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
+            const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
+            const locked = !!(c.wheelLock && c.wheelLock[i]);
+            const absAlpha = Math.abs((c.alpha && c.alpha[i]) || 0);
+            const slipExcess = absAlpha - peakA * 1.08;
+            const rearSpin = i >= 2 && (c.rearSat || 0) > 0.98 && (c.in?.thr || 0) > 0.4;
+            if (locked) {
+              addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+              if (Math.random() < 0.45) {
+                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
+              }
+            } else if (slipExcess > 0.025 || rearSpin) {
+              if (slipExcess > 0.04 || rearSpin) {
+                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+              }
+              const slipInt = Math.min(1, Math.max(0.25, slipExcess / 0.25));
+              if (Math.random() < 0.20 + 0.40 * slipInt) {
+                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
+              }
             }
-          } else if (rSat > 0.98 && Math.random() < 0.25) {
-            const rx = wq.x - Math.cos(ang) * R.L * 0.3, ry = wq.y - Math.sin(ang) * R.L * 0.3;
-            emit(rx, ry, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * 0.16, 0xebebeb, 0.45, 'smoke');
           }
           if (c.offTrack && Math.random() < 0.4) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
@@ -964,12 +1150,13 @@ export function makeView(cv) {
         const scPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (sc ? sc.pitch || 0 : 0);
         const scRoll = G.pitSide * bankAt(sq.s) - (sc ? sc.roll || 0 : 0);
         const scZ = sc ? (sc.z || 0) * scale : 0;
-        scMesh.position.set(sw.x, sw.y + scZ, sw.z);
+        scMesh.position.set(sw.x, sw.y + 0.007 + scZ, sw.z);
         scMesh.rotation.set(scRoll, -sq.a, scPitch);
         scMesh.visible = !useDotAssist;
         if (scShadow) {
           scShadow.visible = !useDotAssist;
-          scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.014, sw.z + SUN.dy * scZ * 0.65);
+          scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.004, sw.z + SUN.dy * scZ * 0.65);
+          scShadow.renderOrder = 17;
           scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
         }
         const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
@@ -995,7 +1182,7 @@ export function makeView(cv) {
           const tr = trucks[i], tq = pose(G, tr.s, tr.d);
           const tw = toWorld(tq.x, tq.y, tr.s, tr.d);
           if (tr.state === 'work' && Math.random() < 0.5) emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * u * 1.4, (Math.random() - 0.5) * u * 1.4, carW * 0.22, 0xf5faff, 0.35, 'smoke');
-          tm.mesh.position.set(tw.x, tw.y, tw.z);
+          tm.mesh.position.set(tw.x, tw.y + 0.007, tw.z);
           tm.mesh.rotation.y = -tq.a;
           tm.mesh.visible = true;
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
@@ -1042,7 +1229,7 @@ export function makeView(cv) {
       }
     }
 
-    renderer.render(scene, camera);
+    renderer.render(scene, activeCamera);
 
     // 2D HUD Overlay
     hg.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1137,7 +1324,8 @@ export function makeView(cv) {
     cutTo,
     zoomBy,
     resetCam,
-    getCam: () => ({ ...cam, maxZoom: maxZoom() }),
+    setCamMode: mode => { camMode = mode === 'ground' ? 'ground' : 'iso'; },
+    getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
     at: (s, d) => P(s, d || 0),
   };
 }

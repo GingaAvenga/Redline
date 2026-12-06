@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import { buildEnvCache, themeFor } from '../js/render-env.js';
 import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
 import {
+  pitRoadCenterD,
   makeTrackProfile,
   makeTrackClearance,
+  clipPolylineByClearance,
+  roundPolylineCorners,
+  buildVisualTrackSamples,
+  computeShadowFrustum,
   findFallbackGarage,
   findFallbackGrandstand,
 } from '../js/track3d-math.js';
@@ -136,6 +141,52 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   if (gs) {
     assert.ok(clearance.isBoxClear(gs.pose.x, gs.pose.y, gs.pose.a, gs.lenM, gs.depM, 2.8, overlapsBldg), `${id} fallback grandstand must be clear`);
   }
+
+  // Pit road merge flush with main track edge and centered on laneD at S/F
+  assert.ok(Math.abs(Math.abs(pitRoadCenterD(G, G.pit.entryStartS)) + G.pit.halfW - G.hw) < 1e-6, `${id} pit entry outer edge must be flush with track`);
+  assert.ok(Math.abs(Math.abs(pitRoadCenterD(G, G.pit.exitEndS)) + G.pit.halfW - G.hw) < 1e-6, `${id} pit exit outer edge must be flush with track`);
+  assert.ok(Math.abs(pitRoadCenterD(G, 0) - G.pit.laneD) < 1e-6, `${id} pit center at S/F must equal laneD`);
+
+  // Clipped OSM barriers must never cross track or pit asphalt
+  for (const item of envCache) {
+    if (item.kind !== 'barrier' || !item.f.line) continue;
+    const runs = clipPolylineByClearance(
+      item.f.line,
+      (x, y) => clearance.asphaltClearance(x, y) > 1.0 && clearance.pitClearance(x, y) > 1.4,
+      1.5,
+      3.0
+    );
+    for (const run of runs) {
+      for (let k = 0; k < run.length - 1; k++) {
+        const [ax, ay] = run[k], [bx, by] = run[k + 1];
+        const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 1.5));
+        for (let s = 0; s <= steps; s++) {
+          const x = ax + (bx - ax) * (s / steps), y = ay + (by - ay) * (s / steps);
+          assert.ok(clearance.asphaltClearance(x, y) > 0.9, `${id} kept barrier crossed track asphalt`);
+          assert.ok(clearance.pitClearance(x, y) > 1.3, `${id} kept barrier crossed pit lane`);
+        }
+      }
+    }
+  }
+
+  // Visual Catmull-Rom track samples: dense spacing, exact node agreement, unit normals
+  const vTrack = buildVisualTrackSamples(G, 2.0);
+  assert.ok(vTrack.ds <= 2.5, `${id} visual track spacing must be <= 2.5m`);
+  for (let i = 0; i < G.N; i++) {
+    const vi = i * vTrack.sub;
+    assert.ok(Math.hypot(vTrack.cx[vi] - G.cx[i], vTrack.cy[vi] - G.cy[i]) < 1e-6, `${id} visual sample must match node ${i}`);
+    assert.ok(Math.abs(Math.hypot(vTrack.nx[vi], vTrack.ny[vi]) - 1) < 1e-6, `${id} visual normal must be unit length`);
+  }
+}
+
+// 3b. roundPolylineCorners preserves endpoints and smooths sharp corners without NaNs
+{
+  const raw = [[0, 0], [20, 0], [20, 20]];
+  const rounded = roundPolylineCorners(raw, 6.0, 4);
+  assert.deepEqual(rounded[0], [0, 0], 'roundPolylineCorners must preserve start');
+  assert.deepEqual(rounded[rounded.length - 1], [20, 20], 'roundPolylineCorners must preserve end');
+  assert.ok(rounded.length > raw.length, 'roundPolylineCorners must subdivide sharp corner');
+  for (const [x, y] of rounded) assert.ok(Number.isFinite(x) && Number.isFinite(y), 'rounded coords must be finite');
 }
 
 // 4. Tree distance sorting produces finite non-NaN values on >1600-tree circuits (Le Mans, Suzuka)
@@ -157,6 +208,24 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   drawCar(ctx, kind, 80, '#e3261b', '#f3f3f1', 7);
   drawCarDot(ctx, 40, 40, 6, '#e3261b', '#f3f3f1', 7, true, false);
   assert.ok(calls.length > 5, `${kind} should emit drawing commands`);
+}
+
+// 6. computeShadowFrustum keeps snapped center within 1 texel across pans & zoom tiers
+{
+  const sLen = Math.hypot(0.65, 0.82, 0.76);
+  const sunDir = { x: 0.65 / sLen, y: 0.82 / sLen, z: 0.76 / sLen };
+  const elev = (52 * Math.PI) / 180;
+  for (const [tx, tz] of [[0, 0], [65, 65], [-70, 55]]) {
+    for (const hw of [6, 18, 42, 90]) {
+      const sh = computeShadowFrustum(tx, tz, hw, hw * 0.65, sunDir, elev, 0, 2048);
+      assert.ok([18, 36, 72, 136].includes(sh.extent), 'extent must belong to discrete tiers');
+      assert.ok(Math.hypot(sh.snapX - tx, sh.snapY, sh.snapZ - tz) <= sh.texelSize * 1.05, 'snapped shadow center must stay within 1 texel of target');
+      assert.ok(sh.normalBias <= 0.022 && sh.normalBias >= 0.006, 'normalBias must stay bounded');
+      assert.ok(sh.radius >= 1.4 && sh.radius <= 3.2, 'shadow radius must stay bounded');
+    }
+  }
+  const sh1 = computeShadowFrustum(10, -20, 20, 14, sunDir, elev, 36, 2048);
+  assert.equal(sh1.extent, 36, 'hysteresis should keep current tier on small zoom changes');
 }
 
 console.log('render-env-test: all assertions passed');

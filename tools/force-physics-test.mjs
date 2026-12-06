@@ -233,7 +233,7 @@ const baseSt = {
   fast.form = 1; slow.form = 1;
   slow.p = 1.03; fast.p = 1.03 - 45 / R.G.L;
   slow.d = 0; fast.d = 0; slow.tgt = 0; fast.tgt = 0;
-  slow.v = 52; fast.v = 62;
+  slow.v = 52; fast.v = 62; fast.in.thr = 1;
   let lifts = 0, brks = 0, passT = -1;
   for (let i = 0; i < 200; i++) {
     step(R, 0.05, rng);
@@ -323,7 +323,11 @@ const baseSt = {
   let sawPitchOrRoll = false;
   for (let i = 0; i < 360; i++) {
     step(R, 0.05, rng);
-    if (R.scCar && (Math.abs(R.scCar.pitch) > 0.001 || Math.abs(R.scCar.roll) > 0.001)) sawPitchOrRoll = true;
+    if (R.scCar) {
+      assert.ok(Math.abs(R.scCar.d) < R.G.hw + 1.0, `Safety car went off track on Suzuka: d=${R.scCar.d.toFixed(2)}`);
+      assert.ok(Math.abs(R.scCar.beta || 0) < 0.45, `Safety car spun on Suzuka: beta=${R.scCar.beta.toFixed(2)}`);
+      if (Math.abs(R.scCar.pitch) > 0.001 || Math.abs(R.scCar.roll) > 0.001) sawPitchOrRoll = true;
+    }
   }
   assert.ok(R.scCar && Number.isFinite(R.scCar.x) && Number.isFinite(R.scCar.v) && R.scCar.v > 5, 'Safety car should drive cleanly');
   assert.ok(sawPitchOrRoll, 'Safety car should have live 6-DOF pitch/roll');
@@ -335,4 +339,170 @@ const baseSt = {
     }
   }
   console.log('12. Physical safety car + single-file train on Suzuka: PASS');
+}
+
+// 13. GP Monza steering smoothness (no 10 Hz Nyquist oscillation)
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.monza;
+  const rng = mulberry32(1313);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const prevStr = new Array(10).fill(0), prevDstr = new Array(10).fill(0);
+  const prevThr = new Array(10).fill(0), prevDthr = new Array(10).fill(0);
+  const prevBrk = new Array(10).fill(0), prevDbrk = new Array(10).fill(0);
+  let samples = 0, reversals = 0, thrRev = 0, brkRev = 0, sumAbsDstr = 0;
+  for (let k = 0; k < 800; k++) {
+    step(R, 0.05, rng);
+    for (let i = 0; i < R.cars.length; i++) {
+      const c = R.cars[i];
+      if (c.out || c.pitState !== 'none') continue;
+      const dStr = c.in.str - prevStr[i];
+      const dThr = c.in.thr - prevThr[i];
+      const dBrk = c.in.brk - prevBrk[i];
+      if (k > 20 && c.v > 20) {
+        samples++;
+        sumAbsDstr += Math.abs(dStr);
+        if (prevDstr[i] * dStr < 0 && Math.abs(dStr) > 0.04) reversals++;
+        if (prevDthr[i] * dThr < 0 && Math.abs(dThr) > 0.05) thrRev++;
+        if (prevDbrk[i] * dBrk < 0 && Math.abs(dBrk) > 0.05) brkRev++;
+      }
+      prevDstr[i] = dStr; prevStr[i] = c.in.str;
+      prevDthr[i] = dThr; prevThr[i] = c.in.thr;
+      prevDbrk[i] = dBrk; prevBrk[i] = c.in.brk;
+    }
+  }
+  const revRate = reversals / Math.max(1, samples);
+  const thrRevRate = thrRev / Math.max(1, samples);
+  const brkRevRate = brkRev / Math.max(1, samples);
+  const avgAbsDstr = sumAbsDstr / Math.max(1, samples);
+  assert.ok(revRate < 0.15, `Expected GP Monza steering reversal rate < 15%, got ${(revRate * 100).toFixed(1)}%`);
+  assert.ok(avgAbsDstr < 0.04, `Expected GP Monza avg |dStr| < 0.04, got ${avgAbsDstr.toFixed(4)}`);
+  assert.ok(thrRevRate < 0.08, `Expected GP Monza throttle reversal rate < 8%, got ${(thrRevRate * 100).toFixed(1)}%`);
+  assert.ok(brkRevRate < 0.08, `Expected GP Monza brake reversal rate < 8%, got ${(brkRevRate * 100).toFixed(1)}%`);
+  console.log(`13. GP Monza input smoothness (strRev=${(revRate * 100).toFixed(1)}%, thrRev=${(thrRevRate * 100).toFixed(1)}%, brkRev=${(brkRevRate * 100).toFixed(1)}%, avgAbsDstr=${avgAbsDstr.toFixed(4)}): PASS`);
+}
+
+// 14. Individual pit boxes & wall-free pit entry/exit
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.monza;
+  const rng = mulberry32(1414);
+  const p = { name: 'P0', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const pitWallD = G.pit.side * (G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5);
+  const c0 = R.cars[0], c5 = R.cars[5];
+  for (const [idxCar, c] of [[0, c0], [1, c5]]) {
+    const sRelStart = G.pit.entryStartS - 140 - idxCar * 25;
+    const s = ((sRelStart % G.L) + G.L) % G.L;
+    c.p = 1 + sRelStart / G.L;
+    c.s = s;
+    c.d = G.pit.side * G.hw * 0.6;
+    c.v = 65;
+    c.pitReq = true;
+  }
+  step(R, 0.01, rng); // syncIfTeleported
+  const seen0 = new Set(), seen5 = new Set();
+  let boxPos0 = null, boxPos5 = null;
+  for (let i = 0; i < 1600; i++) {
+    step(R, 0.05, rng);
+    for (const [c, seen, setBox] of [[c0, seen0, v => { boxPos0 = v; }], [c5, seen5, v => { boxPos5 = v; }]]) {
+      seen.add(c.pitState);
+      const sRel = ((((c.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+      if (c.pitState !== 'none' && sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) {
+        assert.ok(Math.abs(c.d) > Math.abs(pitWallD) - 0.5, `Car ${c.id} crossed pit wall at sRel=${sRel.toFixed(1)}, d=${c.d.toFixed(1)}, wall=${pitWallD.toFixed(1)}`);
+      }
+      if (c.pitState === 'box' && c.v < 0.5) setBox({ sRel, d: c.d });
+    }
+    if (seen0.has('exit') && c0.pitState === 'none' && seen5.has('exit') && c5.pitState === 'none') break;
+  }
+  for (const st of ['entry', 'lane', 'box', 'exit', 'none']) {
+    assert.ok(seen0.has(st), `Car 0 missing pitState '${st}'`);
+    assert.ok(seen5.has(st), `Car 5 missing pitState '${st}'`);
+  }
+  assert.ok(boxPos0 && boxPos5, 'Both cars must stop in their pit box');
+  assert.ok(Math.abs(boxPos0.sRel - boxPos5.sRel) > 20, `Expected distinct pit boxes (>20m apart), got ${boxPos0.sRel.toFixed(1)} vs ${boxPos5.sRel.toFixed(1)}`);
+  assert.ok(Math.abs(boxPos0.sRel - G.pit.stalls[0]) < 3.5, `Car 0 box sRel=${boxPos0.sRel.toFixed(1)} too far from stall[0]=${G.pit.stalls[0].toFixed(1)}`);
+  assert.ok(Math.abs(boxPos5.sRel - G.pit.stalls[5]) < 3.5, `Car 5 box sRel=${boxPos5.sRel.toFixed(1)} too far from stall[5]=${G.pit.stalls[5].toFixed(1)}`);
+  assert.ok(Math.abs(boxPos0.d - G.pit.boxD) < 1.8, `Car 0 box d=${boxPos0.d.toFixed(1)} not near boxD=${G.pit.boxD.toFixed(1)}`);
+  assert.ok(Math.abs(boxPos5.d - G.pit.boxD) < 1.8, `Car 5 box d=${boxPos5.d.toFixed(1)} not near boxD=${G.pit.boxD.toFixed(1)}`);
+  console.log(`14. Individual pit boxes & wall-free pit entry/exit (s0=${boxPos0.sRel.toFixed(1)}m, s5=${boxPos5.sRel.toFixed(1)}m): PASS`);
+}
+
+// 15. Stuck/beached car attempts 3-point turn and retires (DNF) with zero 'towed' events
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.monza;
+  const rng = mulberry32(1515);
+  const p = { name: 'P0', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const R = newRace(tier, track, p, [], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  R.t = 5.0;
+  const c = R.cars[0];
+  const G = R.G;
+  // Wedge car backwards against outer barrier in gravel/runoff
+  const wallLocal = G.wallPos ? G.wallPos[Math.floor((0.35 * G.L) / G.ds) % G.N] : R.wall;
+  c.p = 1.35;
+  c.s = 0.35 * G.L;
+  c.d = wallLocal * 0.98;
+  c.v = 0.1;
+  c.yaw = Math.PI * 0.95;
+  step(R, 0.01, rng);
+  let sawRev = false, sawTowed = false, dnfEv = null;
+  for (let i = 0; i < 450 && !c.out; i++) {
+    // Keep car wedged if it tries to pull away so we test the 12-15s DNF timeout
+    if (i < 320 && c.v > 2.5) { c.vx *= 0.2; c.vy *= 0.2; c.v *= 0.2; }
+    const evs = step(R, 0.05, rng);
+    if (c.in.rev) sawRev = true;
+    for (const e of evs) {
+      if (e.type === 'towed') sawTowed = true;
+      if (e.type === 'dnf' && e.c === c) dnfEv = e;
+    }
+  }
+  assert.equal(sawTowed, false, 'Expected zero marshal teleport-tow events');
+  assert.ok(sawRev, 'Expected stuck car to attempt reverse 3-point turn');
+  assert.ok(c.out && dnfEv, 'Expected truly stuck car to retire with DNF');
+  assert.ok(c.why === 'Beached' || c.why === 'Crash', `Expected Beached/Crash DNF reason, got ${c.why}`);
+  assert.ok(c.rec === 'wait' || c.rec === 'work' || c.rec === 'done', `Expected recovery crew state, got ${c.rec}`);
+  console.log(`15. Stuck car 3-point turn -> real DNF (${c.why}, no tow): PASS`);
+}
+
+// 16. Pit-lane fast-lane traffic following & release yielding (no overlap)
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.monza;
+  const rng = mulberry32(1616);
+  const p = { name: 'P0', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 3 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  R.t = 10.0;
+  const G = R.G;
+  const c0 = R.cars[0], c1 = R.cars[1];
+  // c0 is in its box ready to release; c1 is approaching in the fast lane just behind c0's stall
+  const s0 = G.pit.stalls[0];
+  c0.p = 1 + s0 / G.L; c0.s = ((s0 % G.L) + G.L) % G.L; c0.d = G.pit.boxD; c0.v = 0; c0.pitState = 'box'; c0.pitT = 0.05; c0.pitDur = 2.0;
+  const s1 = s0 - 14;
+  c1.p = 1 + s1 / G.L; c1.s = ((s1 % G.L) + G.L) % G.L; c1.d = G.pit.fastD; c1.v = 20; c1.pitState = 'lane'; c1.pitT = 2.0; c1.pitDur = 2.0;
+  step(R, 0.01, rng);
+  let minDist = Infinity, sawYield = false;
+  for (let i = 0; i < 400; i++) {
+    step(R, 0.05, rng);
+    if (c0.pitState === 'box' && c0.pitT <= 0) sawYield = true;
+    const dist = Math.hypot(c0.x - c1.x, c0.y - c1.y);
+    if (dist < minDist) minDist = dist;
+    if (c0.pitState === 'none' && c1.pitState === 'none') break;
+  }
+  assert.ok(sawYield, 'Expected releasing car to yield briefly to fast-lane traffic');
+  assert.ok(minDist > R.W * 0.85, `Expected pit cars not to drive through each other (minDist=${minDist.toFixed(2)}m, W=${R.W.toFixed(2)}m)`);
+  console.log(`16. Pit-lane traffic following & release yielding (minDist=${minDist.toFixed(2)}m): PASS`);
 }

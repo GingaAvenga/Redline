@@ -150,14 +150,21 @@ function handle(evs) {
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
     else if (e.type === 'dnf') {
       if (me) raceClean = false;
-      log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
-      if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
+      const reason = e.why === 'Crash' ? 'crash damage' : e.why === 'Beached' ? 'beached in gravel' : e.why === 'Detached wheel' ? 'lost a wheel' : 'mechanical failure';
+      log(`${e.c.name} retires: ${reason}`, me);
+      if (me) {
+        playerDnfT = 3;
+        const msg = e.why === 'Crash' ? 'Your race is over: too much damage to continue.'
+          : e.why === 'Beached' ? 'Your race is over: beached in the gravel trap.'
+          : e.why === 'Detached wheel' ? 'Your race is over: a wheel came off in the impact.'
+          : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.';
+        toast(msg);
+      }
     }
     else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
       if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
-    else if (e.type === 'towed') { log(`Marshals free ${e.c.name}'s stranded car`, me); if (me) toast('Stuck! The marshals pushed you back on track.'); }
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
@@ -257,7 +264,10 @@ function renderGrid() {
 // Race story: what happened to you, in a few lines.
 function storyLines(s) {
   const out = [];
-  if (s.out) out.push(`Started P${s.grid}, retired (${s.why === 'Crash' ? 'crash damage' : 'mechanical failure'})`);
+  if (s.out) {
+    const reason = s.why === 'Crash' ? 'crash damage' : s.why === 'Beached' ? 'beached in gravel' : s.why === 'Detached wheel' ? 'lost a wheel' : 'mechanical failure';
+    out.push(`Started P${s.grid}, retired (${reason})`);
+  }
   else { const g = s.grid - s.pos; out.push(`Started P${s.grid}, finished P${s.pos}` + (g > 0 ? ` <b class="up">(+${g})</b>` : g < 0 ? ` (${g})` : '')); }
   if (s.led) out.push(`Led ${s.led} lap${s.led > 1 ? 's' : ''}`);
   if (s.fastest) out.push(s.fastest.mine ? `<b class="up">Fastest lap</b> ${secs(s.fastest.t)}: +${usd(s.fastest.cash)} and a bonus point` : `Fastest lap: ${esc(s.fastest.name)}, ${secs(s.fastest.t)}`);

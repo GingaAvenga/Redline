@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
+import { TRACKS } from '../js/tracks.js';
+import { geo } from '../js/geometry.js';
 import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
@@ -411,6 +413,121 @@ test('29. Retired crash wreck decelerates realistically to rest (v === 0) withou
   for (let i = 0; i < 500; i++) stepVehicle(c, spec, 0.01);
   assert(c.v < 0.1, `expected retired wreck to come to rest, got v=${c.v}`);
   assert(c.x - x0 < 120 && Number.isFinite(c.x), `expected finite non-teleporting stopping distance, got dx=${c.x - x0}`);
+});
+
+test('30. Airborne spinning car preserves straight-line momentum while rotating', () => {
+  const spec = buildSpec({ car: 'gp', vmax: 340 });
+  const c = makeCar({ vx: 40, vy: 0, omega: 4.0, z: 0.5, vz: 1.0 });
+  for (let i = 0; i < 30; i++) stepVehicle(c, spec, 0.01);
+  assert(c.theta > 1.0, `expected car to rotate in air, got theta=${c.theta}`);
+  assert(Math.abs(c.vy) < 0.5, `expected straight-line momentum preserved (|vy| < 0.5), got vy=${c.vy}`);
+});
+
+test('31. Backwards/sideways spinning car brakes and damps yaw', () => {
+  const spec = buildSpec({ car: 'gp', vmax: 340 });
+  const c = makeCar({ vx: -15, vy: 10, omega: 3.0, in: { thr: 0, brk: 0.9, str: 0, rev: false } });
+  for (let i = 0; i < 100; i++) stepVehicle(c, spec, 0.01);
+  assert(c.braking === true, 'expected braking === true when sliding backwards');
+  assert(c.v < 6.0, `expected speed to drop < 6.0 m/s, got v=${c.v}`);
+  assert(Math.abs(c.omega) < 2.0, `expected yaw rate to damp < 2.0 rad/s, got omega=${c.omega}`);
+});
+
+test('32. Forward-rolling car commanded into reverse brakes down instead of accelerating forward', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({ vx: 3.0, vy: 0, in: { thr: 0.7, brk: 0, str: 0, rev: true } });
+  for (let i = 0; i < 50; i++) stepVehicle(c, spec, 0.01);
+  assert(c.vLon < 1.0, `expected car to brake down when rev=true while rolling forward, got vLon=${c.vLon}`);
+});
+
+test('33. maxCornerSpeed respects downforceScale and optional maxV = Infinity', () => {
+  const spec = buildSpec(TIER.gp);
+  const k = 0.012;
+  const vBase = maxCornerSpeed(spec, k, 0, 1, 1);
+  const vDirty = maxCornerSpeed(spec, k, 0, 1, 0.75);
+  const vHighDf = maxCornerSpeed(spec, k, 0, 1, 1.25);
+  assert(vDirty < vBase, `expected dirty-air downforceScale=0.75 (${vDirty}) < base (${vBase})`);
+  assert(vHighDf > vBase, `expected higher downforceScale=1.25 (${vHighDf}) > base (${vBase})`);
+
+  const vCapped = maxCornerSpeed(spec, 0.006, 0, 1, 1);
+  const vUncapped = maxCornerSpeed(spec, 0.006, 0, 1, 1, Infinity);
+  assert(vCapped === spec.vmax, `expected default maxV to cap at vmax=${spec.vmax}, got ${vCapped}`);
+  assert(vUncapped > spec.vmax, `expected maxV=Infinity (${vUncapped}) > vmax (${spec.vmax})`);
+  assert(maxCornerSpeed(spec, 0, 0, 1, 1, Infinity) === Infinity, 'expected straight with maxV=Infinity to return Infinity');
+});
+
+test('34. Two-sided pit-wall collision on Monza', () => {
+  const G = geo(TRACKS.monza);
+  const pitSide = G.pitSide;
+  const wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
+  const pitWallHalfT = 0.35;
+  const halfL = 2.4, halfW = 1.0, mass = 800, Iz = 1150;
+
+  const sampleAt = (sVal) => {
+    const sWrap = ((sVal % G.L) + G.L) % G.L;
+    const u = sWrap / G.ds;
+    const i = Math.floor(u) % G.N;
+    const j = (i + 1) % G.N;
+    const f = u - Math.floor(u);
+    const cx = G.cx[i] + (G.cx[j] - G.cx[i]) * f;
+    const cy = G.cy[i] + (G.cy[j] - G.cy[i]) * f;
+    const nxR = G.nx[i] + (G.nx[j] - G.nx[i]) * f;
+    const nyR = G.ny[i] + (G.ny[j] - G.ny[i]) * f;
+    const nLen = Math.hypot(nxR, nyR) || 1;
+    const nx = nxR / nLen, ny = nyR / nLen;
+    return { s: sWrap, cx, cy, nx, ny, tx: ny, ty: -nx };
+  };
+
+  // (a) Track-side car moving toward pit wall at sRel = 0 bounces back to track side (|d| < wallAbs)
+  const p0 = sampleAt(0);
+  const dTrack = (wallAbs - pitWallHalfT - halfW + 0.25) * pitSide;
+  const vInPit = 8 * pitSide;
+  const cTrack = makeCar({
+    s: p0.s,
+    x: p0.cx + dTrack * p0.nx,
+    y: p0.cy + dTrack * p0.ny,
+    theta: Math.atan2(p0.ty, p0.tx),
+    vx: 40 * p0.tx + vInPit * p0.nx,
+    vy: 40 * p0.ty + vInPit * p0.ny,
+  });
+  const resTrack = resolveCarWallCollision(cTrack, halfL, halfW, mass, Iz, G, 20, false);
+  assert(resTrack.hit === true, 'expected track-side car to hit pit wall');
+  const dTrackAfter = (cTrack.x - p0.cx) * p0.nx + (cTrack.y - p0.cy) * p0.ny;
+  const vnTrackAfter = (cTrack.vx * p0.nx + cTrack.vy * p0.ny) * pitSide;
+  assert(Math.abs(dTrackAfter) < wallAbs, `expected track-side car pushed back to |d| < ${wallAbs}, got ${Math.abs(dTrackAfter)}`);
+  assert(vnTrackAfter < 0, `expected track-side car velocity to bounce back toward track, got ${vnTrackAfter}`);
+
+  // (b) Pit-lane-side car moving toward track at sRel = 0 bounces back to pit-lane side (|d| > wallAbs)
+  const dPit = (wallAbs + pitWallHalfT + halfW - 0.25) * pitSide;
+  const vTowardTrack = -8 * pitSide;
+  const cPit = makeCar({
+    s: p0.s,
+    x: p0.cx + dPit * p0.nx,
+    y: p0.cy + dPit * p0.ny,
+    theta: Math.atan2(p0.ty, p0.tx),
+    vx: 20 * p0.tx + vTowardTrack * p0.nx,
+    vy: 20 * p0.ty + vTowardTrack * p0.ny,
+  });
+  const resPit = resolveCarWallCollision(cPit, halfL, halfW, mass, Iz, G, 20, true);
+  assert(resPit.hit === true, 'expected pit-lane-side car to hit pit wall');
+  const dPitAfter = (cPit.x - p0.cx) * p0.nx + (cPit.y - p0.cy) * p0.ny;
+  const vnPitAfter = (cPit.vx * p0.nx + cPit.vy * p0.ny) * pitSide;
+  assert(Math.abs(dPitAfter) > wallAbs, `expected pit-lane car pushed back to |d| > ${wallAbs}, got ${Math.abs(dPitAfter)}`);
+  assert(vnPitAfter > 0, `expected pit-lane car velocity to bounce back into pit lane, got ${vnPitAfter}`);
+
+  // (c) Car in open pit-entry chute passes freely without hitting pit wall
+  const sChuteRel = (G.pit.entryStartS + G.pit.limitStartS) * 0.5;
+  const pChute = sampleAt(sChuteRel);
+  const dChute = wallAbs * pitSide;
+  const cChute = makeCar({
+    s: pChute.s,
+    x: pChute.cx + dChute * pChute.nx,
+    y: pChute.cy + dChute * pChute.ny,
+    theta: Math.atan2(pChute.ty, pChute.tx),
+    vx: 25 * pChute.tx + 5 * pitSide * pChute.nx,
+    vy: 25 * pChute.ty + 5 * pitSide * pChute.ny,
+  });
+  const resChute = resolveCarWallCollision(cChute, halfL, halfW, mass, Iz, G, 20, true);
+  assert(resChute.hit === false, `expected no wall hit in open pit-entry chute, got hit=${resChute.hit}, pen=${resChute.pen}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

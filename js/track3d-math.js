@@ -1,8 +1,23 @@
 // Pure 3D track math, elevation/banking profiles, and track/pit-lane clearance guards.
 // No DOM or Three.js imports so headless Node tests can verify all 18 circuits directly.
-import { pose, pitOffsetAt } from './geometry.js';
+import { pose } from './geometry.js';
 
 export const TRACK_Y = 0.06;
+
+export function pitRoadCenterD(G, sRel) {
+  const { pit, hw } = G;
+  const edgeD = pit.side * Math.max(0, hw - pit.halfW);
+  if (sRel <= pit.entryStartS || sRel >= pit.exitEndS) return edgeD;
+  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return pit.laneD;
+  if (sRel < pit.limitStartS) {
+    const u = (sRel - pit.entryStartS) / (pit.limitStartS - pit.entryStartS);
+    const b = u * u * u * (u * (u * 6 - 15) + 10);
+    return edgeD + (pit.laneD - edgeD) * b;
+  }
+  const u = (sRel - pit.limitEndS) / (pit.exitEndS - pit.limitEndS);
+  const b = u * u * u * (u * (u * 6 - 15) + 10);
+  return pit.laneD + (edgeD - pit.laneD) * b;
+}
 
 export function makeTrackProfile(G, T, scale) {
   const N = G.N;
@@ -70,11 +85,13 @@ export function makeTrackClearance(G) {
     arr.push(x, y, idx);
   };
   for (let i = 0; i < G.N; i++) addPt(trackGrid, G.cx[i], G.cy[i], i);
-  const pitStep = Math.max(1.5, Math.min(3.0, G.pit.halfW));
-  for (let s = G.pit.entryStartS; s <= G.pit.exitEndS; s += pitStep) {
-    const p = pose(G, s, pitOffsetAt(G, s));
+  const pitStep = 1.5;
+  for (let s = G.pit.entryStartS; s < G.pit.exitEndS; s += pitStep) {
+    const p = pose(G, s, pitRoadCenterD(G, s));
     addPt(pitGrid, p.x, p.y, -1);
   }
+  const pEnd = pose(G, G.pit.exitEndS, pitRoadCenterD(G, G.pit.exitEndS));
+  addPt(pitGrid, pEnd.x, pEnd.y, -1);
 
   function queryGrid(grid, mx, my, skipIdx = -1, skipRange = 0) {
     const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
@@ -166,14 +183,189 @@ export function makeTrackClearance(G) {
   };
 }
 
+export function clipPolylineByClearance(line, isClearFn, maxStepM = 2.0, minRunLenM = 0) {
+  if (!line || line.length < 2) return [];
+  const runs = [];
+  let cur = [];
+  let runLen = 0;
+  const flush = () => {
+    if (cur.length >= 2 && runLen >= minRunLenM) runs.push(cur);
+    cur = [];
+    runLen = 0;
+  };
+  const pushPt = (x, y) => {
+    if (cur.length) {
+      const prev = cur[cur.length - 1];
+      const d = Math.hypot(x - prev[0], y - prev[1]);
+      if (d < 1e-4) return;
+      runLen += d;
+    }
+    cur.push([x, y]);
+  };
+
+  for (let i = 0; i < line.length - 1; i++) {
+    const [ax, ay] = line[i];
+    const [bx, by] = line[i + 1];
+    const segLen = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.ceil(segLen / maxStepM));
+    const startS = i === 0 ? 0 : 1;
+    for (let s = startS; s <= steps; s++) {
+      const f = s / steps;
+      const x = ax + (bx - ax) * f;
+      const y = ay + (by - ay) * f;
+      if (isClearFn(x, y)) pushPt(x, y);
+      else flush();
+    }
+  }
+  flush();
+  return runs;
+}
+
+export function roundPolylineCorners(pts, maxFilletM = 6.0, segsPerCorner = 4) {
+  if (!pts || pts.length < 3) return pts ? pts.map(p => [p[0], p[1]]) : [];
+  const clean = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = clean[clean.length - 1];
+    if (Math.hypot(pts[i][0] - prev[0], pts[i][1] - prev[1]) > 1e-4) {
+      clean.push([pts[i][0], pts[i][1]]);
+    }
+  }
+  if (clean.length < 3) return clean;
+
+  const out = [clean[0]];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const a = clean[i - 1], b = clean[i], c = clean[i + 1];
+    const v1x = b[0] - a[0], v1y = b[1] - a[1];
+    const v2x = c[0] - b[0], v2y = c[1] - b[1];
+    const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    const d1x = v1x / l1, d1y = v1y / l1;
+    const d2x = v2x / l2, d2y = v2y / l2;
+    const cosA = d1x * d2x + d1y * d2y;
+    if (cosA > 0.995) {
+      out.push(b);
+      continue;
+    }
+    const r = Math.min(maxFilletM, 0.35 * l1, 0.35 * l2);
+    const p1x = b[0] - d1x * r, p1y = b[1] - d1y * r;
+    const p2x = b[0] + d2x * r, p2y = b[1] + d2y * r;
+    for (let k = 0; k <= segsPerCorner; k++) {
+      const t = k / segsPerCorner, u = 1 - t;
+      out.push([
+        u * u * p1x + 2 * u * t * b[0] + t * t * p2x,
+        u * u * p1y + 2 * u * t * b[1] + t * t * p2y,
+      ]);
+    }
+  }
+  out.push(clean[clean.length - 1]);
+  return out;
+}
+
+export function buildVisualTrackSamples(G, targetDs = 2.0) {
+  const N = G.N;
+  const sub = Math.max(1, Math.min(4, Math.ceil(G.ds / targetDs)));
+  const vN = N * sub;
+  const vDs = G.ds / sub;
+  const cx = new Float64Array(vN);
+  const cy = new Float64Array(vN);
+  const nx = new Float64Array(vN);
+  const ny = new Float64Array(vN);
+  const s = new Float64Array(vN);
+  const line = new Float64Array(vN);
+  const cn = new Float64Array(vN);
+  const wallPos = new Float64Array(vN);
+  const wallNeg = new Float64Array(vN);
+
+  for (let i = 0; i < N; i++) {
+    const i0 = (i - 1 + N) % N;
+    const i1 = i;
+    const i2 = (i + 1) % N;
+    const i3 = (i + 2) % N;
+    const p0x = G.cx[i0], p0y = G.cy[i0];
+    const p1x = G.cx[i1], p1y = G.cy[i1];
+    const p2x = G.cx[i2], p2y = G.cy[i2];
+    const p3x = G.cx[i3], p3y = G.cy[i3];
+
+    for (let k = 0; k < sub; k++) {
+      const vi = i * sub + k;
+      const t = k / sub;
+      const t2 = t * t, t3 = t2 * t;
+      cx[vi] = 0.5 * ((2 * p1x) + (-p0x + p2x) * t + (2 * p0x - 5 * p1x + 4 * p2x - p3x) * t2 + (-p0x + 3 * p1x - 3 * p2x + p3x) * t3);
+      cy[vi] = 0.5 * ((2 * p1y) + (-p0y + p2y) * t + (2 * p0y - 5 * p1y + 4 * p2y - p3y) * t2 + (-p0y + 3 * p1y - 3 * p2y + p3y) * t3);
+
+      const dx = 0.5 * ((-p0x + p2x) + 2 * (2 * p0x - 5 * p1x + 4 * p2x - p3x) * t + 3 * (-p0x + 3 * p1x - 3 * p2x + p3x) * t2);
+      const dy = 0.5 * ((-p0y + p2y) + 2 * (2 * p0y - 5 * p1y + 4 * p2y - p3y) * t + 3 * (-p0y + 3 * p1y - 3 * p2y + p3y) * t2);
+      const dl = Math.hypot(dx, dy) || 1;
+      nx[vi] = -dy / dl;
+      ny[vi] = dx / dl;
+
+      s[vi] = (i + t) * G.ds;
+      line[vi] = (G.line[i1] || 0) * (1 - t) + (G.line[i2] || 0) * t;
+      cn[vi] = (G.cn[i1] || 0) * (1 - t) + (G.cn[i2] || 0) * t;
+      wallPos[vi] = G.wallPos[i1] * (1 - t) + G.wallPos[i2] * t;
+      wallNeg[vi] = G.wallNeg[i1] * (1 - t) + G.wallNeg[i2] * t;
+    }
+  }
+
+  return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
+}
+
+const SHADOW_TIERS = [18, 36, 72, 136];
+
+export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048) {
+  const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;
+  let extent = SHADOW_TIERS[SHADOW_TIERS.length - 1];
+  if (prevExtent > 0 && needed <= prevExtent * 0.96 && needed >= prevExtent * 0.42) {
+    extent = prevExtent;
+  } else {
+    for (let i = 0; i < SHADOW_TIERS.length; i++) {
+      if (SHADOW_TIERS[i] >= needed) { extent = SHADOW_TIERS[i]; break; }
+    }
+  }
+  const texelSize = (extent * 2) / mapSize;
+
+  // Orthonormal basis around sunDir
+  const rLen = Math.hypot(sunDir.x, sunDir.z) || 1;
+  const rxAxis = -sunDir.z / rLen, rzAxis = sunDir.x / rLen;
+  // sunUp = sunDir x sunRight
+  const ux = sunDir.y * rzAxis;
+  const uy = sunDir.z * rxAxis - sunDir.x * rzAxis;
+  const uz = -sunDir.y * rxAxis;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  const uxAxis = ux / uLen, uyAxis = uy / uLen, uzAxis = uz / uLen;
+
+  const rx = Math.round((targetX * rxAxis + targetZ * rzAxis) / texelSize) * texelSize;
+  const ry = Math.round((targetX * uxAxis + targetZ * uzAxis) / texelSize) * texelSize;
+  const rz = targetX * sunDir.x + targetZ * sunDir.z;
+
+  const snapX = rxAxis * rx + uxAxis * ry + sunDir.x * rz;
+  const snapY = uyAxis * ry + sunDir.y * rz;
+  const snapZ = rzAxis * rx + uzAxis * ry + sunDir.z * rz;
+
+  const normalBias = Math.min(0.022, Math.max(0.006, texelSize * 0.30));
+  const bias = -0.0002;
+  const radius = Math.max(1.4, Math.min(3.2, 0.055 / Math.max(0.015, texelSize)));
+
+  return { extent, texelSize, snapX, snapY, snapZ, normalBias, bias, radius };
+}
+
 export function findFallbackGarage(G, clearance, overlapsBuilding) {
+  const stallSpan = Math.min(G.pit.halfSpan * 1.92, (G.pit.stalls[9] - G.pit.stalls[0]) + Math.max(8, G.hw * 1.2));
+  for (const alignedDep of [7.5, 5.2, 4.2]) {
+    const alignedGarD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + alignedDep * 0.5 + 3.2);
+    const candAligned = pose(G, 0, alignedGarD);
+    if (clearance.isBoxClear(candAligned.x, candAligned.y, candAligned.a, stallSpan, alignedDep, 2.2, overlapsBuilding)) {
+      return { pose: candAligned, lenM: stallSpan, depM: alignedDep, aligned: true };
+    }
+  }
+
   const lenM = Math.min(G.pit.halfSpan * 1.35, Math.max(20, G.hw * 4.2));
   const depM = 8.0;
   const garD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + depM * 0.5 + 3.2);
   for (const sTry of [0, -12, 12, -24, 24]) {
     const cand = pose(G, sTry, garD);
     if (clearance.isBoxClear(cand.x, cand.y, cand.a, lenM, depM, 2.2, overlapsBuilding)) {
-      return { pose: cand, lenM, depM };
+      return { pose: cand, lenM, depM, aligned: false };
     }
   }
   return null;
