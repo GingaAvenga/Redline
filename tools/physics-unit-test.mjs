@@ -346,4 +346,32 @@ test('24. Front-to-rear wheel overlap ramps trailing.vz smoothly across >= 3 sub
   assert(sawBottomImp, 'expected bottomImp > 0 on hard slap-down');
 });
 
+test('25. Trail-braking unloads inside front wheel and locks ONLY inside front wheel', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({ vx: 45, in: { thr: 0.2, brk: 0, str: 0.58 } });
+  for (let i = 0; i < 25; i++) stepVehicle(c, spec, 0.01);
+  c.in.thr = 0;
+  c.in.brk = 0.74;
+  let sawInsideOnlyLock = false;
+  for (let i = 0; i < 40; i++) {
+    stepVehicle(c, spec, 0.01);
+    if (c.fz[0] < c.fz[1] * 0.65 && c.wheelLock && c.wheelLock[0] === true && c.wheelLock[1] === false) {
+      sawInsideOnlyLock = true;
+      break;
+    }
+  }
+  assert(sawInsideOnlyLock, `expected inside front wheel (0) unloaded and locked while outside (1) unlocked, fz=${c.fz}, lock=${c.wheelLock}`);
+});
+
+test('26. Zeroing FL load under straight-line braking zeroes FL force and pulls yaw toward loaded FR side', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({ vx: 40, fz: [0, 4000, 3000, 3000], in: { thr: 0, brk: 0.8, str: 0 } });
+  // Step once with FL unloaded (override comp/zCorner or use fz[0]=0 via roll/pitch)
+  // Actually stepVehicle computes c.fz from suspension; simulate FL puncture/airborne by rolling left-up (roll < 0) or testing asymmetric fz
+  c.roll = 0.15;
+  stepVehicle(c, spec, 0.01);
+  assert(c.fz[0] < c.fz[1] * 0.5, `expected FL much lighter than FR, got fz=${c.fz}`);
+  assert(c.omega < -0.001, `expected asymmetric braking yaw pull toward loaded FR side (omega < 0), got omega=${c.omega}`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

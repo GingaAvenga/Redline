@@ -901,10 +901,17 @@ export function makeView(cv) {
           if (c.spinT > 0 && Math.random() < 0.5) {
             addMark({ kind: 'skid', wx: wq.x, wy: wq.y, s: c.s, d: c.d, a: ang, w: R.L * 0.18, len: R.L * 0.2 });
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * 0.24, 0xebedf0, 0.55, 'smoke');
-          } else if (fSat > 0.96 && (c.in?.brk || 0) > 0.35 && Math.random() < 0.35) {
-            const fx = wq.x + Math.cos(ang) * R.L * 0.3, fy = wq.y + Math.sin(ang) * R.L * 0.3;
-            addMark({ kind: 'skid', wx: fx, wy: fy, s: c.s, d: c.d, a: ang, w: carW * 0.34, len: R.L * 0.22 });
-            emit(fx, fy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.18, 0xf2f4f7, 0.5, 'smoke');
+          } else if ((c.wheelLock?.[0] || c.wheelLock?.[1] || (fSat > 0.96 && (c.in?.brk || 0) > 0.35)) && Math.random() < 0.35) {
+            const cosA = Math.cos(ang), sinA = Math.sin(ang);
+            const flLocked = c.wheelLock ? c.wheelLock[0] : true;
+            const frLocked = c.wheelLock ? c.wheelLock[1] : true;
+            for (const [locked, side] of [[flLocked, 1], [frLocked, -1]]) {
+              if (!locked) continue;
+              const fx = wq.x + cosA * R.L * 0.3 - sinA * side * carW * 0.36;
+              const fy = wq.y + sinA * R.L * 0.3 + cosA * side * carW * 0.36;
+              addMark({ kind: 'skid', wx: fx, wy: fy, s: c.s, d: c.d, a: ang, w: carW * 0.22, len: R.L * 0.22 });
+              emit(fx, fy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
+            }
           } else if (rSat > 0.98 && Math.random() < 0.25) {
             const rx = wq.x - Math.cos(ang) * R.L * 0.3, ry = wq.y - Math.sin(ang) * R.L * 0.3;
             emit(rx, ry, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * 0.16, 0xebebeb, 0.45, 'smoke');

@@ -117,32 +117,28 @@ export function stepVehicle(c, spec, h, env = {}) {
   const cosB = Math.cos(bankRad);
   const sinB = Math.sin(bankRad);
 
-  // Normal loads with longitudinal weight transfer from previous step's axLon
+  // 4-wheel normal loads (use 4-corner suspension c.fz when available, else static+transfer fallback)
   const axPrev = c.axLon || 0;
   const dFz = (m * axPrev * spec.hcg) / spec.wb;
   const FzStatic = m * (GRAV * cosB + vLon * vLon * Math.abs(env.kappa || 0) * sinB);
-  const FzF = Math.max(50, FzStatic * spec.wf + FdownF - dFz);
-  const FzR = Math.max(50, FzStatic * (1 - spec.wf) + FdownR + dFz);
+  const fzSumPrev = c.fz ? (c.fz[0] + c.fz[1] + c.fz[2] + c.fz[3]) : 0;
+  const fzW = fzSumPrev > 0 ? c.fz : [
+    Math.max(25, (FzStatic * spec.wf + FdownF - dFz) * 0.5),
+    Math.max(25, (FzStatic * spec.wf + FdownF - dFz) * 0.5),
+    Math.max(25, (FzStatic * (1 - spec.wf) + FdownR + dFz) * 0.5),
+    Math.max(25, (FzStatic * (1 - spec.wf) + FdownR + dFz) * 0.5),
+  ];
 
-  // Load-sensitive tire friction
-  const FzNom = (m * GRAV) * 0.5;
-  const muF = spec.mu0 * muSurf * clamp(1 - spec.loadSens * ((FzF - FzNom) / FzNom), 0.65, 1.15);
-  const muR = spec.mu0 * spec.rearGripBias * muSurf * clamp(1 - spec.loadSens * ((FzR - FzNom) / FzNom), 0.65, 1.15);
-
-  // Longitudinal forces (longitudinal-first traction circle)
+  // Longitudinal force request
   let FxReq = 0;
   let braking = false;
   if (rev && vLon <= 0.5) {
-    // Reverse gear capped at -7 m/s
     const revMax = -7.0;
-    if (vLon > revMax) {
-      FxReq = -thr * m * GRAV * 0.55;
-    }
+    if (vLon > revMax) FxReq = -thr * m * GRAV * 0.55;
   } else if (brk > 0.01 && vLon > 0.1) {
     braking = true;
     FxReq = -brk * m * GRAV * spec.maxBrakeG;
   } else if (brk > 0.01 && vLon <= 0.1) {
-    // Hold still under brake
     FxReq = -vLon * m * 20;
   } else if (thr > 0.01) {
     const vEff = Math.max(v, 3.0);
@@ -151,72 +147,67 @@ export function stepVehicle(c, spec, h, env = {}) {
     FxReq = thr * Math.min(Fpower, FgripMax);
   }
 
-  let FxF = 0;
-  let FxR = 0;
-  if (FxReq >= 0) {
-    FxF = FxReq * spec.driveBias;
-    FxR = FxReq * (1 - spec.driveBias);
-  } else {
-    FxF = FxReq * spec.brakeBias;
-    FxR = FxReq * (1 - spec.brakeBias);
-  }
-
-  const maxFxF = muF * FzF;
-  const maxFxR = muR * FzR;
-  const FxReqF = FxF;
-  const FxReqR = FxR;
-
-  let FyMaxF, FyMaxR;
-  if (Math.abs(FxReqF) > maxFxF) {
-    FxF = Math.sign(FxReqF) * 0.86 * maxFxF;
-    FyMaxF = 0.18 * maxFxF;
-  } else {
-    FyMaxF = Math.sqrt(Math.max(0, maxFxF * maxFxF - FxF * FxF));
-  }
-  if (Math.abs(FxReqR) > maxFxR) {
-    FxR = Math.sign(FxReqR) * 0.86 * maxFxR;
-    FyMaxR = 0.18 * maxFxR;
-  } else {
-    FyMaxR = Math.sqrt(Math.max(0, maxFxR * maxFxR - FxR * FxR));
-  }
-
-  // Wheel-frame front slip angle + tire relaxation
+  if (!c.alpha) c.alpha = [0, 0, 0, 0];
+  if (!c.wheelLock) c.wheelLock = [false, false, false, false];
+  const halfT = spec.trackW * 0.5;
+  const lx = [spec.lf, spec.lf, -spec.lr, -spec.lr];
+  const ly = [halfT, -halfT, halfT, -halfT];
   const cosD = Math.cos(delta), sinD = Math.sin(delta);
-  const vfLat = vLat + spec.lf * c.omega;
-  const uwF = vLon * cosD + vfLat * sinD;
-  const vwF = -vLon * sinD + vfLat * cosD;
-  const alphaF_ss = Math.atan2(vwF, Math.hypot(uwF, 2.0));
-  const alphaR_ss = Math.atan2(vLat - spec.lr * c.omega, Math.hypot(vLon, 2.0));
-
   const relK = 1 - Math.exp(-Math.hypot(vLon, 1.5) * h / Math.max(0.1, spec.relaxLen || 0.25));
-  const alphaF = (c.alphaF || 0) + (alphaF_ss - (c.alphaF || 0)) * relK;
-  const alphaR = (c.alphaR || 0) + (alphaR_ss - (c.alphaR || 0)) * relK;
-
-  let FyF = pacejkaLat(alphaF, FyMaxF, spec.B, spec.C, spec.E);
-  let FyR = pacejkaLat(alphaR, FyMaxR, spec.B, spec.C, spec.E);
-
-  // Low-speed fade below 1.0 m/s + semi-implicit stability scale below 5.0 m/s
   const fade = v < 1.0 ? v : 1.0;
   const stab = v < 5.0 ? 1 / (1 + 12 * h * (1 - v / 5.0)) : 1;
-  FyF *= fade * stab;
-  FyR *= fade * stab;
+  const latGripScale = Math.max(0.2, 1 - c.latGripPen) * (c.puncture > 0 ? 0.55 : 1);
+  const FzNom4 = m * GRAV * 0.25;
 
-  // Rolling resistance + aero drag + grounded vs airborne forces
-  let FxTotal, FyTotal, Mz;
+  let FxTotal = 0, FyTotal = 0, Mz = 0;
+  const sat = [0, 0, 0, 0];
+
   if (c.isAirborne) {
-    FxF = 0; FxR = 0; FyF = 0; FyR = 0;
+    for (let i = 0; i < 4; i++) c.wheelLock[i] = false;
     FxTotal = -Fdrag * (v > 0.01 ? vLon / v : 0);
-    FyTotal = 0;
-    Mz = 0;
   } else {
-    const latGripScale = Math.max(0.2, 1 - c.latGripPen) * (c.puncture > 0 ? 0.55 : 1);
-    FyF *= latGripScale;
-    FyR *= latGripScale;
+    let sumFzW = 0;
+    for (let i = 0; i < 4; i++) {
+      const fz_i = Math.max(0, fzW[i]);
+      sumFzW += fz_i;
+      const isFront = i < 2;
+      const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
+      const split = FxReq >= 0 ? (isFront ? spec.driveBias * 0.5 : (1 - spec.driveBias) * 0.5) : (isFront ? spec.brakeBias * 0.5 : (1 - spec.brakeBias) * 0.5);
+      const FxReq_i = FxReq * split;
+      const maxFx_i = mu_i * fz_i;
+      sat[i] = maxFx_i > 0 ? Math.abs(FxReq_i) / maxFx_i : (Math.abs(FxReq_i) > 1 ? 1 : 0);
 
-    const Froll = crrSurf * (FzF + FzR);
-    FxTotal = FxF * Math.cos(delta) - FyF * Math.sin(delta) + FxR - Fdrag * (v > 0.01 ? vLon / v : 0) - Froll * Math.sign(vLon);
-    FyTotal = FxF * Math.sin(delta) + FyF * Math.cos(delta) + FyR;
-    Mz = spec.lf * (FxF * Math.sin(delta) + FyF * Math.cos(delta)) - spec.lr * FyR;
+      let Fx_i = 0, FyMax_i = 0;
+      if (fz_i <= 0) {
+        c.wheelLock[i] = false;
+      } else if (Math.abs(FxReq_i) > maxFx_i) {
+        Fx_i = Math.sign(FxReq_i) * 0.86 * maxFx_i;
+        FyMax_i = 0.18 * maxFx_i;
+        c.wheelLock[i] = braking;
+      } else {
+        Fx_i = FxReq_i;
+        FyMax_i = Math.sqrt(Math.max(0, maxFx_i * maxFx_i - Fx_i * Fx_i));
+        c.wheelLock[i] = false;
+      }
+
+      const u_i = vLon - c.omega * ly[i];
+      const v_i = vLat + c.omega * lx[i];
+      const uw_i = isFront ? (u_i * cosD + v_i * sinD) : u_i;
+      const vw_i = isFront ? (-u_i * sinD + v_i * cosD) : v_i;
+      const alpha_ss = Math.atan2(vw_i, Math.hypot(uw_i, 2.0));
+      c.alpha[i] = c.alpha[i] + (alpha_ss - c.alpha[i]) * relK;
+
+      const Fy_i = pacejkaLat(c.alpha[i], FyMax_i, spec.B, spec.C, spec.E) * fade * stab * latGripScale;
+      sat[i] = maxFx_i > 0 ? Math.hypot(FxReq_i, Fy_i) / maxFx_i : (Math.abs(FxReq_i) > 1 ? 1 : 0);
+      const FxW_i = isFront ? (Fx_i * cosD - Fy_i * sinD) : Fx_i;
+      const FyW_i = isFront ? (Fx_i * sinD + Fy_i * cosD) : Fy_i;
+      FxTotal += FxW_i;
+      FyTotal += FyW_i;
+      Mz += lx[i] * FyW_i - ly[i] * FxW_i;
+    }
+
+    const Froll = crrSurf * sumFzW;
+    FxTotal -= Fdrag * (v > 0.01 ? vLon / v : 0) + Froll * Math.sign(vLon);
 
     if (c.puncture > 0 && v > 0.5) {
       const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture) * Math.min(1, v / 5);
@@ -227,6 +218,11 @@ export function stepVehicle(c, spec, h, env = {}) {
       FxTotal -= 12 * m * Math.sign(vLon);
     }
   }
+  const alphaF = 0.5 * (c.alpha[0] + c.alpha[1]);
+  const alphaR = 0.5 * (c.alpha[2] + c.alpha[3]);
+  const FxReqF = FxReq * spec.brakeBias, FxReqR = FxReq * (1 - spec.brakeBias);
+  const maxFxF = Math.max(1, sat[0] > 0 ? Math.abs(FxReqF * 0.5) / sat[0] : 1);
+  const maxFxR = Math.max(1, sat[2] > 0 ? Math.abs(FxReqR * 0.5) / sat[2] : 1);
 
   let axLon = FxTotal / m;
   let ayLat = FyTotal / m;
@@ -248,7 +244,6 @@ export function stepVehicle(c, spec, h, env = {}) {
   // 4-corner suspension & 6-DOF pitch / roll / heave integration (2 substeps)
   if (!c.fz) c.fz = [0, 0, 0, 0];
   if (!c.comp) c.comp = [0, 0, 0, 0];
-  const halfT = spec.trackW * 0.5;
   const cx = [spec.lf, spec.lf, -spec.lr, -spec.lr];
   const cy = [halfT, -halfT, halfT, -halfT];
   const fStat = [
@@ -358,8 +353,8 @@ export function stepVehicle(c, spec, h, env = {}) {
   c.alphaF = alphaF;
   c.alphaR = alphaR;
   c.beta = Math.atan2(vLat, Math.max(Math.abs(vLon), 0.5));
-  c.frontSat = Math.hypot(FxReqF, FyF) / Math.max(1, maxFxF);
-  c.rearSat = Math.hypot(FxReqR, FyR) / Math.max(1, maxFxR);
+  c.frontSat = Math.max(sat[0], sat[1]);
+  c.rearSat = Math.max(sat[2], sat[3]);
   c.braking = braking;
 }
 
