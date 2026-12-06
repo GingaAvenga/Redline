@@ -230,4 +230,33 @@ test('15. Damage modifiers: steerBias, latGripPen, frontAeroLoss, puncture', () 
   assert(Math.abs(punct.ayLat) < Math.abs(healthy.ayLat), 'puncture should reduce lateral grip');
 });
 
+test('16. Airborne car (z: 1.2) does not collide with grounded car (z: 0)', () => {
+  const a = makeCar({ x: 0, y: 0, z: 1.2, theta: 0, vx: 20, vy: 0 });
+  const b = makeCar({ x: 0.5, y: 0, z: 0, theta: 0, vx: 20, vy: 0 });
+  const res = resolveCarCarCollision(a, b, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(res.hit === false, `expected hit === false, got ${res.hit}`);
+});
+
+test('17. Airborne trailing car does not re-launch higher and single launch caps vz <= 6.2', () => {
+  const lead1 = makeCar({ x: 3.55, y: 1.68, theta: 0, vx: 20, vy: 0 });
+  const trail1 = makeCar({ x: 0, y: 0, z: 0.5, vz: 2.0, isAirborne: true, theta: 0, vx: 30, vy: 0 });
+  resolveCarCarCollision(lead1, trail1, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(trail1.vz === 2.0, `already-airborne trailing car should not re-launch higher, got vz=${trail1.vz}`);
+
+  const lead2 = makeCar({ x: 3.55, y: 1.68, theta: 0, vx: 10, vy: 0 });
+  const trail2 = makeCar({ x: 0, y: 0, z: 0, vz: 0, isAirborne: false, theta: 0, vx: 45, vy: 0 });
+  const res2 = resolveCarCarCollision(lead2, trail2, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(res2.launched === trail2 && trail2.vz <= 6.2, `single launch should cap vz <= 6.2, got vz=${trail2.vz}`);
+});
+
+test('18. Open-wheel central nose colliding with exposed corner wheel returns hit === true', () => {
+  // Car A central chassis (cHL = 2.4 * 0.94 = 2.256, cHW = 1.05 * 0.5 = 0.525)
+  // Car B RL wheel at lx=-0.66*2.4=-1.584, ly=-0.84*1.05=-0.882, wHL=0.528, wHW=0.273
+  // Place Car B so its RL wheel overlaps Car A's front nose (x ~ 2.0, y ~ 0), while Car A's wheels and Car B's chassis miss.
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 25, vy: 0 });
+  const b = makeCar({ x: 3.6, y: 0.88, theta: 0, vx: 20, vy: 0 });
+  const res = resolveCarCarCollision(a, b, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(res.hit === true && res.contactKind === 'chassis', `expected chassis hit, got hit=${res.hit}, kind=${res.contactKind}`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

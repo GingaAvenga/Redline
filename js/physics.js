@@ -461,6 +461,9 @@ const WHEEL_OFFSETS = [
 ];
 
 export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) {
+    return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
+  }
   if (!opts.openWheel) {
     const col = satOBB(a.x, a.y, a.theta, halfL, halfW, b.x, b.y, b.theta, halfL, halfW);
     if (!col) {
@@ -496,18 +499,20 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
       const closingV = Math.max(-res.relVn, lonClosing);
 
       if (isFrontRear && closingV > 0.6) {
+        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
+        if (a.interlockT <= 0 && b.interlockT <= 0) {
+          leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
+          trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
+        }
         a.interlockT = 0.065;
         b.interlockT = 0.065;
-        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
-        leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
-        trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
 
-        if (closingV > 2.8) {
-          trailing.vz = Math.max(trailing.vz || 0, clamp(2.6 + closingV * 0.48, 3.0, 7.8));
+        if (!trailing.isAirborne && (trailing.z || 0) <= 0.02 && closingV > 3.6) {
+          trailing.vz = clamp(2.4 + (closingV - 3.6) * 0.35, 3.0, 6.2);
           trailing.z = Math.max(trailing.z || 0, 0.05);
           trailing.isAirborne = true;
-          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(1.6 + (closingV - 2.8) * 0.3, 1.6, 3.2);
-          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(1.2 + (closingV - 2.8) * 0.25, 1.2, 2.5);
+          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(1.6 + (closingV - 3.6) * 0.3, 1.6, 3.2);
+          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(1.2 + (closingV - 3.6) * 0.25, 1.2, 2.5);
         }
         return { ...res, contactKind: 'wheelInterlock', leading, trailing, launched: trailing.isAirborne ? trailing : null, closingV };
       }
@@ -522,9 +527,31 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
     }
   }
 
-  // 2. Central chassis OBB vs chassis OBB
+  // 2. Central chassis OBB vs exposed wheel OBBs
   const cHL = halfL * 0.94;
   const cHW = halfW * 0.50;
+  for (let j = 0; j < 4; j++) {
+    const wb = WHEEL_OFFSETS[j];
+    const wbx = b.x + cosB * (wb.lx * halfL) - sinB * (wb.ly * halfW);
+    const wby = b.y + sinB * (wb.lx * halfL) + cosB * (wb.ly * halfW);
+    const col = satOBB(a.x, a.y, a.theta, cHL, cHW, wbx, wby, b.theta, wHL, wHW);
+    if (col) {
+      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, 0.65);
+      return { ...res, contactKind: 'chassis', launched: null };
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    const wa = WHEEL_OFFSETS[i];
+    const wax = a.x + cosA * (wa.lx * halfL) - sinA * (wa.ly * halfW);
+    const way = a.y + sinA * (wa.lx * halfL) + cosA * (wa.ly * halfW);
+    const col = satOBB(wax, way, a.theta, wHL, wHW, b.x, b.y, b.theta, cHL, cHW);
+    if (col) {
+      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, 0.65);
+      return { ...res, contactKind: 'chassis', launched: null };
+    }
+  }
+
+  // 3. Central chassis OBB vs chassis OBB
   const colCC = satOBB(a.x, a.y, a.theta, cHL, cHW, b.x, b.y, b.theta, cHL, cHW);
   if (colCC) {
     const res = applyOBBImpulse(a, b, colCC, massA, IzA, massB, IzB);
