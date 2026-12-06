@@ -622,7 +622,7 @@ function loop(now) {
     if (brk !== lastBrk) { lastBrk = brk; $('t-brk').style.width = brk + '%'; }
     if (str !== lastStr) { lastStr = str; $('t-str').style.left = str + '%'; }
   }
-  acc += rawDt; if (acc > .2) { acc = 0; hud(); }
+  acc += rawDt; if (acc > .2) { acc = 0; hud(); updateTelHud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);
 }
@@ -660,3 +660,42 @@ window.__redlineDebug = {
   getTelemetry() { return R ? R.telemetry : null; },
   getState() { return { phase, t: R ? R.t : 0, tier: S.tier, track: R ? R.track : null, cars: R ? R.cars.length : 0, speed }; },
 };
+
+/* ---------- URL autostart & live telemetry HUD ---------- */
+let telHudEl = null;
+function updateTelHud() {
+  if (!telemetryEnabled()) return;
+  if (!telHudEl) {
+    telHudEl = document.createElement('pre');
+    telHudEl.id = 'tel-hud';
+    telHudEl.style.cssText = 'position:fixed;top:8px;left:8px;margin:0;pointer-events:none;z-index:20;font:11px monospace;background:rgba(10,12,16,0.82);color:#e6f0ff;padding:6px 8px;border-radius:6px;';
+    document.body.appendChild(telHudEl);
+  }
+  const tel = R && R.telemetry;
+  if (!tel) { telHudEl.textContent = 'TEL: waiting...'; return; }
+  const t = R.t != null ? R.t.toFixed(1) : '0.0';
+  const avgSlip = tel.slipCount ? (tel.slipSumDeg / tel.slipCount).toFixed(2) : '0.00';
+  const satPct = tel.slipCount ? ((tel.satCount / tel.slipCount) * 100).toFixed(1) : '0.0';
+  const done = tel.logged ? ' [DONE 30s]' : '';
+  telHudEl.textContent =
+    `class=${tel.class || tier().id} t=${t}s${done}\n` +
+    `alpha=${(tel.peakAlphaDeg || 0).toFixed(2)}° avgSlip=${avgSlip}° peakSlip=${(tel.peakSlipDeg || 0).toFixed(2)}° sat=${satPct}%\n` +
+    `rub=${tel.rubCount || 0} wheelRub=${tel.wheelRubCount || 0} interlock=${tel.interlockCount || 0}\n` +
+    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${tel.damageEvents || 0}`;
+}
+
+{
+  const qp = new URLSearchParams(location.search);
+  const tierParam = qp.get('tier');
+  const trackParam = qp.get('track');
+  const speedRaw = Number(qp.get('speed'));
+  const speedParam = Number.isFinite(speedRaw) && speedRaw > 0 ? Math.max(1, Math.min(10, speedRaw)) : undefined;
+  if (qp.get('autostart') === '1') {
+    const tId = tierParam && TIER[tierParam] ? tierParam : S.tier;
+    const trId = trackParam && TRACKS[trackParam] ? trackParam : undefined;
+    window.__redlineDebug.startTestRace(tId, trId, { telemetry: telemetryEnabled(), speed: speedParam });
+    if (qp.get('tv') === '1') setTv(true);
+    else if (qp.get('follow') === '1' || qp.get('tv') !== '1') view.setFollow(true);
+  }
+  updateTelHud();
+}

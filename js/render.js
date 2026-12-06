@@ -864,7 +864,7 @@ export function makeView(cv) {
         const zOff = cz * scale;
 
         entry.mesh.position.set(w.x, w.y + zOff, w.z);
-        entry.mesh.rotation.set(bankRoll + (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
+        entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
 
         if (entry.shadow) {

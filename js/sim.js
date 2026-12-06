@@ -36,7 +36,7 @@ function mkCar(o, me, id, st) {
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null, gridPos: 0, led: 0,
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, drsArmed: 0, omOn: false, boost: '',
     yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
-    defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, draftT: 0,
+    defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, interlockCool: 0, draftT: 0,
     intent: 'CLEAN_AIR', intentT: 0, reactT: 0,
     drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 },
     rivalId: o.rivalId || null, policy: null,
@@ -80,7 +80,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   const veh = buildSpec(tier);
   const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh,
-    telemetry: opts.telemetry ? createTelemetry(tier.car) : null,
+    telemetry: opts.telemetry ? createTelemetry(tier.car, veh) : null,
     wall: track.type === 'street' ? G.hw * 1.16 : track.type === 'oval' ? G.hw * 1.12 : track.type === 'kart' ? G.hw * 2.4 : G.hw * 2.8, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
     laps, base, k, rateScale, pits: tier.pits, drsZones: track.drsZones || [], wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
@@ -243,9 +243,21 @@ function sub(R, h, rng, ev) {
   if (R.telemetry) recordTelemetry(R, onTrk);
 }
 
-export function createTelemetry(carClass) {
+function pacejkaPeakDeg(veh) {
+  if (!veh) return 12;
+  let bestA = 0, bestF = -1;
+  for (let a = 0; a <= 0.6; a += 0.002) {
+    const Ba = veh.B * a;
+    const f = Math.sin(veh.C * Math.atan(Ba - veh.E * (Ba - Math.atan(Ba))));
+    if (f > bestF) { bestF = f; bestA = a; }
+  }
+  return bestA * 180 / Math.PI;
+}
+
+export function createTelemetry(carClass, veh) {
   return {
     carClass: carClass || 'unknown',
+    peakAlphaDeg: +pacejkaPeakDeg(veh).toFixed(2),
     logged: false,
     samples: 0,
     cornerSamples: 0,
@@ -272,14 +284,14 @@ function recordTelemetry(R, act) {
   if (!T || T.logged) return;
   for (const c of act) {
     if (c.out || c.pitState !== 'none') continue;
-    const slipDeg = Math.abs((c.beta || 0) * 180 / Math.PI);
+    const slipDeg = Math.max(Math.abs(c.alphaF || 0), Math.abs(c.alphaR || 0)) * 180 / Math.PI;
     T.samples++;
     T.slipSumDeg += slipDeg;
     if (slipDeg > T.peakSlipDeg) T.peakSlipDeg = slipDeg;
     const inCorner = Math.abs(R.G.signedK[c.segIdx] || 0) > 0.002 && c.v > 10;
     if (inCorner) {
       T.cornerSamples++;
-      if ((c.frontSat || 0) > 1.0 || (c.rearSat || 0) > 1.0) T.satSamples++;
+      if (slipDeg > T.peakAlphaDeg) T.satSamples++;
     }
     if ((c.z || 0) > T.maxZ) T.maxZ = c.z;
     if (c.landImp > 0.4) T.airborneEvents++;
@@ -297,6 +309,7 @@ function recordTelemetry(R, act) {
       t: +R.t.toFixed(2),
       avgSlipDeg: T.avgSlipDeg,
       peakSlipDeg: T.peakSlipDeg,
+      peakAlphaDeg: T.peakAlphaDeg,
       satPct: T.satPct,
       contactCount: T.contactCount,
       avgImpulse: T.avgImpulse,
@@ -314,6 +327,7 @@ function recordTelemetry(R, act) {
 function tickTimers(c, h) {
   if (c.cool > 0) c.cool -= h;
   if (c.rubCool > 0) c.rubCool -= h;
+  if (c.interlockCool > 0) c.interlockCool -= h;
   if (c.defT > 0) c.defT -= h;
   if (c.diveT > 0) c.diveT -= h;
   if (c.diveCool > 0) c.diveCool -= h;
@@ -513,9 +527,11 @@ function steer(R, c) {
   const alpha = wrapA(Math.atan2(tp.y - c.y, tp.x - c.x) - c.theta);
   const ppStr = Math.atan2(2 * R.veh.wb * Math.sin(alpha), Ld) / R.veh.maxSteer;
   const omegaRef = c.v * G.signedK[c.segIdx];
-  // Subtle counter-steer over-correction when stepping out past peak slip angle
-  const overCorr = Math.abs(c.beta || 0) > 0.08 ? -Math.sign(c.beta) * Math.min(0.22, (Math.abs(c.beta) - 0.08) * (1.2 - (c.drv?.composure ?? 0.6) * 0.65)) : 0;
-  const rawStr = ppStr - K_BETA * (c.beta || 0) - K_OMEGA * ((c.omega || 0) - omegaRef) + overCorr;
+  const kBeta = 0.48 + (c.drv?.composure ?? 0.6) * 0.12;
+  const pushSlip = Math.abs(c.beta || 0) > 0.05 && Math.abs(c.beta || 0) < 0.28
+    ? Math.sign(c.beta) * 0.08 * (1 - (c.drv?.composure ?? 0.6))
+    : 0;
+  const rawStr = ppStr - kBeta * (c.beta || 0) - K_OMEGA * ((c.omega || 0) - omegaRef) + pushSlip;
   c.in.str = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
   c.in.rev = false;
 }
@@ -947,11 +963,16 @@ function resolve(R, act, rng, ev) {
         T.impSum += res.jn;
         if (res.jn > T.maxImpulse) T.maxImpulse = res.jn;
       }
-      // A rigid-body corner impulse overstates yaw: real tyres and drivers soak up light contact.
-      // Keep only part of the yaw kick, less for rubs and for cars built to lean on each other.
-      const keep = clamp(res.jn / (mass * 8), 0.1, 0.8) / R.dur;
-      x.omega = wx + (x.omega - wx) * Math.min(1, keep);
-      y.omega = wy + (y.omega - wy) * Math.min(1, keep);
+      if (res.contactKind !== 'wheelRub' && res.contactKind !== 'wheelInterlock') {
+        // A rigid-body corner impulse overstates yaw: real tyres and drivers soak up light contact.
+        // Keep only part of the yaw kick, less for rubs and for cars built to lean on each other.
+        const keep = clamp(res.jn / (mass * 8), 0.1, 0.8) / R.dur;
+        x.omega = wx + (x.omega - wx) * Math.min(1, keep);
+        y.omega = wy + (y.omega - wy) * Math.min(1, keep);
+      } else {
+        x.omega = clamp(x.omega, -6, 6);
+        y.omega = clamp(y.omega, -6, 6);
+      }
       x.yawV = x.omega; y.yawV = y.omega;
       if (Math.abs(x.omega) > 2.6) x.spinT = Math.max(x.spinT, 0.5);
       if (Math.abs(y.omega) > 2.6) y.spinT = Math.max(y.spinT, 0.5);
@@ -969,27 +990,30 @@ function resolve(R, act, rng, ev) {
           }
         }
       } else if (res.contactKind === 'wheelInterlock') {
-        if (T) T.interlockCount++;
-        ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
-        if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
-          const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
-          const sev = clamp(res.jn / (mass * 10), 0.25, 1);
-          x.cool = y.cool = 6;
-          ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
-        }
-        const victim = res.trailing || y;
-        if (res.jn >= mass * 4.5) {
-          if (rng() < 0.45 / R.dur) {
-            if (T) T.damageEvents.detachedWheel++;
-            retire(R, victim, 'Detached wheel', rng, ev);
-          } else {
-            victim.puncture = 1;
-            if (T) T.damageEvents.puncture++;
+        if (x.interlockCool <= 0 && y.interlockCool <= 0) {
+          x.interlockCool = y.interlockCool = 0.45;
+          if (T) T.interlockCount++;
+          ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
+          if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
+            const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
+            const sev = clamp(res.jn / (mass * 10), 0.25, 1);
+            x.cool = y.cool = 6;
+            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
           }
-        } else if (res.jn >= mass * 2.0) {
-          victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
-          if (T) T.damageEvents.aeroLoss++;
-          ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
+          const victim = res.trailing || y;
+          if (res.jn >= mass * 4.5) {
+            if (rng() < 0.45 / R.dur) {
+              if (T) T.damageEvents.detachedWheel++;
+              retire(R, victim, 'Detached wheel', rng, ev);
+            } else {
+              victim.puncture = 1;
+              if (T) T.damageEvents.puncture++;
+            }
+          } else if (res.jn >= mass * 2.0) {
+            victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
+            if (T) T.damageEvents.aeroLoss++;
+            ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
+          }
         }
       } else if (res.jn < mass * 2.5) {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
