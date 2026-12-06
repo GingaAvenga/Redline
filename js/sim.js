@@ -46,7 +46,7 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, interlockT: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], interlockT: 0,
     steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
@@ -761,7 +761,7 @@ function stepCar(R, c, { m, f, b }, act, h, rng, ev) {
   });
 
   const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
-  if (c.landImp > 0.4) ev.push({ type: 'landing', c, imp: c.landImp, s: c.s, d: c.d });
+  if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
   if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
     const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));

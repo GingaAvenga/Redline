@@ -552,9 +552,10 @@ export function makeView(cv) {
       } else if (e.type === 'landing') {
         const q = pose(G, e.s, e.d);
         const imp = Math.min(2.5, (e.imp || 1) * 0.35);
-        for (let i = 0; i < 10; i++) {
+        const nSparks = e.bottom ? 16 : 10;
+        for (let i = 0; i < nSparks; i++) {
           const a = Math.random() * 6.28, sp = u * (2.2 + Math.random() * 4.0) * imp;
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffd24d, 0.28, 'spark');
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, e.bottom ? 0xffe066 : 0xffd24d, 0.28, 'spark');
         }
         for (let i = 0; i < 6; i++) {
           const a = Math.random() * 6.28, sp = u * (0.8 + Math.random() * 1.8) * imp;

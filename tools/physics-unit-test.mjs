@@ -210,7 +210,7 @@ test('14. Open-wheel front-to-rear interlock and launch', () => {
   const res = resolveCarCarCollision(lead, trail, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
   assert(res.hit === true && res.contactKind === 'wheelInterlock', `expected wheelInterlock, got ${res.contactKind}`);
   assert(lead.interlockT > 0 && trail.interlockT > 0, 'both cars should have interlockT > 0');
-  assert(res.launched === trail && trail.isAirborne === true && trail.vz >= 3.0, 'trailing car should launch');
+  assert(res.launched === trail && trail.isAirborne === true && trail.vz > 0, 'trailing car should launch');
 });
 
 test('15. Damage modifiers: steerBias, latGripPen, frontAeroLoss, puncture', () => {
@@ -289,6 +289,61 @@ test('21. Open-wheel CAR_SHAPES bounds match front wing and sidepod cutout', () 
   const cutoutMiss = makeCar({ x: 0.4, y: 2.35, theta: 0, vx: 30, vy: 0 });
   const r2 = resolveCarCarCollision(a, cutoutMiss, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
   assert(r2.hit === false, `expected sidepod/wheel cutout to miss, got hit=${r2.hit}`);
+});
+
+test('22. Nose-up airborne drop: rear wheels contact first, inducing negative pitchRate slap-down and settling at z ~ 0', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({ z: 0.45, pitch: 0.25, vz: -1.5, pitchRate: 0 });
+  let sawNegPitchRate = false;
+  for (let i = 0; i < 150; i++) {
+    stepVehicle(c, spec, 0.01);
+    if (c.pitchRate < -0.1) sawNegPitchRate = true;
+  }
+  assert(sawNegPitchRate, 'expected rear-first contact to induce negative pitchRate slap-down');
+  assert(Math.abs(c.z) < 0.05 && Math.abs(c.pitch) < 0.05, `expected settled at z~0, pitch~0, got z=${c.z}, pitch=${c.pitch}`);
+  assert(Array.isArray(c.comp) && c.comp.length === 4 && Array.isArray(c.fz) && c.fz.length === 4, 'expected 4-corner comp and fz arrays');
+});
+
+test('23. Hard braking compresses front struts via inertial transfer; cornering compresses outer struts with fz sum ~ m*g + Fdown', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const brkCar = makeCar({ vx: 40, in: { thr: 0, brk: 1, str: 0 } });
+  for (let i = 0; i < 20; i++) {
+    stepVehicle(brkCar, spec, 0.01);
+  }
+  assert(brkCar.comp[0] > brkCar.comp[2] && brkCar.comp[1] > brkCar.comp[3],
+    `expected front struts more compressed under braking, got comp=${brkCar.comp}`);
+  assert(brkCar.pitch < -0.005, `expected nose-down pitch under braking, got pitch=${brkCar.pitch}`);
+
+  const corCar = makeCar({ vx: 35, in: { thr: 0.2, brk: 0, str: 0.8 } });
+  for (let i = 0; i < 30; i++) {
+    stepVehicle(corCar, spec, 0.01);
+  }
+  assert(corCar.comp[1] > corCar.comp[0] && corCar.comp[3] > corCar.comp[2],
+    `expected outer struts more compressed in left turn, got comp=${corCar.comp}`);
+  const fzSum = corCar.fz.reduce((a, b) => a + b, 0);
+  const expectedMin = spec.mass * 9.81;
+  assert(fzSum > expectedMin * 0.9, `expected fz sum >= ~m*g (${expectedMin.toFixed(0)}), got ${fzSum.toFixed(0)}`);
+});
+
+test('24. Front-to-rear wheel overlap ramps trailing.vz smoothly across >= 3 substeps, caps peak < 2.2m, and triggers bottomImp on slap-down', () => {
+  const spec = buildSpec({ car: 'gp', vmax: 340 });
+  const lead = makeCar({ x: 3.4, y: 1.65, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, in: { thr: 0.3, brk: 0, str: 0 } });
+  const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 35, vy: 0, z: 0, vz: 0, in: { thr: 0.5, brk: 0, str: 0 } });
+  let maxZ = 0;
+  let vzAfterStep1 = 0;
+  let sawBottomImp = false;
+  for (let i = 0; i < 120; i++) {
+    const c = collectCarContacts(trail, lead, 2.4, 1.05, spec.mass, spec.Iz, spec.mass, spec.Iz, { openWheel: true, carKind: 'gp' });
+    if (c) solveContactConstraints([c], 4);
+    stepVehicle(lead, spec, 0.01);
+    stepVehicle(trail, spec, 0.01);
+    if (i === 0) vzAfterStep1 = trail.vz;
+    if (trail.z > maxZ) maxZ = trail.z;
+    if (trail.bottomImp > 0) sawBottomImp = true;
+  }
+  assert(vzAfterStep1 < 3.0, `expected smooth ramp without substep-1 teleport >= 3.0, got vz=${vzAfterStep1}`);
+  assert(maxZ > 0.05 && maxZ < 2.2, `expected wheel-climb hop between 0.05m and 2.2m, got maxZ=${maxZ}`);
+  assert(sawBottomImp, 'expected bottomImp > 0 on hard slap-down');
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

@@ -13,15 +13,15 @@ export const SURFACE = {
 };
 
 export const VEH = {
-  kart:    { openWheel: false, pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.08, B: 11.0, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.44, Crr: 0.015, relaxLen: 0.25 },
-  gp:      { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.07, B: 13.0, C: 1.65, E:  0.00, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  indy:    { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.58, E: -0.05, rearGripBias: 1.03, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  stock:   { openWheel: false, pitchK: 28, pitchC: 7.5, pitchGain: 0.0065, rollK: 26, rollC: 7.0, rollGain: 0.0095, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
-  truck:   { openWheel: false, pitchK: 28, pitchC: 7.5, pitchGain: 0.0065, rollK: 26, rollC: 7.0, rollGain: 0.0095, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
-  gt:      { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  proto:   { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
-  hyper:   { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
+  kart:    { openWheel: false, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.015, bumpK: 180000, mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
+  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.08, B: 11.0, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.44, Crr: 0.015, relaxLen: 0.25 },
+  gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.07, B: 13.0, C: 1.65, E:  0.00, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.58, E: -0.05, rearGripBias: 1.03, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
+  truck:   { openWheel: false, Ix: 750, Iy: 2150, trackW: 1.62, rideH: 0.130, kSusp: 36000,  cSusp: 3800, kArb: 12000, bumpGap: 0.065, bumpK: 110000, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
+  gt:      { openWheel: false, Ix: 480, Iy: 1550, trackW: 1.58, rideH: 0.070, kSusp: 65000,  cSusp: 4800, kArb: 24000, bumpGap: 0.030, bumpK: 220000, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  proto:   { openWheel: false, Ix: 340, Iy: 1080, trackW: 1.62, rideH: 0.055, kSusp: 90000,  cSusp: 5500, kArb: 34000, bumpGap: 0.022, bumpK: 300000, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
+  hyper:   { openWheel: false, Ix: 380, Iy: 1250, trackW: 1.64, rideH: 0.060, kSusp: 88000,  cSusp: 5400, kArb: 32000, bumpGap: 0.024, bumpK: 290000, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -93,27 +93,10 @@ export function stepVehicle(c, spec, h, env = {}) {
   let vLat = -c.vx * sinT + c.vy * cosT;
   const v = Math.hypot(vLon, vLat);
 
-  // Vertical / airborne integration
+  // Vertical / airborne state (4-corner suspension integrates z, pitch, roll below)
   c.landImp = 0;
+  c.bottomImp = 0;
   c.isAirborne = (c.z || 0) > 0.02;
-  if (c.isAirborne || (c.z || 0) > 0 || (c.vz || 0) > 0) {
-    c.vz -= GRAV * h;
-    c.z += c.vz * h;
-    if (c.z <= 0) {
-      const impactV = Math.max(0, -c.vz);
-      c.z = 0;
-      c.isAirborne = false;
-      if (impactV > 0.4) {
-        c.vz = impactV > 1.8 ? impactV * 0.22 : 0;
-        c.pitchRate += Math.min(2.5, impactV * 0.45);
-        c.rollRate += (vLat >= 0 ? 1 : -1) * Math.min(1.8, impactV * 0.25);
-        c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
-        c.landImp = impactV;
-      } else {
-        c.vz = 0;
-      }
-    }
-  }
   if (c.interlockT > 0) c.interlockT = Math.max(0, c.interlockT - h);
 
   const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
@@ -262,21 +245,84 @@ export function stepVehicle(c, spec, h, env = {}) {
   vLat += ayLat * h;
   c.omega += alphaYaw * h;
 
-  // 6-DOF pitch & roll integration
-  if (c.isAirborne) {
-    const airDamp = Math.exp(-0.8 * h);
-    c.pitchRate *= airDamp;
-    c.rollRate *= airDamp;
-    c.pitch = clamp(c.pitch + c.pitchRate * h, -0.85, 0.85);
-    c.roll = clamp(c.roll + c.rollRate * h, -0.85, 0.85);
-  } else {
-    const targetPitch = clamp(axLon * spec.pitchGain, -0.14, 0.14);
-    const targetRoll = clamp(ayLat * spec.rollGain, -0.18, 0.18);
-    c.pitchRate += ((targetPitch - c.pitch) * spec.pitchK - c.pitchRate * spec.pitchC) * h;
-    c.pitch = clamp(c.pitch + c.pitchRate * h, -0.25, 0.25);
-    c.rollRate += ((targetRoll - c.roll) * spec.rollK - c.rollRate * spec.rollC) * h;
-    c.roll = clamp(c.roll + c.rollRate * h, -0.30, 0.30);
+  // 4-corner suspension & 6-DOF pitch / roll / heave integration (2 substeps)
+  if (!c.fz) c.fz = [0, 0, 0, 0];
+  if (!c.comp) c.comp = [0, 0, 0, 0];
+  const halfT = spec.trackW * 0.5;
+  const cx = [spec.lf, spec.lf, -spec.lr, -spec.lr];
+  const cy = [halfT, -halfT, halfT, -halfT];
+  const fStat = [
+    spec.mass * GRAV * spec.wf * 0.5,
+    spec.mass * GRAV * spec.wf * 0.5,
+    spec.mass * GRAV * (1 - spec.wf) * 0.5,
+    spec.mass * GRAV * (1 - spec.wf) * 0.5,
+  ];
+  const kerbOff = env.surface === 'kerb' ? 0.015 * Math.sin((c.x + c.y) * 3.5) : 0;
+  const hs = h * 0.5;
+  for (let sub = 0; sub < 2; sub++) {
+    const sinP = Math.sin(c.pitch);
+    const sinR = Math.sin(c.roll);
+    const zCorner = [0, 0, 0, 0];
+    const vzCorner = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      zCorner[i] = spec.rideH + c.z + cx[i] * sinP + cy[i] * sinR - kerbOff;
+      vzCorner[i] = (c.vz || 0) + cx[i] * c.pitchRate + cy[i] * c.rollRate;
+    }
+    const arbF = (zCorner[0] - zCorner[1]) * spec.kArb;
+    const arbR = (zCorner[2] - zCorner[3]) * spec.kArb;
+    const arbSign = [-arbF, arbF, -arbR, arbR];
+    let sumFz = 0, sumPitchM = 0, sumRollM = 0;
+    let maxFloorPen = 0;
+    for (let i = 0; i < 4; i++) {
+      const comp = Math.max(0, spec.rideH - zCorner[i]);
+      c.comp[i] = comp;
+      let fz = 0;
+      if (zCorner[i] <= spec.rideH) {
+        const bumpEx = Math.max(0, comp - spec.bumpGap);
+        const fBump = bumpEx * spec.bumpK * (1 + bumpEx * 20);
+        fz = Math.max(0, fStat[i] + (spec.rideH - zCorner[i]) * spec.kSusp - vzCorner[i] * spec.cSusp + arbSign[i] + fBump);
+      }
+      if (zCorner[i] <= 0) {
+        const pen = -zCorner[i];
+        if (pen > maxFloorPen) maxFloorPen = pen;
+        fz += pen * spec.bumpK * 4 + Math.max(0, -vzCorner[i]) * spec.cSusp * 2;
+        if (-vzCorner[i] > 0.35) c.bottomImp = Math.max(c.bottomImp, -vzCorner[i]);
+      }
+      c.fz[i] = fz;
+      sumFz += fz;
+      // Positive fz at front (cx > 0) pitches nose UP (+pitch); at left (cy > 0) rolls right-side DOWN (+roll)
+      sumPitchM += fz * cx[i];
+      sumRollM += fz * cy[i];
+    }
+    // Inertial weight transfer moments: braking (axLon < 0) pitches nose DOWN (-pitch); left turn (ayLat > 0) rolls right (+roll)
+    const pitchTransfer = spec.mass * axLon * spec.hcg;
+    const rollTransfer = spec.mass * ayLat * spec.hcg;
+    const az = (sumFz - spec.mass * GRAV - Fdown) / spec.mass;
+    const pitchAcc = (sumPitchM + pitchTransfer) / spec.Iy;
+    const rollAcc = (sumRollM + rollTransfer) / spec.Ix;
+    const prevZ = c.z;
+    c.vz = (c.vz || 0) + az * hs;
+    c.z += c.vz * hs;
+    if (prevZ > 0 && c.z <= 0) {
+      const impactV = Math.max(0, -c.vz);
+      c.z = 0;
+      if (impactV > 0.4) {
+        c.landImp = Math.max(c.landImp, impactV);
+        if (impactV > 1.5) c.bottomImp = Math.max(c.bottomImp, impactV);
+        c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
+        c.vz = impactV > 1.8 ? impactV * 0.22 : c.vz * 0.5;
+      }
+    }
+    if (maxFloorPen > 0 && c.vz < 0) {
+      c.z += maxFloorPen * 0.5;
+      c.vz = Math.max(0, c.vz * -0.18);
+    }
+    c.pitchRate = (c.pitchRate + pitchAcc * hs) * Math.exp(-0.4 * hs);
+    c.rollRate = (c.rollRate + rollAcc * hs) * Math.exp(-0.4 * hs);
+    c.pitch = clamp(c.pitch + c.pitchRate * hs, -0.85, 0.85);
+    c.roll = clamp(c.roll + c.rollRate * hs, -0.85, 0.85);
   }
+  c.isAirborne = c.z > 0.02;
   c.ayLat = ayLat;
 
   // Gentle zero-speed damping ONLY below 0.8 m/s
@@ -681,12 +727,13 @@ export function solveContactConstraints(contacts, iterations = 4) {
         }
         a.interlockT = 0.065;
         b.interlockT = 0.065;
-        if (!trailing.isAirborne && (trailing.z || 0) <= 0.02 && closingV > 3.6) {
-          trailing.vz = clamp(2.4 + (closingV - 3.6) * 0.35, 3.0, 6.2);
-          trailing.z = Math.max(trailing.z || 0, 0.05);
+        if ((trailing.z || 0) < 0.25 && closingV > 0.6) {
+          const climbDv = clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35);
+          trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
+          trailing.z = Math.max(trailing.z || 0, 0.025);
           trailing.isAirborne = true;
-          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(1.6 + (closingV - 3.6) * 0.3, 1.6, 3.2);
-          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(1.2 + (closingV - 3.6) * 0.25, 1.2, 2.5);
+          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(climbDv * 0.55, 0, 1.4);
+          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(climbDv * 0.4, 0, 1.1);
           launched = trailing;
         }
       } else {
