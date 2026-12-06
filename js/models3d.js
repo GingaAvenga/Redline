@@ -1413,20 +1413,30 @@ function buildOsmScenery(ctx) {
   addMergedGround(group, polyBuckets.asphalt_paddock, () => new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), 7);
 
   if (bldgWallGeos.length) {
-    group.add(setShadow(new THREE.Mesh(mergeGeos(bldgWallGeos), new THREE.MeshStandardMaterial({
+    const m = setShadow(new THREE.Mesh(mergeGeos(bldgWallGeos), new THREE.MeshStandardMaterial({
       map: createFacadeTexture(), vertexColors: true, roughness: 0.76, metalness: 0.08,
-    })), true, true));
+    })), true, true);
+    ctx.markOccluder(m);
+    group.add(m);
   }
   if (bldgRoofGeos.length) {
-    group.add(setShadow(new THREE.Mesh(mergeGeos(bldgRoofGeos), new THREE.MeshStandardMaterial({
+    const m = setShadow(new THREE.Mesh(mergeGeos(bldgRoofGeos), new THREE.MeshStandardMaterial({
       map: createRoofTexture(isMed, isStreet || isCoastal), vertexColors: true, roughness: 0.68, metalness: 0.12,
-    })), true, true));
+    })), true, true);
+    ctx.markOccluder(m);
+    group.add(m);
   }
-  if (gsTierGeos.length) group.add(setShadow(new THREE.Mesh(mergeGeos(gsTierGeos), makeStdMat(0xffffff, 0.75, 0.1, { vertexColors: true })), true, true));
+  if (gsTierGeos.length) {
+    const m = setShadow(new THREE.Mesh(mergeGeos(gsTierGeos), makeStdMat(0xffffff, 0.75, 0.1, { vertexColors: true })), true, true);
+    ctx.markOccluder(m);
+    group.add(m);
+  }
   if (gsRoofGeos.length) {
-    group.add(setShadow(new THREE.Mesh(mergeGeos(gsRoofGeos), new THREE.MeshStandardMaterial({
+    const m = setShadow(new THREE.Mesh(mergeGeos(gsRoofGeos), new THREE.MeshStandardMaterial({
       map: createGrandstandTexture(), vertexColors: true, roughness: 0.72, metalness: 0.08,
-    })), true, true));
+    })), true, true);
+    ctx.markOccluder(m);
+    group.add(m);
   }
   if (spectatorList.length) {
     const maxSpec = Math.min(2600, spectatorList.length);
@@ -1442,6 +1452,7 @@ function buildOsmScenery(ctx) {
       col.set(sp.col); spMesh.setColorAt(k, col);
     }
     if (spMesh.instanceColor) spMesh.instanceColor.needsUpdate = true;
+    ctx.markOccluder(spMesh);
     group.add(spMesh);
   }
 
@@ -2096,6 +2107,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     gantryGroup.add(pod);
   }
   gantryGroup.position.set(sfWorld.x, sfY, sfWorld.z); gantryGroup.rotation.y = -sfPose.a;
+  ctx.markOccluder(gantryGroup);
   group.add(gantryGroup);
 
   const overlapsBuilding = (mx, my, padM) => {
@@ -2130,7 +2142,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       fascia.position.set(bayX, gH * 0.66, bayFaceZ);
       garGroup.add(fascia);
     }
-    garGroup.position.set(gw.x, 0.02, gw.z); garGroup.rotation.y = -gar.pose.a; group.add(garGroup);
+    garGroup.position.set(gw.x, 0.02, gw.z); garGroup.rotation.y = -gar.pose.a; ctx.markOccluder(garGroup); group.add(garGroup);
   }
 
   if (!hasOsmGrandstands && !isStreet) {
@@ -2147,7 +2159,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       }
       addBox(gsGroup, len * 1.04, maxH * 0.09, dep * 0.75, makeStdMat(theme.grandstandRim, 0.55, 0.12), 0, maxH * 1.2, backDir * dep * 0.15);
       for (let p = 0; p < 5; p++) addBox(gsGroup, Math.max(0.06, 0.45 * scale), maxH * 1.2, Math.max(0.06, 0.45 * scale), makeStdMat(0x525d6d, 0.6, 0.35), ((p / 4) - 0.5) * len * 0.92, maxH * 0.6, backDir * dep * 0.46);
-      gsGroup.position.set(gw.x, 0.02, gw.z); gsGroup.rotation.y = -gs.pose.a; group.add(gsGroup);
+      gsGroup.position.set(gw.x, 0.02, gw.z); gsGroup.rotation.y = -gs.pose.a; ctx.markOccluder(gsGroup); group.add(gsGroup);
     }
   }
 
@@ -2226,10 +2238,12 @@ function buildTrees(ctx, treeList, osmBuildingsBox) {
       crownInst.setColorAt(i, palette[ci].clone().lerp(hiPal[ci], 0.28 + hash2(i, 7) * 0.44));
     }
     if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+    ctx.markOccluder(crownInst);
     group.add(crownInst);
   };
   addTreeBatch(decTrees, buildDeciduousCrownGeo(), false);
   addTreeBatch(conTrees, buildCypressCrownGeo(), true);
+  ctx.markOccluder(trunkInst);
   group.add(trunkInst);
 }
 
@@ -2391,6 +2405,187 @@ function buildMonacoHarbor(ctx, osmBuildingsBox) {
   };
 }
 
+/* ---------- Camera-sightline obstruction ghosting ---------- */
+function buildTrackOccMask(G, vTrack, toWorld, scale) {
+  const [x0, y0, x1, y1] = G.bounds;
+  const p0 = toWorld(x0, y0), p1 = toWorld(x1, y1);
+  const padW = Math.max(40, (G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW : G.hw) + 18) * scale;
+  const minX = Math.min(p0.x, p1.x) - padW, maxX = Math.max(p0.x, p1.x) + padW;
+  const minZ = Math.min(p0.z, p1.z) - padW, maxZ = Math.max(p0.z, p1.z) + padW;
+  const spanX = Math.max(1e-3, maxX - minX), spanZ = Math.max(1e-3, maxZ - minZ);
+  const SIZE = 192;
+  const buf = new Uint8Array(SIZE * SIZE);
+
+  const stampDisk = (wx, wz, rCore, rOuter) => {
+    const cx = ((wx - minX) / spanX) * (SIZE - 1);
+    const cy = ((wz - minZ) / spanZ) * (SIZE - 1);
+    const rx = Math.ceil((rOuter / spanX) * (SIZE - 1)) + 1;
+    const ry = Math.ceil((rOuter / spanZ) * (SIZE - 1)) + 1;
+    const xStart = Math.max(0, Math.floor(cx - rx)), xEnd = Math.min(SIZE - 1, Math.ceil(cx + rx));
+    const yStart = Math.max(0, Math.floor(cy - ry)), yEnd = Math.min(SIZE - 1, Math.ceil(cy + ry));
+    const invFall = 1 / Math.max(1e-4, rOuter - rCore);
+    for (let iy = yStart; iy <= yEnd; iy++) {
+      const dz = (iy / (SIZE - 1)) * spanZ + minZ - wz;
+      const dz2 = dz * dz;
+      const row = iy * SIZE;
+      for (let ix = xStart; ix <= xEnd; ix++) {
+        const dx = (ix / (SIZE - 1)) * spanX + minX - wx;
+        const d2 = dx * dx + dz2;
+        if (d2 >= rOuter * rOuter) continue;
+        let val = 255;
+        if (d2 > rCore * rCore) {
+          const t = (Math.sqrt(d2) - rCore) * invFall;
+          const s = 1 - t * t * (3 - 2 * t);
+          val = Math.round(255 * s);
+        }
+        if (val > buf[row + ix]) buf[row + ix] = val;
+      }
+    }
+  };
+
+  const rTrackCore = (G.hw + 3.2) * scale, rTrackOuter = (G.hw + 10.5) * scale;
+  const VN = vTrack.N;
+  for (let i = 0; i < VN; i++) {
+    const j = (i + 1) % VN;
+    const wa = toWorld(vTrack.cx[i], vTrack.cy[i]);
+    const wb = toWorld(vTrack.cx[j], vTrack.cy[j]);
+    const segLen = Math.hypot(wb.x - wa.x, wb.z - wa.z);
+    const steps = Math.max(1, Math.ceil(segLen / Math.max(0.05, rTrackCore * 0.55)));
+    for (let k = 0; k < steps; k++) {
+      const f = k / steps;
+      stampDisk(wa.x + (wb.x - wa.x) * f, wa.z + (wb.z - wa.z) * f, rTrackCore, rTrackOuter);
+    }
+  }
+  if (G.pit) {
+    const rPitCore = (G.pit.halfW + 2.2) * scale, rPitOuter = (G.pit.halfW + 8.5) * scale;
+    const sStart = G.pit.entryStartS, sEnd = G.pit.exitEndS;
+    const pSteps = Math.max(16, Math.ceil((sEnd - sStart) / 3.5));
+    for (let k = 0; k <= pSteps; k++) {
+      const sRel = sStart + (sEnd - sStart) * (k / pSteps);
+      const dPit = (sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) ? G.pit.laneD : pitOffsetAt(G, sRel);
+      const qp = pose(G, sRel, dPit);
+      const wp = toWorld(qp.x, qp.y);
+      stampDisk(wp.x, wp.z, rPitCore, rPitOuter);
+    }
+  }
+
+  const rgba = new Uint8Array(SIZE * SIZE * 4);
+  for (let i = 0; i < buf.length; i++) {
+    const v = buf[i], o = i * 4;
+    rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = 255;
+  }
+  const texture = new THREE.DataTexture(rgba, SIZE, SIZE, THREE.RGBAFormat);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.needsUpdate = true;
+  return { texture, bounds: new THREE.Vector4(minX, minZ, 1 / spanX, 1 / spanZ) };
+}
+
+function createOccluderGhoster(mask) {
+  const uniforms = {
+    uOccMask: { value: mask.texture },
+    uOccBounds: { value: mask.bounds },
+    uOccCam: { value: new THREE.Vector4(0, 0, 0, 0.06) },
+    uOccFocus: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uOccCamDir: { value: new THREE.Vector3(0, 1, 0) },
+  };
+  const patched = new WeakSet();
+  const markOccluder = obj => {
+    if (!obj) return;
+    obj.traverse(ch => {
+      if (!ch.material) return;
+      const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
+      for (const m of mats) {
+        if (!m || patched.has(m)) continue;
+        patched.add(m);
+        m.customProgramCacheKey = () => 'redline-occ-ghost-v1';
+        m.onBeforeCompile = shader => {
+          shader.uniforms.uOccMask = uniforms.uOccMask;
+          shader.uniforms.uOccBounds = uniforms.uOccBounds;
+          shader.uniforms.uOccCam = uniforms.uOccCam;
+          shader.uniforms.uOccFocus = uniforms.uOccFocus;
+          shader.uniforms.uOccCamDir = uniforms.uOccCamDir;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vOccWorldPos;')
+            .replace(
+              '#include <project_vertex>',
+              `#include <project_vertex>
+              vec4 occWp = vec4(transformed, 1.0);
+              #ifdef USE_INSTANCING
+                occWp = instanceMatrix * occWp;
+              #endif
+              vOccWorldPos = (modelMatrix * occWp).xyz;`
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+              uniform sampler2D uOccMask;
+              uniform vec4 uOccBounds;
+              uniform vec4 uOccCam;
+              uniform vec4 uOccFocus;
+              uniform vec3 uOccCamDir;
+              varying vec3 vOccWorldPos;`
+            )
+            .replace(
+              '#include <clipping_planes_fragment>',
+              `if (uOccCam.z > 0.5 && vOccWorldPos.y > uOccCam.w) {
+                float occ = 0.0;
+                vec2 projXZ = vOccWorldPos.xz - vOccWorldPos.y * uOccCam.xy;
+                vec2 muv = (projXZ - uOccBounds.xy) * uOccBounds.zw;
+                if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+                  occ = texture2D(uOccMask, muv).r;
+                }
+                if (uOccFocus.w > 0.01) {
+                  vec3 rel = vOccWorldPos - uOccFocus.xyz;
+                  float along = dot(rel, uOccCamDir);
+                  if (along > 0.08) {
+                    float perpDist = length(rel - uOccCamDir * along);
+                    float carOcc = 1.0 - smoothstep(uOccFocus.w * 0.42, uOccFocus.w, perpDist);
+                    occ = max(occ, carOcc);
+                  }
+                }
+                occ *= smoothstep(uOccCam.w, uOccCam.w + 0.14, vOccWorldPos.y);
+                if (occ > 0.01) {
+                  vec2 fc = floor(mod(gl_FragCoord.xy, 4.0));
+                  vec2 b0 = mod(fc, 2.0);
+                  vec2 b1 = floor(fc * 0.5);
+                  float bIdx = (2.0 * b0.x + 3.0 * b0.y - 4.0 * b0.x * b0.y) * 4.0
+                             + (2.0 * b1.x + 3.0 * b1.y - 4.0 * b1.x * b1.y);
+                  float thresh = (bIdx + 0.5) / 16.0;
+                  float keep = mix(1.0, 0.12, occ);
+                  if (thresh > keep) discard;
+                }
+              }
+              #include <clipping_planes_fragment>`
+            );
+        };
+      }
+    });
+  };
+  const setView = (camMode, camOffset, fx, fy, fz, focusR) => {
+    if (camMode === 'ground') {
+      uniforms.uOccCam.value.set(0, 0, 0, 0.06);
+      uniforms.uOccFocus.value.set(0, 0, 0, 0);
+      return;
+    }
+    if (camMode === 'top') {
+      uniforms.uOccCam.value.set(0, 0, 1, 0.06);
+      uniforms.uOccCamDir.value.set(0, 1, 0);
+      uniforms.uOccFocus.value.set(fx, fy, fz, 0);
+      return;
+    }
+    const cy = Math.max(1e-3, camOffset.y);
+    uniforms.uOccCam.value.set(camOffset.x / cy, camOffset.z / cy, 1, 0.06);
+    const len = Math.hypot(camOffset.x, camOffset.y, camOffset.z) || 1;
+    uniforms.uOccCamDir.value.set(camOffset.x / len, camOffset.y / len, camOffset.z / len);
+    uniforms.uOccFocus.value.set(fx, fy, fz, Math.max(0, focusR || 0));
+  };
+  return { markOccluder, setView, uniforms, dispose: () => mask.texture.dispose() };
+}
+
 export function buildTrackScene(G, T, toWorld, scale) {
   const group = new THREE.Group();
   const theme = themeFor(T);
@@ -2421,6 +2616,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   group.add(ground);
 
   const vTrack = buildVisualTrackSamples(G, 2.0);
+  const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   let cachedGravelMat = null;
   const getGravelMat = () => cachedGravelMat || (cachedGravelMat = new THREE.MeshStandardMaterial({
@@ -2430,7 +2626,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     G, T, toWorld, scale, group, theme, envCache, art,
     N: G.N, vTrack, hw: G.hw * scale,
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
-    profile, clearance, isCamForeground,
+    profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
     asphaltMap, asphaltBump, grassBump, getGravelMat,
     whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1 }),
   };
@@ -2511,6 +2707,8 @@ export function buildTrackScene(G, T, toWorld, scale) {
     setStartLights,
     setPitTeams,
     updatePitCrew,
+    setOccluderView: occGhost.setView,
+    dispose: occGhost.dispose,
     update(timeSec) {
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);

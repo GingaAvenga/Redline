@@ -255,6 +255,11 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(modelsSrc.includes('unfoldOffsetPolyline(pts, rawYs, closed)'), 'walls and kerbs must unfold offset self-intersections');
   assert.ok(modelsSrc.includes('function buildMonacoHarbor('), 'Monaco must build Port Hercule quays and yachts');
   assert.ok(modelsSrc.includes('new THREE.InstancedMesh(hullGeo, matHull, count)'), 'Monaco yachts must use InstancedMesh');
+  assert.ok(modelsSrc.includes('function buildTrackOccMask('), 'track scene must build sightline occlusion mask');
+  assert.ok(modelsSrc.includes('function createOccluderGhoster('), 'track scene must apply shader occluder ghosting');
+  assert.ok(modelsSrc.includes("customProgramCacheKey = () => 'redline-occ-ghost-v1'"), 'occluder materials must share customProgramCacheKey');
+  assert.ok(renderSrc.includes('trackObj.setOccluderView('), 'renderer must update occluder ghost uniforms each frame');
+  assert.ok(renderSrc.includes('trackObj.dispose()'), 'renderer must dispose occluder mask texture on track switch');
 
   // unfoldOffsetPolyline removes bowtie loops cleanly while preserving valid sharp hairpins
   const bowtie = [
