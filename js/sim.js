@@ -46,6 +46,8 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, landInstabT: 0, interlockT: 0, interlockDrag: 0,
+    steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
 
@@ -71,12 +73,14 @@ const clampInside = (R, s, d) => {
 };
 
 // player: {name,num,c1,c2,team, st, mode, auto, thr, tires, ballast}; ai: [{name,num,c1,c2,team, st}]
-export function newRace(tier, track, player, ai, rng) {
+export function newRace(tier, track, player, ai, rng, opts = {}) {
   const G = geo(track), laps = raceLaps(tier, track), dim = CAR[tier.car] || { lm: 4.8, w: .45 };
   const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const base = lapTime(tier, track), k = tier.vmax / 3.6, rateScale = Math.min(1, track.base / base);
-  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
-    veh: buildSpec(tier),
+  const veh = buildSpec(tier);
+  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!(veh.openWheel || dim.openWheel), dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+    veh,
+    telemetry: opts.telemetry ? createTelemetry(tier.car) : null,
     wall: track.type === 'street' ? G.hw * 1.16 : track.type === 'oval' ? G.hw * 1.12 : track.type === 'kart' ? G.hw * 2.4 : G.hw * 2.8, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
     laps, base, k, rateScale, pits: tier.pits, drsZones: track.drsZones || [], wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
@@ -235,6 +239,77 @@ function sub(R, h, rng, ev) {
     stepCar(R, c, pace, act, h, rng, ev);
   }
   resolve(R, R.cars.filter(onTrack), rng, ev);
+  if (R.telemetry) recordTelemetry(R, R.cars.filter(onTrack), ev);
+}
+
+export function createTelemetry(carClass) {
+  return {
+    carClass: carClass || 'unknown',
+    logged: false,
+    samples: 0,
+    cornerSamples: 0,
+    satSamples: 0,
+    slipSumDeg: 0,
+    peakSlipDeg: 0,
+    avgSlipDeg: 0,
+    satPct: 0,
+    contactCount: 0,
+    impSum: 0,
+    avgImpulse: 0,
+    maxImpulse: 0,
+    rubCount: 0,
+    wheelRubCount: 0,
+    interlockCount: 0,
+    airborneEvents: 0,
+    maxZ: 0,
+    damageEvents: { bentSusp: 0, aeroLoss: 0, puncture: 0, detachedWheel: 0 },
+  };
+}
+
+function recordTelemetry(R, act, ev) {
+  const T = R.telemetry;
+  if (!T || T.logged) return;
+  for (const c of act) {
+    if (c.pitState !== 'none') continue;
+    const slipDeg = Math.abs((c.beta || 0) * 180 / Math.PI);
+    T.samples++;
+    T.slipSumDeg += slipDeg;
+    if (slipDeg > T.peakSlipDeg) T.peakSlipDeg = slipDeg;
+    const inCorner = Math.abs(R.G.signedK[c.segIdx] || 0) > 0.002 && c.v > 10;
+    if (inCorner) {
+      T.cornerSamples++;
+      if ((c.frontSat || 0) > 1.0 || (c.rearSat || 0) > 1.0) T.satSamples++;
+    }
+    if ((c.z || 0) > T.maxZ) T.maxZ = c.z;
+  }
+  for (const e of ev) {
+    if (e.type === 'landing' && e.imp > 0.4) T.airborneEvents++;
+  }
+  if (R.t >= 30 && !T.logged) {
+    T.logged = true;
+    T.avgSlipDeg = T.samples ? +(T.slipSumDeg / T.samples).toFixed(2) : 0;
+    T.peakSlipDeg = +T.peakSlipDeg.toFixed(2);
+    T.satPct = T.cornerSamples ? +((T.satSamples / T.cornerSamples) * 100).toFixed(1) : 0;
+    T.avgImpulse = T.contactCount ? +(T.impSum / T.contactCount).toFixed(1) : 0;
+    T.maxImpulse = +T.maxImpulse.toFixed(1);
+    T.maxZ = +T.maxZ.toFixed(3);
+    console.log('[TELEMETRY]', JSON.stringify({
+      class: T.carClass,
+      t: +R.t.toFixed(2),
+      avgSlipDeg: T.avgSlipDeg,
+      peakSlipDeg: T.peakSlipDeg,
+      satPct: T.satPct,
+      contactCount: T.contactCount,
+      avgImpulse: T.avgImpulse,
+      maxImpulse: T.maxImpulse,
+      rubCount: T.rubCount,
+      wheelRubCount: T.wheelRubCount,
+      interlockCount: T.interlockCount,
+      airborneEvents: T.airborneEvents,
+      maxZ: T.maxZ,
+      damageEvents: T.damageEvents,
+    }));
+  }
 }
 
 function tickTimers(c, h) {
@@ -439,7 +514,9 @@ function steer(R, c) {
   const alpha = wrapA(Math.atan2(tp.y - c.y, tp.x - c.x) - c.theta);
   const ppStr = Math.atan2(2 * R.veh.wb * Math.sin(alpha), Ld) / R.veh.maxSteer;
   const omegaRef = c.v * G.signedK[c.segIdx];
-    const rawStr = ppStr - K_BETA * (c.beta || 0) - K_OMEGA * ((c.omega || 0) - omegaRef);
+  // Subtle counter-steer over-correction when stepping out past peak slip angle
+  const overCorr = Math.abs(c.beta || 0) > 0.08 ? -Math.sign(c.beta) * Math.min(0.22, (Math.abs(c.beta) - 0.08) * (1.2 - (c.drv?.composure ?? 0.6) * 0.65)) : 0;
+  const rawStr = ppStr - K_BETA * (c.beta || 0) - K_OMEGA * ((c.omega || 0) - omegaRef) + overCorr;
   c.in.str = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
   c.in.rev = false;
 }
@@ -461,10 +538,11 @@ function pedals(R, c, vd, rng) {
     const tierPrec = clamp((R.tierDepth || 0) / 5, 0, 1);
     const drvPrec = clamp(((c.drv?.skill ?? .6) + (c.drv?.braking ?? .6) + (c.drv?.consistency ?? .6)) / 3, 0.2, 1);
     const prec = 0.45 * tierPrec + 0.55 * drvPrec;
+    const brkVar = 1 + ((c.noise || 1) - 1) * 0.6 + ((c.drv?.braking ?? .6) - 0.6) * 0.12;
     const press = (c.mode === 'push' ? 0.14 : 0) + (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING' ? 0.08 : 0);
     const overshoot = (1 - prec) * (0.28 + press * 1.4);
     const sat = c.frontSat || 0;
-    let peakBrk = rawDemand * clamp(0.86 + prec * 0.10, 0.78, 0.96) * clamp(gripEst, 0.65, 1.0);
+    let peakBrk = rawDemand * brkVar * clamp(0.86 + prec * 0.10, 0.78, 0.96) * clamp(gripEst, 0.65, 1.0);
     if (sat > 0.92) peakBrk *= clamp(1 - (sat - 0.92) * (1.6 + prec * 1.4), 0.55, 1.0);
     if (rng() < overshoot * 0.35 && rawDemand > 0.55) peakBrk = Math.min(1.0, peakBrk + 0.18 + overshoot * 0.25);
     // Trail-brake release: the front tyres can't brake hard and steer hard at once.
@@ -618,6 +696,10 @@ function pitLane(R, c, h, rng, ev) {
         c.pitT = 0;
         c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
         c.damage = 0;
+        c.steerBias = 0;
+        c.latGripPen = 0;
+        c.frontAeroLoss = 0;
+        c.puncture = 0;
         c.fuel = R.stint * c.st.fuel;
         c.pitState = 'exit';
       }
@@ -655,6 +737,7 @@ function stepCar(R, c, { m, f, b }, act, h, rng, ev) {
   });
 
   const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
+  if (c.landImp > 0.4) ev.push({ type: 'landing', c, imp: c.landImp, s: c.s, d: c.d });
   if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
     const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));
@@ -761,7 +844,11 @@ function think(R, c, act, rng, lim) {
     if (Math.abs(g) >= R.L * .97) continue;
     beside = true;
     if (g > 0) besideAhead = true;
-    if (o.d >= c.d) hi = Math.min(hi, o.d - R.W * 1.3); else lo = Math.max(lo, o.d + R.W * 1.3); // leave a little air beside
+    const sideMargin = R.openWheel ? R.W * 1.65 : R.W * 1.3;
+    if (o.d >= c.d) hi = Math.min(hi, o.d - sideMargin); else lo = Math.max(lo, o.d + sideMargin); // leave a little air beside
+    if (R.openWheel && Math.abs(o.d - c.d) < R.W * 1.15 && Math.abs(g) < R.L * 0.85 && c.intent !== 'ATTACK_INSIDE' && c.intent !== 'ATTACK_OUTSIDE') {
+      c.back = Math.max(c.back, 0.12); // slight flinch/lift reflex when open wheels get dangerously close
+    }
   }
   // Hairpins: nobody can run further inside than full lock allows, so a car caught there tucks in behind.
   const inLim = R.inMax[idx(G, c.s + R.L * 2)];
@@ -848,13 +935,19 @@ function think(R, c, act, rng, lim) {
 // Impulse car-car collision resolution with 3-tier contact semantics (rub / shove / shunt).
 function resolve(R, act, rng, ev) {
   const halfL = R.L * 0.5, halfW = R.W * 0.5, mass = R.veh.mass, Iz = R.veh.Iz;
+  const T = R.telemetry;
   for (let a = 0; a < act.length; a++) {
     for (let b = a + 1; b < act.length; b++) {
       const x = act[a], y = act[b];
       if (Math.hypot(x.x - y.x, x.y - y.y) > R.L * 1.4) continue;
       const wx = x.omega, wy = y.omega;
-      const res = resolveCarCarCollision(x, y, halfL, halfW, mass, Iz, mass, Iz);
+      const res = resolveCarCarCollision(x, y, halfL, halfW, mass, Iz, mass, Iz, { openWheel: R.openWheel });
       if (!res || !res.hit) continue;
+      if (T) {
+        T.contactCount++;
+        T.impSum += res.jn;
+        if (res.jn > T.maxImpulse) T.maxImpulse = res.jn;
+      }
       // A rigid-body corner impulse overstates yaw: real tyres and drivers soak up light contact.
       // Keep only part of the yaw kick, less for rubs and for cars built to lean on each other.
       const keep = clamp(res.jn / (mass * 8), 0.1, 0.8) / R.dur;
@@ -863,9 +956,40 @@ function resolve(R, act, rng, ev) {
       x.yawV = x.omega; y.yawV = y.omega;
       if (Math.abs(x.omega) > 2.6) x.spinT = Math.max(x.spinT, 0.5);
       if (Math.abs(y.omega) > 2.6) y.spinT = Math.max(y.spinT, 0.5);
-      if (res.jn < mass * 2.5) {
+
+      if (res.contactKind === 'wheelRub') {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
+          if (T) T.wheelRubCount++;
+          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
+          if (res.jn < mass * 2.8 && rng() < 0.35) {
+            const victim = rng() < 0.5 ? x : y;
+            victim.steerBias = clamp((victim.steerBias || 0) + (rng() < 0.5 ? 1 : -1) * (0.04 + rng() * 0.05), -0.14, 0.14);
+            victim.latGripPen = clamp((victim.latGripPen || 0) + 0.05 + rng() * 0.05, 0, 0.25);
+            if (T) T.damageEvents.bentSusp++;
+          }
+        }
+      } else if (res.contactKind === 'wheelInterlock') {
+        if (T) T.interlockCount++;
+        ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
+        const victim = res.trailing || y;
+        if (res.jn >= mass * 4.5) {
+          if (rng() < 0.45 / R.dur) {
+            if (T) T.damageEvents.detachedWheel++;
+            retire(R, victim, 'Detached wheel', rng, ev);
+          } else {
+            victim.puncture = 1;
+            if (T) T.damageEvents.puncture++;
+          }
+        } else if (res.jn >= mass * 2.0) {
+          victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
+          if (T) T.damageEvents.aeroLoss++;
+          ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
+        }
+      } else if (res.jn < mass * 2.5) {
+        if (x.rubCool <= 0 && y.rubCool <= 0) {
+          x.rubCool = y.rubCool = 0.35;
+          if (T) T.rubCount++;
           ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
         }
       } else if (x.cool <= 0 && y.cool <= 0) {
@@ -996,9 +1120,10 @@ function evalPitWant(R, c) {
   const meWant = c.policy
     ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
     : c.pitReq || (c.auto && c.wear >= c.thr * sc);
+  const severeDmg = (c.latGripPen || 0) > 0.07 || Math.abs(c.steerBias || 0) > 0.06 || (c.puncture || 0) > 0 || (c.frontAeroLoss || 0) > 0.15;
   return fuelOut || (c.me
     ? meWant
-    : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04);
+    : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04 || severeDmg);
 }
 
 function cross(R, c, ev, rng) {
