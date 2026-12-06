@@ -553,3 +553,35 @@ const baseSt = {
   assert.equal(c.stops, 0, `Expected aborted pit entry to undo stop count, got ${c.stops}`);
   console.log(`18. Missed pit entry on track side aborts stop cleanly: PASS`);
 }
+
+// 19. Slot 0 (player) pulls smoothly into pit box centered on (stalls[0], boxD) with near-zero yaw
+{
+  const tier = TIERS.find(t => t.id === 'f2');
+  const track = TRACKS.monza;
+  const rng = mulberry32(1919);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 3 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const c = R.cars[0];
+  const sStart = G.pit.entryStartS - 30;
+  c.p = 2 + sStart / G.L; c.s = ((sStart % G.L) + G.L) % G.L; c.d = G.pit.side * G.hw * 0.72; c.v = 30;
+  c.pitReq = true;
+  for (const o of R.cars) if (o !== c) { o.p = 1.5; o.s = G.L * 0.5; o.v = 30; }
+  let boxed = false;
+  for (let i = 0; i < 400; i++) {
+    step(R, 0.05, rng);
+    if (c.pitState === 'box') { boxed = true; break; }
+  }
+  const sRel = ((((c.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+  const dd = Math.abs(c.d - G.pit.boxD);
+  const ds = Math.abs(sRel - G.pit.stalls[0]);
+  const yawDeg = Math.abs(c.yaw) * 180 / Math.PI;
+  assert.ok(boxed, 'Expected player car to reach pit box');
+  assert.ok(dd < 0.35, `Expected player centered laterally in pit box (dd=${dd.toFixed(2)}m)`);
+  assert.ok(ds < 0.60, `Expected player centered longitudinally in pit box (ds=${ds.toFixed(2)}m)`);
+  assert.ok(yawDeg < 5, `Expected player aligned with pit box (yaw=${yawDeg.toFixed(1)}deg)`);
+  console.log(`19. Slot 0 pit-box pull-in alignment (ds=${ds.toFixed(2)}m, dd=${dd.toFixed(2)}m, yaw=${yawDeg.toFixed(1)}deg): PASS`);
+}

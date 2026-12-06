@@ -745,26 +745,23 @@ function steerControl(R, c) {
   const G = R.G;
   if (c.pitState !== 'none' && (c.pitState === 'box' || (c.recState !== 'OUT_OF_CONTROL' && c.recState !== 'RECOVERING'))) {
     if (c.pitState === 'box') { c.inCmd.str = 0; return; }
-    const LdP = Math.max(c.pitState === 'exit' ? R.L * 2.2 : R.L * 1.4, Math.min(20, c.v * 0.50));
-    const sRelLook = sRelOf(G, c.s + LdP);
     const stallS = G.pit.stalls[c.id % 10];
+    const LdP = Math.max(c.pitState === 'exit' ? R.L * 2.2 : R.L * 1.05, Math.min(20, c.v * 0.50));
+    const sRelLook = sRelOf(G, c.s + LdP);
     const fastD = G.pit.fastD ?? G.pit.laneD;
     const boxD = G.pit.boxD ?? G.pit.laneD;
+    const boxU = clamp((sRelLook - (stallS - 30)) / 22, 0, 1);
+    const boxB = 0.5 - 0.5 * Math.cos(Math.PI * boxU);
+    const laneTgtD = fastD + (boxD - fastD) * boxB;
     let pitTgtD = pitOffsetAt(G, sRelLook);
     if (c.pitState === 'entry') {
       const edgeD = G.pit.side * G.hw * 0.72;
       const blendEnd = G.pit.limitStartS - Math.min(10, G.pit.blendLen * 0.16);
       const u = clamp((sRelLook - G.pit.entryStartS) / Math.max(1, blendEnd - G.pit.entryStartS), 0, 1);
       const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
-      pitTgtD = edgeD + (fastD - edgeD) * b;
+      pitTgtD = edgeD + (laneTgtD - edgeD) * b;
     } else if (c.pitState === 'lane') {
-      if (sRelLook >= stallS - 20) {
-        const u = clamp((sRelLook - (stallS - 20)) / 18, 0, 1);
-        const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
-        pitTgtD = fastD + (boxD - fastD) * b;
-      } else {
-        pitTgtD = fastD;
-      }
+      pitTgtD = laneTgtD;
     } else if (c.pitState === 'exit') {
       if (sRelLook < stallS + 16) {
         const u = clamp((sRelLook - stallS) / 16, 0, 1);
@@ -931,18 +928,21 @@ function pitLane(R, c, h, rng, ev) {
     c.inCmd.rev = false;
     if (c.pitState === 'entry') {
       const fastD = G.pit.fastD ?? G.pit.laneD;
-      const baseV = Math.abs(fastD - c.d) > 3.0 ? pitLimit * 0.68 : pitLimit * 0.95;
+      const psStall = pose(G, stallS, G.pit.boxD ?? G.pit.laneD);
+      const distToStall = Math.min(stallS - sRel, Math.hypot(psStall.x - c.x, psStall.y - c.y));
+      const stopV = distToStall > 0.15 ? Math.sqrt(2 * 3.2 * Math.max(0, distToStall - 0.15)) : 0;
+      const baseV = Math.min(Math.abs(fastD - c.d) > 3.0 ? pitLimit * 0.68 : pitLimit * 0.95, stopV);
       const tgtV = pitTrafficCap(R, c, sRel, baseV);
       c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
-      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.65) : 0;
+      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2.5, 0, 0.9) : 0;
       if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
     } else if (c.pitState === 'lane') {
       const distToStall = stallS - sRel;
-      const baseV = distToStall > 0.5 ? Math.min(pitLimit * 0.92, Math.sqrt(2 * 4.5 * Math.max(0, distToStall - 0.5))) : 0;
+      const baseV = distToStall > 0.15 ? Math.min(pitLimit * 0.92, Math.sqrt(2 * 3.2 * Math.max(0, distToStall - 0.15))) : 0;
       const tgtV = pitTrafficCap(R, c, sRel, baseV);
       c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 3, 0, 0.6) : 0;
       c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2, 0, 1.0) : 0;
-      if ((Math.abs(distToStall) < 1.8 && c.v < 1.4) || sRel > stallS + 1.5) {
+      if ((Math.abs(distToStall) < 0.9 && c.v < 1.2) || sRel > stallS + 1.2) {
         c.pitState = 'box'; c.pitYieldT = 0;
         c.inCmd.thr = 0; c.inCmd.brk = 1; c.inCmd.str = 0;
       }
