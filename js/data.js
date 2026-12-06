@@ -4,6 +4,29 @@
 // Car footprint: real length lm in meters, width w as a fraction of length. Shared by physics and drawing.
 export const CAR = { kart: { lm: 2.0, w: .62 }, formula: { lm: 4.8, w: .42 }, gp: { lm: 5.5, w: .4 }, indy: { lm: 5.1, w: .42 }, gt: { lm: 4.6, w: .47 }, proto: { lm: 4.75, w: .46 }, hyper: { lm: 5.0, w: .47 }, stock: { lm: 4.9, w: .46 }, truck: { lm: 5.2, w: .47 } };
 
+// Normalized body-frame compound colliders (units of halfL, halfW) matching models3d.js.
+const openShapes = (wingW, podW) => [
+  { kind: 'chassis', lx: -0.08, ly: 0, hl: 0.68, hw: podW },
+  { kind: 'chassis', lx: 0.62, ly: 0, hl: 0.30, hw: 0.22 },
+  { kind: 'wing', lx: 0.92, ly: 0, hl: 0.10, hw: wingW },
+  { kind: 'wheel', lx: 0.66, ly: 0.86, hl: 0.26, hw: 0.18, front: true, right: false },
+  { kind: 'wheel', lx: 0.66, ly: -0.86, hl: 0.26, hw: 0.18, front: true, right: true },
+  { kind: 'wheel', lx: -0.66, ly: 0.86, hl: 0.26, hw: 0.18, front: false, right: false },
+  { kind: 'wheel', lx: -0.66, ly: -0.86, hl: 0.26, hw: 0.18, front: false, right: true },
+];
+const fenderShapes = [{ kind: 'chassis', lx: 0, ly: 0, hl: 0.96, hw: 0.94 }];
+export const CAR_SHAPES = {
+  kart: fenderShapes,
+  formula: openShapes(0.88, 0.48),
+  gp: openShapes(0.94, 0.56),
+  indy: openShapes(0.88, 0.48),
+  gt: fenderShapes,
+  proto: fenderShapes,
+  hyper: fenderShapes,
+  stock: fenderShapes,
+  truck: fenderShapes,
+};
+
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 // feat: series-specific systems (see skills.js)

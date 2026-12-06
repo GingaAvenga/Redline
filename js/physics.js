@@ -1,4 +1,5 @@
 // 2D Rigid-Body + Pacejka Tire Physics & Impulse Collisions
+import { CAR_SHAPES } from './data.js';
 
 export const RHO = 1.225;
 export const GRAV = 9.81;
@@ -358,6 +359,7 @@ function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
 
   let minPen = Infinity;
   let nx = 0, ny = 0;
+  let bestAxis = 0;
 
   for (let k = 0; k < 4; k++) {
     const u = _axX[k], v = _axY[k];
@@ -377,6 +379,7 @@ function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
       minPen = pen;
       nx = u;
       ny = v;
+      bestAxis = k;
     }
   }
 
@@ -385,19 +388,77 @@ function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
     ny = -ny;
   }
 
-  let px = (ax + bx) * 0.5;
-  let py = (ay + by) * 0.5;
-  let bestProj = Infinity;
-  for (let i = 0; i < 4; i++) {
-    const proj = (_cBx[i] - ax) * nx + (_cBy[i] - ay) * ny;
-    if (proj < bestProj) {
-      bestProj = proj;
-      px = _cBx[i];
-      py = _cBy[i];
-    }
+  // Reference face (on box owning bestAxis) and incident face (on other box)
+  const refIsA = bestAxis < 2;
+  const rnx = refIsA ? nx : -nx;
+  const rny = refIsA ? ny : -ny;
+  const rtx = -rny, rty = rnx;
+  const refExtent = bestAxis === 0 ? aHL : bestAxis === 1 ? aHW : bestAxis === 2 ? bHL : bHW;
+  const refSide = bestAxis === 0 ? aHW : bestAxis === 1 ? aHL : bestAxis === 2 ? bHW : bHL;
+  const rcx = refIsA ? ax : bx;
+  const rcy = refIsA ? ay : by;
+  const rfx = rcx + rnx * refExtent;
+  const rfy = rcy + rny * refExtent;
+
+  const incX = refIsA ? _cBx : _cAx;
+  const incY = refIsA ? _cBy : _cAy;
+  const iCos = refIsA ? cosB : cosA;
+  const iSin = refIsA ? sinB : sinA;
+  // Find incident edge whose outward normal is most opposite to (rnx, rny)
+  const dot0 = iCos * rnx + iSin * rny;
+  const dot1 = -iSin * rnx + iCos * rny;
+  let i0, i1;
+  if (Math.abs(dot0) >= Math.abs(dot1)) {
+    if (dot0 < 0) { i0 = 0; i1 = 1; } else { i0 = 2; i1 = 3; }
+  } else {
+    if (dot1 < 0) { i0 = 3; i1 = 0; } else { i0 = 1; i1 = 2; }
   }
 
-  return { pen: minPen, nx, ny, px, py };
+  let x1 = incX[i0], y1 = incY[i0];
+  let x2 = incX[i1], y2 = incY[i1];
+  // Clip segment (x1,y1)-(x2,y2) against side planes ±refSide along (rtx, rty)
+  const refC = rfx * rtx + rfy * rty;
+  const minS = refC - refSide;
+  const maxS = refC + refSide;
+  let s1 = x1 * rtx + y1 * rty;
+  let s2 = x2 * rtx + y2 * rty;
+  if (s1 < minS && s2 >= minS) {
+    const t = (minS - s1) / (s2 - s1);
+    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; s1 = minS;
+  } else if (s2 < minS && s1 >= minS) {
+    const t = (minS - s2) / (s1 - s2);
+    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; s2 = minS;
+  }
+  if (s1 > maxS && s2 <= maxS) {
+    const t = (maxS - s1) / (s2 - s1);
+    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t;
+  } else if (s2 > maxS && s1 <= maxS) {
+    const t = (maxS - s2) / (s1 - s2);
+    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t;
+  }
+
+  const points = [];
+  const p1 = (rfx - x1) * rnx + (rfy - y1) * rny;
+  if (p1 >= -1e-4) points.push({ x: x1, y: y1, pen: Math.max(0, p1), jnAcc: 0, jtAcc: 0 });
+  const p2 = (rfx - x2) * rnx + (rfy - y2) * rny;
+  if (p2 >= -1e-4 && (points.length === 0 || Math.hypot(x2 - x1, y2 - y1) > 1e-4)) {
+    points.push({ x: x2, y: y2, pen: Math.max(0, p2), jnAcc: 0, jtAcc: 0 });
+  }
+  if (points.length === 0) {
+    let bestP = Infinity, bxP = (ax + bx) * 0.5, byP = (ay + by) * 0.5;
+    for (let i = 0; i < 4; i++) {
+      const proj = (_cBx[i] - ax) * nx + (_cBy[i] - ay) * ny;
+      if (proj < bestP) { bestP = proj; bxP = _cBx[i]; byP = _cBy[i]; }
+    }
+    points.push({ x: bxP, y: byP, pen: minPen, jnAcc: 0, jtAcc: 0 });
+  }
+
+  let px = 0, py = 0;
+  for (let i = 0; i < points.length; i++) { px += points[i].x; py += points[i].y; }
+  px /= points.length;
+  py /= points.length;
+
+  return { pen: minPen, nx, ny, px, py, points };
 }
 
 function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35) {
@@ -453,52 +514,166 @@ function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35)
   return { hit: true, pen, nx, ny, px, py, relVn, jn, jt, impNorm: Math.hypot(jx, jy) };
 }
 
-const WHEEL_OFFSETS = [
-  { lx: 0.66, ly: 0.84, front: true, right: false },  // FL
-  { lx: 0.66, ly: -0.84, front: true, right: true },  // FR
-  { lx: -0.66, ly: 0.84, front: false, right: false }, // RL
-  { lx: -0.66, ly: -0.84, front: false, right: true }, // RR
-];
-
-export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
-  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) {
-    return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
-  }
+export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
   if (!opts.openWheel) {
     const col = satOBB(a.x, a.y, a.theta, halfL, halfW, b.x, b.y, b.theta, halfL, halfW);
-    if (!col) {
-      return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
-    }
-    const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB);
-    return { ...res, contactKind: 'chassis', launched: null };
+    if (!col) return null;
+    return {
+      a, b, massA, IzA, massB, IzB,
+      nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+      e: 0.18, mu: 0.35, contactKind: 'chassis', wa: null, wb: null,
+    };
   }
 
+  const shapes = CAR_SHAPES[opts.carKind] || CAR_SHAPES.gp;
   const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
   const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
-  const wHL = halfL * 0.22;
-  const wHW = halfW * 0.26;
 
   // 1. Wheel-vs-wheel pairs first
-  for (let i = 0; i < 4; i++) {
-    const wa = WHEEL_OFFSETS[i];
+  for (let i = 0; i < shapes.length; i++) {
+    const wa = shapes[i];
+    if (wa.kind !== 'wheel') continue;
     const wax = a.x + cosA * (wa.lx * halfL) - sinA * (wa.ly * halfW);
     const way = a.y + sinA * (wa.lx * halfL) + cosA * (wa.ly * halfW);
-    for (let j = 0; j < 4; j++) {
-      const wb = WHEEL_OFFSETS[j];
+    for (let j = 0; j < shapes.length; j++) {
+      const wb = shapes[j];
+      if (wb.kind !== 'wheel') continue;
       const wbx = b.x + cosB * (wb.lx * halfL) - sinB * (wb.ly * halfW);
       const wby = b.y + sinB * (wb.lx * halfL) + cosB * (wb.ly * halfW);
-      const col = satOBB(wax, way, a.theta, wHL, wHW, wbx, wby, b.theta, wHL, wHW);
+      const col = satOBB(wax, way, a.theta, wa.hl * halfL, wa.hw * halfW, wbx, wby, b.theta, wb.hl * halfL, wb.hw * halfW);
       if (!col) continue;
-
       const isFrontRear = (wa.front && !wb.front) || (!wa.front && wb.front);
-      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, isFrontRear ? 0.55 : 1.15);
-      const leading = wb.front ? a : b;
-      const trailing = wb.front ? b : a;
+      return {
+        a, b, massA, IzA, massB, IzB,
+        nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+        e: 0.18, mu: isFrontRear ? 0.55 : 1.15,
+        contactKind: isFrontRear ? 'wheelCandidate' : 'wheelRub',
+        wa, wb,
+      };
+    }
+  }
+
+  // 2. Chassis/wing vs wheel, then chassis/wing vs chassis/wing
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < shapes.length; i++) {
+      const sa = shapes[i];
+      if (sa.kind === 'wheel' && pass === 1) continue;
+      const sax = a.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
+      const say = a.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
+      for (let j = 0; j < shapes.length; j++) {
+        const sb = shapes[j];
+        if (pass === 0 && (sa.kind === 'wheel') === (sb.kind === 'wheel')) continue;
+        if (pass === 1 && sb.kind === 'wheel') continue;
+        const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
+        const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
+        const col = satOBB(sax, say, a.theta, sa.hl * halfL, sa.hw * halfW, sbx, sby, b.theta, sb.hl * halfL, sb.hw * halfW);
+        if (!col) continue;
+        return {
+          a, b, massA, IzA, massB, IzB,
+          nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+          e: 0.18, mu: pass === 0 ? 0.65 : 0.35,
+          contactKind: 'chassis', wa: null, wb: null,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function solveContactConstraints(contacts, iterations = 4) {
+  const results = [];
+  if (!contacts || contacts.length === 0) return results;
+
+  for (let k = 0; k < contacts.length; k++) {
+    const c = contacts[k];
+    c.dx0 = c.b.x - c.a.x;
+    c.dy0 = c.b.y - c.a.y;
+    const rAx = c.px - c.a.x, rAy = c.py - c.a.y;
+    const rBx = c.px - c.b.x, rBy = c.py - c.b.y;
+    const vAx = c.a.vx - c.a.omega * rAy, vAy = c.a.vy + c.a.omega * rAx;
+    const vBx = c.b.vx - c.b.omega * rBy, vBy = c.b.vy + c.b.omega * rBx;
+    c.relVn0 = (vBx - vAx) * c.nx + (vBy - vAy) * c.ny;
+    for (let i = 0; i < c.points.length; i++) {
+      c.points[i].jnAcc = 0;
+      c.points[i].jtAcc = 0;
+    }
+  }
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let k = 0; k < contacts.length; k++) {
+      const c = contacts[k];
+      const { a, b, massA, IzA, massB, IzB, nx, ny, e, mu, points } = c;
+      const invMassA = 1 / massA, invMassB = 1 / massB, invMassSum = invMassA + invMassB;
+      const tx = -ny, ty = nx;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const rAx = pt.x - a.x, rAy = pt.y - a.y;
+        const rBx = pt.x - b.x, rBy = pt.y - b.y;
+        const rvx = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vn = rvx * nx + rvy * ny;
+        const rACrossN = rAx * ny - rAy * nx;
+        const rBCrossN = rBx * ny - rBy * nx;
+        const denomN = invMassSum + (rACrossN * rACrossN) / IzA + (rBCrossN * rBCrossN) / IzB;
+        const rest = (iter === 0 && vn < -1.0) ? -e * vn : 0;
+        let dJn = (-vn + rest) / denomN;
+        const oldJn = pt.jnAcc;
+        pt.jnAcc = Math.max(0, oldJn + dJn);
+        dJn = pt.jnAcc - oldJn;
+
+        const jnx = dJn * nx, jny = dJn * ny;
+        a.vx -= jnx * invMassA; a.vy -= jny * invMassA; a.omega -= (rAx * jny - rAy * jnx) / IzA;
+        b.vx += jnx * invMassB; b.vy += jny * invMassB; b.omega += (rBx * jny - rBy * jnx) / IzB;
+
+        const rvx2 = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy2 = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vt = rvx2 * tx + rvy2 * ty;
+        const rACrossT = rAx * ty - rAy * tx;
+        const rBCrossT = rBx * ty - rBy * tx;
+        const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
+        let dJt = -vt / denomT;
+        const maxT = mu * pt.jnAcc;
+        const oldJt = pt.jtAcc;
+        pt.jtAcc = clamp(oldJt + dJt, -maxT, maxT);
+        dJt = pt.jtAcc - oldJt;
+
+        const jtx = dJt * tx, jty = dJt * ty;
+        a.vx -= jtx * invMassA; a.vy -= jty * invMassA; a.omega -= (rAx * jty - rAy * jtx) / IzA;
+        b.vx += jtx * invMassB; b.vy += jty * invMassB; b.omega += (rBx * jty - rBy * jtx) / IzB;
+      }
+    }
+    for (let k = 0; k < contacts.length; k++) {
+      const c = contacts[k];
+      const { a, b, massA, massB, nx, ny, pen, dx0, dy0 } = c;
+      const curPen = pen - (((b.x - a.x) - dx0) * nx + ((b.y - a.y) - dy0) * ny);
+      if (curPen <= 0.005) continue;
+      const invMassA = 1 / massA, invMassB = 1 / massB;
+      const corr = (curPen - 0.005) * 0.65 / (invMassA + invMassB);
+      a.x -= nx * corr * invMassA; a.y -= ny * corr * invMassA;
+      b.x += nx * corr * invMassB; b.y += ny * corr * invMassB;
+    }
+  }
+
+  for (let k = 0; k < contacts.length; k++) {
+    const c = contacts[k];
+    const { a, b, pen, nx, ny, px, py, relVn0, points, wa, wb } = c;
+    let totalJn = 0, totalJt = 0;
+    for (let i = 0; i < points.length; i++) {
+      totalJn += points[i].jnAcc;
+      totalJt += points[i].jtAcc;
+    }
+    let contactKind = c.contactKind;
+    let leading = null, trailing = null, launched = null, closingV = 0;
+
+    if (contactKind === 'wheelCandidate') {
+      leading = wb.front ? a : b;
+      trailing = wb.front ? b : a;
       const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
       const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
-      const closingV = Math.max(-res.relVn, lonClosing);
-
-      if (isFrontRear && closingV > 0.6) {
+      closingV = Math.max(-relVn0, lonClosing);
+      if (closingV > 0.6) {
+        contactKind = 'wheelInterlock';
         const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
         if (a.interlockT <= 0 && b.interlockT <= 0) {
           leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
@@ -506,59 +681,39 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
         }
         a.interlockT = 0.065;
         b.interlockT = 0.065;
-
         if (!trailing.isAirborne && (trailing.z || 0) <= 0.02 && closingV > 3.6) {
           trailing.vz = clamp(2.4 + (closingV - 3.6) * 0.35, 3.0, 6.2);
           trailing.z = Math.max(trailing.z || 0, 0.05);
           trailing.isAirborne = true;
           trailing.pitchRate = (trailing.pitchRate || 0) + clamp(1.6 + (closingV - 3.6) * 0.3, 1.6, 3.2);
           trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(1.2 + (closingV - 3.6) * 0.25, 1.2, 2.5);
+          launched = trailing;
         }
-        return { ...res, contactKind: 'wheelInterlock', leading, trailing, launched: trailing.isAirborne ? trailing : null, closingV };
+      } else {
+        contactKind = 'wheelRub';
       }
-
-      // Side-by-side wheel rub
-      if (res.jn > 0) {
-        const rubSign = wa.right ? 1 : -1;
-        a.omega += rubSign * 0.25;
-        b.omega -= rubSign * 0.25;
-      }
-      return { ...res, contactKind: 'wheelRub', launched: null };
     }
-  }
-
-  // 2. Central chassis OBB vs exposed wheel OBBs
-  const cHL = halfL * 0.94;
-  const cHW = halfW * 0.50;
-  for (let j = 0; j < 4; j++) {
-    const wb = WHEEL_OFFSETS[j];
-    const wbx = b.x + cosB * (wb.lx * halfL) - sinB * (wb.ly * halfW);
-    const wby = b.y + sinB * (wb.lx * halfL) + cosB * (wb.ly * halfW);
-    const col = satOBB(a.x, a.y, a.theta, cHL, cHW, wbx, wby, b.theta, wHL, wHW);
-    if (col) {
-      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, 0.65);
-      return { ...res, contactKind: 'chassis', launched: null };
+    if (contactKind === 'wheelRub' && totalJn > 0) {
+      const rubSign = wa.right ? 1 : -1;
+      a.omega += rubSign * 0.25;
+      b.omega -= rubSign * 0.25;
     }
-  }
-  for (let i = 0; i < 4; i++) {
-    const wa = WHEEL_OFFSETS[i];
-    const wax = a.x + cosA * (wa.lx * halfL) - sinA * (wa.ly * halfW);
-    const way = a.y + sinA * (wa.lx * halfL) + cosA * (wa.ly * halfW);
-    const col = satOBB(wax, way, a.theta, wHL, wHW, b.x, b.y, b.theta, cHL, cHW);
-    if (col) {
-      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, 0.65);
-      return { ...res, contactKind: 'chassis', launched: null };
-    }
-  }
 
-  // 3. Central chassis OBB vs chassis OBB
-  const colCC = satOBB(a.x, a.y, a.theta, cHL, cHW, b.x, b.y, b.theta, cHL, cHW);
-  if (colCC) {
-    const res = applyOBBImpulse(a, b, colCC, massA, IzA, massB, IzB);
-    return { ...res, contactKind: 'chassis', launched: null };
+    results.push({
+      hit: true, a, b, pen, nx, ny, px, py,
+      relVn: relVn0, jn: totalJn, jt: totalJt, impNorm: Math.hypot(totalJn, totalJt),
+      contactKind, leading, trailing, launched, closingV,
+    });
   }
+  return results;
+}
 
-  return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
+export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  const c = collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts);
+  if (!c) {
+    return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
+  }
+  return solveContactConstraints([c], 4)[0];
 }
 
 export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {

@@ -3,7 +3,7 @@
 // passing lane, defence) and works throttle, brake and steering. Positions are also kept in track
 // coordinates: race distance p (laps), arc length s and lateral offset d (meters from the centreline).
 import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt } from './geometry.js';
-import { buildSpec, maxCornerSpeed, stepVehicle, resolveCarCarCollision, resolveCarWallCollision } from './physics.js';
+import { buildSpec, maxCornerSpeed, stepVehicle, resolveCarCarCollision, resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './physics.js';
 import { CAR } from './data.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -469,10 +469,10 @@ function planSpeed(R, c, act, { i, cn, f, b }, lim, rng) {
     const q = c === R.scLead ? R.scCar : c.scAhead;
     const wantGap = R.L * 2.15;
     if (q) {
-      const g = gapOf(R, q, c);
-      if (g < wantGap) {
-        vd = Math.min(vd, Math.max(2, q.v - (wantGap - g) * 1.6));
-      } else {
+      const g = (q.p - c.p) * R.G.L;
+      if (g < wantGap && g > -R.L * 2) {
+        vd = Math.min(vd, Math.max(q.v * 0.65, q.v - (wantGap - g) * 1.2));
+      } else if (g >= wantGap) {
         const aSc = R.veh.maxBrakeG * 9.81 * 0.28;
         vd = Math.min(vd, Math.sqrt(q.v * q.v + 2 * aSc * (g - wantGap)));
       }
@@ -958,101 +958,115 @@ function think(R, c, act, rng, lim) {
   c.tgt = Math.max(lo, Math.min(hi, tgt));
 }
 
-// Impulse car-car collision resolution with 3-tier contact semantics (rub / shove / shunt).
+// Impulse car-car collision resolution with 2-point clipped manifolds and 4-iteration sequential impulses.
 function resolve(R, act, rng, ev) {
   const halfL = R.L * 0.5, halfW = R.W * 0.5, mass = R.veh.mass, Iz = R.veh.Iz;
   const T = R.telemetry;
+  const contacts = [];
+  const preOmega = new Map();
+  for (let i = 0; i < act.length; i++) preOmega.set(act[i].id, act[i].omega);
+
   for (let a = 0; a < act.length; a++) {
     for (let b = a + 1; b < act.length; b++) {
       const x = act[a], y = act[b];
       if (Math.hypot(x.x - y.x, x.y - y.y) > R.L * 1.4) continue;
-      const wx = x.omega, wy = y.omega;
-      const res = resolveCarCarCollision(x, y, halfL, halfW, mass, Iz, mass, Iz, { openWheel: R.openWheel });
-      if (!res || !res.hit) continue;
-      if (T) {
-        T.contactCount++;
-        T.impSum += res.jn;
-        if (res.jn > T.maxImpulse) T.maxImpulse = res.jn;
-      }
-      if (res.contactKind !== 'wheelRub' && res.contactKind !== 'wheelInterlock') {
-        // A rigid-body corner impulse overstates yaw: real tyres and drivers soak up light contact.
-        // Keep only part of the yaw kick, less for rubs and for cars built to lean on each other.
-        const keep = clamp(res.jn / (mass * 8), 0.1, 0.8) / R.dur;
-        x.omega = wx + (x.omega - wx) * Math.min(1, keep);
-        y.omega = wy + (y.omega - wy) * Math.min(1, keep);
-      } else {
-        x.omega = clamp(x.omega, -6, 6);
-        y.omega = clamp(y.omega, -6, 6);
-      }
-      x.yawV = x.omega; y.yawV = y.omega;
-      if (Math.abs(x.omega) > 2.6) x.spinT = Math.max(x.spinT, 0.5);
-      if (Math.abs(y.omega) > 2.6) y.spinT = Math.max(y.spinT, 0.5);
-
-      if (res.contactKind === 'wheelRub') {
-        if (x.rubCool <= 0 && y.rubCool <= 0) {
-          x.rubCool = y.rubCool = 0.35;
-          if (T) T.wheelRubCount++;
-          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
-          if (res.jn < mass * 2.8 && rng() < 0.35) {
-            const victim = rng() < 0.5 ? x : y;
-            victim.steerBias = clamp((victim.steerBias || 0) + (rng() < 0.5 ? 1 : -1) * (0.04 + rng() * 0.05), -0.14, 0.14);
-            victim.latGripPen = clamp((victim.latGripPen || 0) + 0.05 + rng() * 0.05, 0, 0.25);
-            if (T) T.damageEvents.bentSusp++;
-          }
-        }
-      } else if (res.contactKind === 'wheelInterlock') {
-        if (x.interlockCool <= 0 && y.interlockCool <= 0) {
-          x.interlockCool = y.interlockCool = 0.45;
-          if (T) T.interlockCount++;
-          ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
-          if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
-            const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
-            const sev = clamp(res.jn / (mass * 10), 0.25, 1);
-            x.cool = y.cool = 6;
-            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
-          }
-          const victim = res.trailing || y;
-          if (res.jn >= mass * 4.5) {
-            if (rng() < 0.45 / R.dur) {
-              if (T) T.damageEvents.detachedWheel++;
-              retire(R, victim, 'Detached wheel', rng, ev);
-            } else {
-              victim.puncture = 1;
-              if (T) T.damageEvents.puncture++;
-            }
-          } else if (res.jn >= mass * 2.0) {
-            victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
-            if (T) T.damageEvents.aeroLoss++;
-            ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
-          }
-        }
-      } else if (res.jn < mass * 2.5) {
-        if (x.rubCool <= 0 && y.rubCool <= 0) {
-          x.rubCool = y.rubCool = 0.35;
-          if (T) T.rubCount++;
-          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
-        }
-      } else if (x.cool <= 0 && y.cool <= 0) {
-        const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
-        const sev = clamp(res.jn / (mass * 10), 0.25, 1);
-        const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
-        x.damage = Math.min(0.14, x.damage + dmg * 0.7);
-        y.damage = Math.min(0.14, y.damage + dmg);
-        x.cool = y.cool = 6;
-        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
-        if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
-          retire(R, y, 'Crash', rng, ev);
-        } else if (sev > 0.5) {
-          maybeCaution(R, 0.25, rng, ev);
-        }
-      }
+      const c = collectCarContacts(x, y, halfL, halfW, mass, Iz, mass, Iz, { openWheel: R.openWheel, carKind: R.carKind });
+      if (c) contacts.push(c);
     }
   }
   if (R.sc > 0 && R.scCar) {
     for (let a = 0; a < act.length; a++) {
       const x = act[a];
       if (Math.hypot(x.x - R.scCar.x, x.y - R.scCar.y) > R.L * 1.4) continue;
-      resolveCarCarCollision(x, R.scCar, halfL, halfW, mass, Iz, R.scSpec.mass, R.scSpec.Iz, { openWheel: false });
+      const c = collectCarContacts(x, R.scCar, halfL, halfW, mass, Iz, R.scSpec.mass, R.scSpec.Iz, { openWheel: false });
+      if (c) { c.isSc = true; contacts.push(c); }
+    }
+  }
+  if (!contacts.length) return;
+
+  const results = solveContactConstraints(contacts, 4);
+  for (let k = 0; k < results.length; k++) {
+    const res = results[k];
+    if (contacts[k].isSc) continue;
+    const x = res.a, y = res.b;
+    const wx = preOmega.get(x.id) ?? x.omega;
+    const wy = preOmega.get(y.id) ?? y.omega;
+    if (T) {
+      T.contactCount++;
+      T.impSum += res.jn;
+      if (res.jn > T.maxImpulse) T.maxImpulse = res.jn;
+    }
+    if (res.contactKind !== 'wheelRub' && res.contactKind !== 'wheelInterlock') {
+      // A rigid-body corner impulse overstates yaw: real tyres and drivers soak up light contact.
+      // Keep only part of the yaw kick, less for rubs and for cars built to lean on each other.
+      const keep = clamp(res.jn / (mass * 8), 0.1, 0.8) / R.dur;
+      x.omega = wx + (x.omega - wx) * Math.min(1, keep);
+      y.omega = wy + (y.omega - wy) * Math.min(1, keep);
+    } else {
+      x.omega = clamp(x.omega, -6, 6);
+      y.omega = clamp(y.omega, -6, 6);
+    }
+    x.yawV = x.omega; y.yawV = y.omega;
+    if (Math.abs(x.omega) > 2.6) x.spinT = Math.max(x.spinT, 0.5);
+    if (Math.abs(y.omega) > 2.6) y.spinT = Math.max(y.spinT, 0.5);
+
+    if (res.contactKind === 'wheelRub') {
+      if (x.rubCool <= 0 && y.rubCool <= 0) {
+        x.rubCool = y.rubCool = 0.35;
+        if (T) T.wheelRubCount++;
+        ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
+        if (res.jn < mass * 2.8 && rng() < 0.35) {
+          const victim = rng() < 0.5 ? x : y;
+          victim.steerBias = clamp((victim.steerBias || 0) + (rng() < 0.5 ? 1 : -1) * (0.04 + rng() * 0.05), -0.14, 0.14);
+          victim.latGripPen = clamp((victim.latGripPen || 0) + 0.05 + rng() * 0.05, 0, 0.25);
+          if (T) T.damageEvents.bentSusp++;
+        }
+      }
+    } else if (res.contactKind === 'wheelInterlock') {
+      if (x.interlockCool <= 0 && y.interlockCool <= 0) {
+        x.interlockCool = y.interlockCool = 0.45;
+        if (T) T.interlockCount++;
+        ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
+        if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
+          const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
+          const sev = clamp(res.jn / (mass * 10), 0.25, 1);
+          x.cool = y.cool = 6;
+          ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+        }
+        const victim = res.trailing || y;
+        if (res.jn >= mass * 4.5) {
+          if (rng() < 0.45 / R.dur) {
+            if (T) T.damageEvents.detachedWheel++;
+            retire(R, victim, 'Detached wheel', rng, ev);
+          } else {
+            victim.puncture = 1;
+            if (T) T.damageEvents.puncture++;
+          }
+        } else if (res.jn >= mass * 2.0) {
+          victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
+          if (T) T.damageEvents.aeroLoss++;
+          ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
+        }
+      }
+    } else if (res.jn < mass * 2.5) {
+      if (x.rubCool <= 0 && y.rubCool <= 0) {
+        x.rubCool = y.rubCool = 0.35;
+        if (T) T.rubCount++;
+        ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
+      }
+    } else if (x.cool <= 0 && y.cool <= 0) {
+      const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
+      const sev = clamp(res.jn / (mass * 10), 0.25, 1);
+      const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
+      x.damage = Math.min(0.14, x.damage + dmg * 0.7);
+      y.damage = Math.min(0.14, y.damage + dmg);
+      x.cool = y.cool = 6;
+      ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+      if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
+        retire(R, y, 'Crash', rng, ev);
+      } else if (sev > 0.5) {
+        maybeCaution(R, 0.25, rng, ev);
+      }
     }
   }
 }
@@ -1094,7 +1108,7 @@ function stepSafetyCar(R, lead, h) {
   if (!sc || !spec) return;
   let vTgt = Math.min(R.k * 0.50, spec.vmax * 0.65);
   if (lead) {
-    const gLead = gapOf(R, sc, lead);
+    const gLead = (sc.p - lead.p) * G.L;
     if (gLead > R.L * 6.0) vTgt *= 0.82;
     else if (gLead < R.L * 2.2) vTgt *= 1.12;
   }

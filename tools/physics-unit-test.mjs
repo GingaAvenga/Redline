@@ -4,6 +4,7 @@ import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
   resolveCarCarCollision, resolveCarWallCollision,
+  collectCarContacts, solveContactConstraints,
 } from '../js/physics.js';
 
 function makeCar(overrides = {}) {
@@ -257,6 +258,37 @@ test('18. Open-wheel central nose colliding with exposed corner wheel returns hi
   const b = makeCar({ x: 3.6, y: 0.88, theta: 0, vx: 20, vy: 0 });
   const res = resolveCarCarCollision(a, b, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
   assert(res.hit === true && res.contactKind === 'chassis', `expected chassis hit, got hit=${res.hit}, kind=${res.contactKind}`);
+});
+
+test('19. Parallel flat side-to-side contact produces near-zero yaw (2-point manifold)', () => {
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 2 });
+  const b = makeCar({ x: 0, y: 1.9, theta: 0, vx: 30, vy: -2 });
+  const res = resolveCarCarCollision(a, b, 2.45, 1.12, 1500, 2150, 1500, 2150, { openWheel: false });
+  assert(res.hit === true, 'expected parallel contact');
+  assert(Math.abs(a.omega) < 0.05 && Math.abs(b.omega) < 0.05, `expected near-zero yaw, got a=${a.omega}, b=${b.omega}`);
+});
+
+test('20. Three-car pileup converges in 4 sequential-impulse iterations', () => {
+  const A = makeCar({ x: 9.75, y: 0, theta: 0, vx: 0, vy: 0 });
+  const B = makeCar({ x: 5.0, y: 0, theta: 0, vx: 0, vy: 0 });
+  const C = makeCar({ x: 0.3, y: 0, theta: 0, vx: 20, vy: 0 });
+  const contacts = [
+    collectCarContacts(A, B, 2.45, 1.12, 1500, 2150, 1500, 2150, { openWheel: false }),
+    collectCarContacts(B, C, 2.45, 1.12, 1500, 2150, 1500, 2150, { openWheel: false }),
+  ].filter(Boolean);
+  solveContactConstraints(contacts, 4);
+  assert(A.vx > 0 && B.vx > 0, `expected momentum transfer to A and B, got A=${A.vx}, B=${B.vx}`);
+  assert(A.x - B.x >= 4.65 && B.x - C.x >= 4.65, `expected residual overlap < 0.05m, got AB=${A.x - B.x}, BC=${B.x - C.x}`);
+});
+
+test('21. Open-wheel CAR_SHAPES bounds match front wing and sidepod cutout', () => {
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 0 });
+  const wingHit = makeCar({ x: 4.9, y: 0, theta: 0, vx: 20, vy: 0 });
+  const r1 = resolveCarCarCollision(a, wingHit, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
+  assert(r1.hit === true, 'expected front wing tip to hit');
+  const cutoutMiss = makeCar({ x: 0.4, y: 2.35, theta: 0, vx: 30, vy: 0 });
+  const r2 = resolveCarCarCollision(a, cutoutMiss, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
+  assert(r2.hit === false, `expected sidepod/wheel cutout to miss, got hit=${r2.hit}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);
