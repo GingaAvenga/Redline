@@ -972,6 +972,12 @@ function resolve(R, act, rng, ev) {
       } else if (res.contactKind === 'wheelInterlock') {
         if (T) T.interlockCount++;
         ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
+        if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
+          const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
+          const sev = clamp(res.jn / (mass * 10), 0.25, 1);
+          x.cool = y.cool = 6;
+          ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+        }
         const victim = res.trailing || y;
         if (res.jn >= mass * 4.5) {
           if (rng() < 0.45 / R.dur) {
