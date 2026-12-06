@@ -160,4 +160,62 @@ test('10. Road-course runoff allows off-track driving before hitting wallPos', (
   assert(r2.hit === true, 'expected wall hit at wallPos');
 });
 
+test('11. 6-DOF pitch/roll: stock leans more than formula', () => {
+  const fSpec = buildSpec({ car: 'formula', vmax: 240 });
+  const sSpec = buildSpec({ car: 'stock', vmax: 300 });
+  assert(fSpec.openWheel === true && sSpec.openWheel === false, 'openWheel flags');
+  const fCar = makeCar({ vx: 35, in: { thr: 0, brk: 0, str: 0.6 } });
+  const sCar = makeCar({ vx: 35, in: { thr: 0, brk: 0, str: 0.6 } });
+  for (let i = 0; i < 30; i++) {
+    stepVehicle(fCar, fSpec, 0.01);
+    stepVehicle(sCar, sSpec, 0.01);
+  }
+  assert(Math.abs(sCar.roll) > Math.abs(fCar.roll) * 1.5, `expected stock roll (${sCar.roll}) > formula roll (${fCar.roll})`);
+});
+
+test('12. Airborne zeroes traction and landing triggers bounce/instability', () => {
+  const spec = buildSpec({ car: 'gp', vmax: 340 });
+  const c = makeCar({ vx: 40, z: 0.5, vz: 2.0, pitchRate: 1.0, in: { thr: 0, brk: 1, str: 1 } });
+  stepVehicle(c, spec, 0.01);
+  assert(c.isAirborne === true, 'should be airborne');
+  assert(c.frontSat === 0 || c.braking === false || c.omega === 0, 'airborne should zero tire steering torque');
+  // Step until landing
+  for (let i = 0; i < 150 && (c.isAirborne || c.z > 0); i++) stepVehicle(c, spec, 0.01);
+  assert(c.isAirborne === false && c.z === 0, 'should land at z=0');
+  assert(c.landImp > 1.8 && c.vz > 0, `expected damped bounce on hard landing, landImp=${c.landImp}, vz=${c.vz}`);
+  assert(c.landInstabT > 0, 'expected landing instability timer');
+});
+
+test('13. Open-wheel side-by-side wheel rub', () => {
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 0 });
+  const b = makeCar({ x: 0, y: 1.68, theta: 0, vx: 30, vy: -0.5 });
+  const res = resolveCarCarCollision(a, b, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(res.hit === true && res.contactKind === 'wheelRub', `expected wheelRub, got ${res.contactKind}`);
+  assert(res.launched === null, 'wheelRub should not launch');
+});
+
+test('14. Open-wheel front-to-rear interlock and launch', () => {
+  const lead = makeCar({ x: 3.55, y: 1.68, theta: 0, vx: 20, vy: 0 });
+  const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 0 });
+  const res = resolveCarCarCollision(lead, trail, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(res.hit === true && res.contactKind === 'wheelInterlock', `expected wheelInterlock, got ${res.contactKind}`);
+  assert(lead.interlockT > 0 && trail.interlockT > 0, 'both cars should have interlockT > 0');
+  assert(res.launched === trail && trail.isAirborne === true && trail.vz >= 3.0, 'trailing car should launch');
+});
+
+test('15. Damage modifiers: steerBias, latGripPen, frontAeroLoss, puncture', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const clean = makeCar({ vx: 40, in: { thr: 0.5, brk: 0, str: 0 } });
+  const biased = makeCar({ vx: 40, steerBias: 0.25, in: { thr: 0.5, brk: 0, str: 0 } });
+  stepVehicle(clean, spec, 0.02);
+  stepVehicle(biased, spec, 0.02);
+  assert(Math.abs(biased.omega) > Math.abs(clean.omega) + 0.05, 'steerBias should induce yaw');
+
+  const punct = makeCar({ vx: 40, puncture: 1, in: { thr: 0.5, brk: 0, str: 0.5 } });
+  const healthy = makeCar({ vx: 40, in: { thr: 0.5, brk: 0, str: 0.5 } });
+  stepVehicle(punct, spec, 0.02);
+  stepVehicle(healthy, spec, 0.02);
+  assert(Math.abs(punct.ayLat) < Math.abs(healthy.ayLat), 'puncture should reduce lateral grip');
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

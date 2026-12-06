@@ -12,15 +12,15 @@ export const SURFACE = {
 };
 
 export const VEH = {
-  kart:    { mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.08, B: 11.0, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.44, Crr: 0.015, relaxLen: 0.25 },
-  gp:      { mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.07, B: 13.0, C: 1.65, E:  0.00, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  indy:    { mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.58, E: -0.05, rearGripBias: 1.03, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  stock:   { mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
-  truck:   { mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
-  gt:      { mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  proto:   { mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
-  hyper:   { mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
+  kart:    { openWheel: false, pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
+  formula: { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.08, B: 11.0, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.44, Crr: 0.015, relaxLen: 0.25 },
+  gp:      { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.07, B: 13.0, C: 1.65, E:  0.00, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  indy:    { openWheel: true,  pitchK: 65, pitchC: 11,  pitchGain: 0.0018, rollK: 75, rollC: 12,  rollGain: 0.0022, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.58, E: -0.05, rearGripBias: 1.03, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  stock:   { openWheel: false, pitchK: 28, pitchC: 7.5, pitchGain: 0.0065, rollK: 26, rollC: 7.0, rollGain: 0.0095, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
+  truck:   { openWheel: false, pitchK: 28, pitchC: 7.5, pitchGain: 0.0065, rollK: 26, rollC: 7.0, rollGain: 0.0095, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
+  gt:      { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  proto:   { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
+  hyper:   { openWheel: false, pitchK: 45, pitchC: 9.5, pitchGain: 0.0038, rollK: 48, rollC: 9.5, rollGain: 0.0052, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -32,7 +32,7 @@ export function buildSpec(tier) {
   const vmax = tier.vmax / 3.6;
   const FdownMax = 0.5 * RHO * base.ClA * vmax * vmax;
   const P0 = (0.5 * RHO * base.CdA * vmax * vmax + base.Crr * (base.mass * GRAV + FdownMax)) * vmax;
-  return { ...base, lr, lf, vmax, FdownMax, P0 };
+  return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0 };
 }
 
 export function maxCornerSpeed(spec, kappa, bankRad = 0, muScale = 1) {
@@ -56,6 +56,23 @@ function pacejkaLat(alpha, FyMax, B, C, E) {
 }
 
 export function stepVehicle(c, spec, h, env = {}) {
+  // Default 6-DOF & damage fields for backwards compatibility
+  if (c.z === undefined) c.z = 0;
+  if (c.vz === undefined) c.vz = 0;
+  if (c.pitch === undefined) c.pitch = 0;
+  if (c.roll === undefined) c.roll = 0;
+  if (c.pitchRate === undefined) c.pitchRate = 0;
+  if (c.rollRate === undefined) c.rollRate = 0;
+  if (c.isAirborne === undefined) c.isAirborne = false;
+  if (c.landImp === undefined) c.landImp = 0;
+  if (c.landInstabT === undefined) c.landInstabT = 0;
+  if (c.interlockT === undefined) c.interlockT = 0;
+  if (c.interlockDrag === undefined) c.interlockDrag = 0;
+  if (c.steerBias === undefined) c.steerBias = 0;
+  if (c.latGripPen === undefined) c.latGripPen = 0;
+  if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
+  if (c.puncture === undefined) c.puncture = 0;
+
   const inp = c.in || {};
   const thr = clamp(inp.thr || 0, 0, 1);
   const brk = clamp(inp.brk || 0, 0, 1);
@@ -77,7 +94,32 @@ export function stepVehicle(c, spec, h, env = {}) {
   let vLat = -c.vx * sinT + c.vy * cosT;
   const v = Math.hypot(vLon, vLat);
 
-  const delta = str * spec.maxSteer;
+  // Vertical / airborne integration
+  c.isAirborne = (c.z || 0) > 0.02;
+  if (c.isAirborne || (c.z || 0) > 0 || (c.vz || 0) > 0) {
+    c.vz -= GRAV * h;
+    c.z += c.vz * h;
+    if (c.z <= 0) {
+      const impactV = Math.max(0, -c.vz);
+      c.z = 0;
+      c.isAirborne = false;
+      if (impactV > 0.4) {
+        c.vz = impactV > 1.8 ? impactV * 0.22 : 0;
+        c.pitchRate += Math.min(2.5, impactV * 0.45);
+        c.rollRate += (vLat >= 0 ? 1 : -1) * Math.min(1.8, impactV * 0.25);
+        c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
+        c.landInstabT = Math.min(0.45, 0.15 + impactV * 0.04);
+        c.landImp = impactV;
+      } else {
+        c.vz = 0;
+        c.landImp = 0;
+      }
+    }
+  }
+  if (c.landInstabT > 0) c.landInstabT = Math.max(0, c.landInstabT - h);
+  if (c.interlockT > 0) c.interlockT = Math.max(0, c.interlockT - h);
+
+  const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
 
   // Aerodynamics
   const dragScale = env.dragScale ?? 1;
@@ -86,7 +128,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const q = 0.5 * RHO * v * v;
   const Fdrag = q * spec.CdA * dragScale;
   const Fdown = q * spec.ClA * downforceScale;
-  const FdownF = Fdown * spec.aeroBal;
+  const FdownF = Fdown * spec.aeroBal * (1 - clamp(c.frontAeroLoss, 0, 1));
   const FdownR = Fdown * (1 - spec.aeroBal);
 
   // Banking normal & lateral gravity component
@@ -179,18 +221,40 @@ export function stepVehicle(c, spec, h, env = {}) {
   FyF *= fade * stab;
   FyR *= fade * stab;
 
-  // Rolling resistance + aero drag
-  const Froll = crrSurf * (FzF + FzR);
-  const FxTotal = FxF * Math.cos(delta) - FyF * Math.sin(delta) + FxR - Fdrag * (v > 0.01 ? vLon / v : 0) - Froll * Math.sign(vLon);
-  const FyTotal = FxF * Math.sin(delta) + FyF * Math.cos(delta) + FyR;
-  const Mz = spec.lf * (FxF * Math.sin(delta) + FyF * Math.cos(delta)) - spec.lr * FyR;
+  // Rolling resistance + aero drag + grounded vs airborne forces
+  let FxTotal, FyTotal, Mz;
+  if (c.isAirborne) {
+    FxF = 0; FxR = 0; FyF = 0; FyR = 0;
+    FxTotal = -Fdrag * (v > 0.01 ? vLon / v : 0);
+    FyTotal = 0;
+    Mz = 0;
+  } else {
+    const latGripScale = Math.max(0.2, 1 - c.latGripPen) * (c.puncture > 0 ? 0.55 : 1);
+    FyF *= latGripScale;
+    FyR *= latGripScale;
+
+    const Froll = crrSurf * (FzF + FzR);
+    FxTotal = FxF * Math.cos(delta) - FyF * Math.sin(delta) + FxR - Fdrag * (v > 0.01 ? vLon / v : 0) - Froll * Math.sign(vLon);
+    FyTotal = FxF * Math.sin(delta) + FyF * Math.cos(delta) + FyR;
+    Mz = spec.lf * (FxF * Math.sin(delta) + FyF * Math.cos(delta)) - spec.lr * FyR;
+
+    if (c.puncture > 0) {
+      const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture);
+      FyTotal += wobble;
+      Mz += wobble * spec.lf * 0.4;
+    }
+    if (c.interlockT > 0) {
+      const dragF = (c.interlockDrag || 12) * m * Math.sign(vLon);
+      FxTotal -= dragF;
+    }
+  }
 
   let axLon = FxTotal / m;
   let ayLat = FyTotal / m;
   let alphaYaw = Mz / Iz;
 
   // Banking lateral gravity in world frame projected to body frame
-  if (bankRad !== 0 && env.trackNx !== undefined && env.trackNy !== undefined) {
+  if (!c.isAirborne && bankRad !== 0 && env.trackNx !== undefined && env.trackNy !== undefined) {
     const gBank = GRAV * sinB * bankSign;
     const gx = gBank * env.trackNx;
     const gy = gBank * env.trackNy;
@@ -201,6 +265,23 @@ export function stepVehicle(c, spec, h, env = {}) {
   vLon += axLon * h;
   vLat += ayLat * h;
   c.omega += alphaYaw * h;
+
+  // 6-DOF pitch & roll integration
+  if (c.isAirborne) {
+    const airDamp = Math.exp(-0.8 * h);
+    c.pitchRate *= airDamp;
+    c.rollRate *= airDamp;
+    c.pitch = clamp(c.pitch + c.pitchRate * h, -0.85, 0.85);
+    c.roll = clamp(c.roll + c.rollRate * h, -0.85, 0.85);
+  } else {
+    const targetPitch = clamp(axLon * spec.pitchGain, -0.14, 0.14);
+    const targetRoll = clamp(ayLat * spec.rollGain, -0.18, 0.18);
+    c.pitchRate += ((targetPitch - c.pitch) * spec.pitchK - c.pitchRate * spec.pitchC) * h;
+    c.pitch = clamp(c.pitch + c.pitchRate * h, -0.25, 0.25);
+    c.rollRate += ((targetRoll - c.roll) * spec.rollK - c.rollRate * spec.rollC) * h;
+    c.roll = clamp(c.roll + c.rollRate * h, -0.30, 0.30);
+  }
+  c.ayLat = ayLat;
 
   // Gentle zero-speed damping ONLY below 0.8 m/s
   if (v < 0.8) {
@@ -260,55 +341,60 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB) {
-  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
-  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+  const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
+  const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
   _axX[1] = -sinA; _axY[1] = cosA;
   _axX[2] = cosB;  _axY[2] = sinB;
   _axX[3] = -sinB; _axY[3] = cosB;
 
-  fillOBBCorners(a, halfL, halfW, _cAx, _cAy);
-  fillOBBCorners(b, halfL, halfW, _cBx, _cBy);
+  const lxA = cosA * aHL, lyA = sinA * aHL, wxA = -sinA * aHW, wyA = cosA * aHW;
+  _cAx[0] = ax + lxA + wxA; _cAy[0] = ay + lyA + wyA;
+  _cAx[1] = ax + lxA - wxA; _cAy[1] = ay + lyA - wyA;
+  _cAx[2] = ax - lxA - wxA; _cAy[2] = ay - lyA - wyA;
+  _cAx[3] = ax - lxA + wxA; _cAy[3] = ay - lyA + wyA;
+
+  const lxB = cosB * bHL, lyB = sinB * bHL, wxB = -sinB * bHW, wyB = cosB * bHW;
+  _cBx[0] = bx + lxB + wxB; _cBy[0] = by + lyB + wyB;
+  _cBx[1] = bx + lxB - wxB; _cBy[1] = by + lyB - wyB;
+  _cBx[2] = bx - lxB - wxB; _cBy[2] = by - lyB - wyB;
+  _cBx[3] = bx - lxB + wxB; _cBy[3] = by - lyB + wyB;
 
   let minPen = Infinity;
   let nx = 0, ny = 0;
 
   for (let k = 0; k < 4; k++) {
-    const ax = _axX[k], ay = _axY[k];
+    const u = _axX[k], v = _axY[k];
     let minA = Infinity, maxA = -Infinity;
     let minB = Infinity, maxB = -Infinity;
     for (let i = 0; i < 4; i++) {
-      const pA = _cAx[i] * ax + _cAy[i] * ay;
+      const pA = _cAx[i] * u + _cAy[i] * v;
       if (pA < minA) minA = pA;
       if (pA > maxA) maxA = pA;
-      const pB = _cBx[i] * ax + _cBy[i] * ay;
+      const pB = _cBx[i] * u + _cBy[i] * v;
       if (pB < minB) minB = pB;
       if (pB > maxB) maxB = pB;
     }
     const pen = (maxA < maxB ? maxA : maxB) - (minA > minB ? minA : minB);
-    if (pen <= 0) {
-      return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0 };
-    }
+    if (pen <= 0) return null;
     if (pen < minPen) {
       minPen = pen;
-      nx = ax;
-      ny = ay;
+      nx = u;
+      ny = v;
     }
   }
 
-  // Ensure normal points from A to B
-  if ((b.x - a.x) * nx + (b.y - a.y) * ny < 0) {
+  if ((bx - ax) * nx + (by - ay) * ny < 0) {
     nx = -nx;
     ny = -ny;
   }
 
-  // Contact point: deepest corner of B into A
-  let px = (a.x + b.x) * 0.5;
-  let py = (a.y + b.y) * 0.5;
+  let px = (ax + bx) * 0.5;
+  let py = (ay + by) * 0.5;
   let bestProj = Infinity;
   for (let i = 0; i < 4; i++) {
-    const proj = (_cBx[i] - a.x) * nx + (_cBy[i] - a.y) * ny;
+    const proj = (_cBx[i] - ax) * nx + (_cBy[i] - ay) * ny;
     if (proj < bestProj) {
       bestProj = proj;
       px = _cBx[i];
@@ -316,12 +402,16 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
     }
   }
 
-  // Positional split
+  return { pen: minPen, nx, ny, px, py };
+}
+
+function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35) {
+  const { pen, nx, ny, px, py } = col;
   const invMassA = 1 / massA;
   const invMassB = 1 / massB;
   const invMassSum = invMassA + invMassB;
   const slop = 0.005;
-  const corr = Math.max(0, minPen - slop) * 0.8 / invMassSum;
+  const corr = Math.max(0, pen - slop) * 0.8 / invMassSum;
   a.x -= nx * corr * invMassA;
   a.y -= ny * corr * invMassA;
   b.x += nx * corr * invMassB;
@@ -329,7 +419,6 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
 
   const rAx = px - a.x, rAy = py - a.y;
   const rBx = px - b.x, rBy = py - b.y;
-
   const vAx = a.vx - a.omega * rAy;
   const vAy = a.vy + a.omega * rAx;
   const vBx = b.vx - b.omega * rBy;
@@ -340,11 +429,8 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   const relVn = rvx * nx + rvy * ny;
 
   if (relVn > 0) {
-    return { hit: true, pen: minPen, nx, ny, px, py, relVn, jn: 0, jt: 0, impNorm: 0 };
+    return { hit: true, pen, nx, ny, px, py, relVn, jn: 0, jt: 0, impNorm: 0 };
   }
-
-  const e = 0.18;
-  const muBody = 0.35;
 
   const rACrossN = rAx * ny - rAy * nx;
   const rBCrossN = rBx * ny - rBy * nx;
@@ -356,7 +442,7 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   const rACrossT = rAx * ty - rAy * tx;
   const rBCrossT = rBx * ty - rBy * tx;
   const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
-  const jt = clamp(-relVt / denomT, -muBody * jn, muBody * jn);
+  const jt = clamp(-relVt / denomT, -mu * jn, mu * jn);
 
   const jx = jn * nx + jt * tx;
   const jy = jn * ny + jt * ty;
@@ -369,18 +455,83 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   b.vy += jy * invMassB;
   b.omega += (rBx * jy - rBy * jx) / IzB;
 
-  return {
-    hit: true,
-    pen: minPen,
-    nx,
-    ny,
-    px,
-    py,
-    relVn,
-    jn,
-    jt,
-    impNorm: Math.hypot(jx, jy),
-  };
+  return { hit: true, pen, nx, ny, px, py, relVn, jn, jt, impNorm: Math.hypot(jx, jy) };
+}
+
+const WHEEL_OFFSETS = [
+  { lx: 0.62, ly: 0.80, front: true, right: false },  // FL
+  { lx: 0.62, ly: -0.80, front: true, right: true },  // FR
+  { lx: -0.62, ly: 0.80, front: false, right: false }, // RL
+  { lx: -0.62, ly: -0.80, front: false, right: true }, // RR
+];
+
+export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  if (!opts.openWheel) {
+    const col = satOBB(a.x, a.y, a.theta, halfL, halfW, b.x, b.y, b.theta, halfL, halfW);
+    if (!col) {
+      return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
+    }
+    const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB);
+    return { ...res, contactKind: 'chassis', launched: null };
+  }
+
+  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
+  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+  const wHL = halfL * 0.14;
+  const wHW = halfW * 0.24;
+
+  // 1. Wheel-vs-wheel pairs first
+  for (let i = 0; i < 4; i++) {
+    const wa = WHEEL_OFFSETS[i];
+    const wax = a.x + cosA * (wa.lx * halfL) - sinA * (wa.ly * halfW);
+    const way = a.y + sinA * (wa.lx * halfL) + cosA * (wa.ly * halfW);
+    for (let j = 0; j < 4; j++) {
+      const wb = WHEEL_OFFSETS[j];
+      const wbx = b.x + cosB * (wb.lx * halfL) - sinB * (wb.ly * halfW);
+      const wby = b.y + sinB * (wb.lx * halfL) + cosB * (wb.ly * halfW);
+      const col = satOBB(wax, way, a.theta, wHL, wHW, wbx, wby, b.theta, wHL, wHW);
+      if (!col) continue;
+
+      const isFrontRear = (wa.front && !wb.front) || (!wa.front && wb.front);
+      const res = applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, 0.18, isFrontRear ? 0.55 : 1.15);
+      const closingV = Math.max(0, -res.relVn);
+
+      if (isFrontRear && closingV > 0.5) {
+        a.interlockT = 0.065;
+        b.interlockT = 0.065;
+        const leading = wb.front ? a : b;
+        const trailing = wb.front ? b : a;
+        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
+        leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
+        trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
+
+        if (closingV > 3.2) {
+          trailing.vz = Math.max(trailing.vz || 0, clamp(2.4 + closingV * 0.48, 3.0, 7.8));
+          trailing.z = Math.max(trailing.z || 0, 0.05);
+          trailing.isAirborne = true;
+          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(1.6 + (closingV - 3.2) * 0.3, 1.6, 3.2);
+          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(1.2 + (closingV - 3.2) * 0.25, 1.2, 2.5);
+        }
+        return { ...res, contactKind: 'wheelInterlock', leading, trailing, launched: trailing.isAirborne ? trailing : null, closingV };
+      }
+
+      // Side-by-side wheel rub
+      const rubSign = wa.right ? 1 : -1;
+      a.omega += rubSign * 0.25;
+      b.omega -= rubSign * 0.25;
+      return { ...res, contactKind: 'wheelRub', launched: null };
+    }
+  }
+
+  // 2. Central chassis OBB vs chassis OBB
+  const cHW = halfW * 0.56;
+  const colCC = satOBB(a.x, a.y, a.theta, halfL, cHW, b.x, b.y, b.theta, halfL, cHW);
+  if (colCC) {
+    const res = applyOBBImpulse(a, b, colCC, massA, IzA, massB, IzB);
+    return { ...res, contactKind: 'chassis', launched: null };
+  }
+
+  return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
 }
 
 export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {
