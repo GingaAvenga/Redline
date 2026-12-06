@@ -36,17 +36,19 @@ export function buildSpec(tier) {
   return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0 };
 }
 
-export function maxCornerSpeed(spec, kappa, bankRad = 0, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
+export function maxCornerSpeedTrig(spec, kappa, cosB, sinB, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
   const k = Math.abs(kappa);
   if (k < 1e-6) return maxV;
   const muEff = spec.mu0 * muScale;
-  const cosB = Math.cos(bankRad);
-  const sinB = Math.sin(bankRad);
   const denom = spec.mass * k * (cosB - muEff * sinB) - 0.5 * RHO * spec.ClA * downforceScale * muEff;
   if (denom <= 1e-6) return maxV;
   const num = spec.mass * GRAV * (muEff * cosB + sinB);
   if (num <= 0) return 0;
   return Math.min(maxV, Math.sqrt(num / denom));
+}
+
+export function maxCornerSpeed(spec, kappa, bankRad = 0, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
+  return maxCornerSpeedTrig(spec, kappa, Math.cos(bankRad), Math.sin(bankRad), muScale, downforceScale, maxV);
 }
 
 function pacejkaLat(alpha, FyMax, B, C, E) {
@@ -819,7 +821,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   fillOBBCorners(c, halfL, halfW, _cAx, _cAy);
   let maxPen = 0;
   let hitX = 0, hitY = 0;
-  let hitSign = 0;
+  let hitWnx = 0, hitWny = 0;
   let hitPitWall = false;
 
   let limitPos = basePos;
@@ -878,7 +880,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
       if (pen > maxPen) {
         maxPen = pen;
         hitX = px; hitY = py;
-        hitSign = 1;
+        hitWnx = -nx; hitWny = -ny;
         hitPitWall = false;
       }
     } else if (d < -limitNeg) {
@@ -886,7 +888,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
       if (pen > maxPen) {
         maxPen = pen;
         hitX = px; hitY = py;
-        hitSign = -1;
+        hitWnx = nx; hitWny = ny;
         hitPitWall = false;
       }
     }
@@ -896,12 +898,19 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
         let pen = !onPitSide
           ? d * pitSide - (wallAbs - pitWallHalfT)
           : (wallAbs + pitWallHalfT) - d * pitSide;
-        if (sRel < G.pit.limitStartS) pen = Math.min(pen, sCorner - G.pit.limitStartS);
-        else if (sRel > G.pit.limitEndS) pen = Math.min(pen, G.pit.limitEndS - sCorner);
+        let wnx = (!onPitSide ? -pitSide : pitSide) * nx;
+        let wny = (!onPitSide ? -pitSide : pitSide) * ny;
+        if (sRel < G.pit.limitStartS && sCorner - G.pit.limitStartS < pen) {
+          pen = sCorner - G.pit.limitStartS;
+          wnx = -trackTx; wny = -trackTy;
+        } else if (sRel > G.pit.limitEndS && G.pit.limitEndS - sCorner < pen) {
+          pen = G.pit.limitEndS - sCorner;
+          wnx = trackTx; wny = trackTy;
+        }
         if (pen > maxPen) {
           maxPen = pen;
           hitX = px; hitY = py;
-          hitSign = !onPitSide ? pitSide : -pitSide;
+          hitWnx = wnx; hitWny = wny;
           hitPitWall = true;
         }
       }
@@ -912,8 +921,8 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     return { hit: false, imp: 0, jn: 0, px: 0, py: 0, pen: 0 };
   }
 
-  const wnx = -hitSign * nx;
-  const wny = -hitSign * ny;
+  const wnx = hitWnx;
+  const wny = hitWny;
 
   c.x += wnx * maxPen;
   c.y += wny * maxPen;

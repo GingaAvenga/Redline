@@ -142,6 +142,8 @@ export function geo(t) {
       bank[i] = (s / 5) * scale;
     }
   }
+  const cosBank = new Float64Array(N), sinBank = new Float64Array(N);
+  for (let i = 0; i < N; i++) { cosBank[i] = Math.cos(bank[i]); sinBank[i] = Math.sin(bank[i]); }
 
   // gravel runoffs on road/kart tracks at outside of corner exits
   const gravelSide = new Int8Array(N);
@@ -263,7 +265,7 @@ export function geo(t) {
   }
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };

@@ -261,6 +261,103 @@ export function roundPolylineCorners(pts, maxFilletM = 6.0, segsPerCorner = 4) {
   return out;
 }
 
+function segIntersect2D(a, b, c, d) {
+  const rx = b.x - a.x, rz = b.z - a.z;
+  const sx = d.x - c.x, sz = d.z - c.z;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) < 1e-10) return null;
+  const qpx = c.x - a.x, qpz = c.z - a.z;
+  const t = (qpx * sz - qpz * sx) / denom;
+  const u = (qpx * rz - qpz * rx) / denom;
+  if (t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4) {
+    return { t, u, x: a.x + t * rx, z: a.z + t * rz };
+  }
+  return null;
+}
+
+// Trim local bowtie self-intersections and 180-degree spikes from offset polylines (walls, kerbs, road edges).
+export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 28) {
+  if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
+  let p = pts.map(q => ({ x: q.x, z: q.z }));
+  let y = ys ? [...ys] : null;
+
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    let i = 0;
+    while (i < (closed ? p.length : p.length - 1)) {
+      const n = p.length;
+      if (n < (closed ? 4 : 3)) break;
+      const segCount = closed ? n : n - 1;
+      const iNext = (i + 1) % n;
+      const win = Math.min(maxWindow, segCount - 2);
+      let trimmed = false;
+      for (let gap = 2; gap <= win; gap++) {
+        const j = closed ? (i + gap) % n : i + gap;
+        if (!closed && j >= segCount) break;
+        const jNext = (j + 1) % n;
+        if (jNext === i) continue;
+        const hit = segIntersect2D(p[i], p[iNext], p[j], p[jNext]);
+        if (!hit) continue;
+        const yHit = y ? y[i] + (y[iNext] - y[i]) * hit.t : 0;
+        const np = [], ny = y ? [] : null;
+        if (!closed || i < j) {
+          for (let k = 0; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          for (let k = j + 1; k < n; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+        } else {
+          // Wrap-around loop [i+1 .. n-1, 0 .. j] trimmed; keep [jNext .. i] + hit
+          for (let k = jNext; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+        }
+        p = np; y = ny;
+        changed = true; trimmed = true;
+        break;
+      }
+      if (!trimmed) i++;
+    }
+    // Remove degenerate duplicates and acute hairpin fold-back spikes
+    const cleanedP = [], cleanedY = y ? [] : null;
+    for (let k = 0; k < p.length; k++) {
+      if (cleanedP.length) {
+        const prev = cleanedP[cleanedP.length - 1];
+        if (Math.hypot(p[k].x - prev.x, p[k].z - prev.z) < 1e-4) continue;
+      }
+      cleanedP.push(p[k]);
+      if (cleanedY) cleanedY.push(y[k]);
+    }
+    if (closed && cleanedP.length > 2) {
+      const first = cleanedP[0], last = cleanedP[cleanedP.length - 1];
+      if (Math.hypot(first.x - last.x, first.z - last.z) < 1e-4) {
+        cleanedP.pop();
+        if (cleanedY) cleanedY.pop();
+      }
+    }
+    p = cleanedP; y = cleanedY;
+    const n2 = p.length;
+    if (n2 >= 4) {
+      const keep = new Uint8Array(n2).fill(1);
+      let spikeRemoved = false;
+      for (let k = 0; k < n2; k++) {
+        if (!closed && (k === 0 || k === n2 - 1)) continue;
+        const a = p[(k - 1 + n2) % n2], b = p[k], c = p[(k + 1) % n2];
+        const v1x = b.x - a.x, v1z = b.z - a.z, l1 = Math.hypot(v1x, v1z);
+        const v2x = c.x - b.x, v2z = c.z - b.z, l2 = Math.hypot(v2x, v2z);
+        if (l1 < 1e-5 || l2 < 1e-5) { keep[k] = 0; spikeRemoved = true; continue; }
+        const cosA = (v1x * v2x + v1z * v2z) / (l1 * l2);
+        if (Math.min(l1, l2) < 1.0 && cosA < -0.85) { keep[k] = 0; spikeRemoved = true; }
+      }
+      if (spikeRemoved) {
+        const np = [], ny = y ? [] : null;
+        for (let k = 0; k < n2; k++) if (keep[k]) { np.push(p[k]); if (ny) ny.push(y[k]); }
+        p = np; y = ny;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return { pts: p, ys: y };
+}
+
 export function buildVisualTrackSamples(G, targetDs = 2.0) {
   const N = G.N;
   const sub = Math.max(1, Math.min(4, Math.ceil(G.ds / targetDs)));
@@ -305,6 +402,38 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
       wallPos[vi] = G.wallPos[i1] * (1 - t) + G.wallPos[i2] * t;
       wallNeg[vi] = G.wallNeg[i1] * (1 - t) + G.wallNeg[i2] * t;
     }
+  }
+
+  // Locally relax visual normals only at tight-chicane folds where inside road edge reverses direction
+  for (let pass = 0; pass < 8; pass++) {
+    const fold = new Uint8Array(vN);
+    let anyFold = false;
+    for (let i = 0; i < vN; i++) {
+      const j = (i + 1) % vN;
+      const tx = cx[j] - cx[i], ty = cy[j] - cy[i];
+      for (const side of [-1, 1]) {
+        const ex = (cx[j] + nx[j] * side * G.hw) - (cx[i] + nx[i] * side * G.hw);
+        const ey = (cy[j] + ny[j] * side * G.hw) - (cy[i] + ny[i] * side * G.hw);
+        if (tx * ex + ty * ey <= 0) {
+          for (let r = -3; r <= 3; r++) fold[(i + r + vN) % vN] = 1;
+          anyFold = true;
+        }
+      }
+    }
+    if (!anyFold) break;
+    const nx2 = new Float64Array(nx), ny2 = new Float64Array(ny);
+    for (let i = 0; i < vN; i++) {
+      if (!fold[i]) continue;
+      let sx = 0, sy = 0;
+      for (let r = -2; r <= 2; r++) {
+        const k = (i + r + vN) % vN;
+        const w = 3 - Math.abs(r);
+        sx += nx[k] * w; sy += ny[k] * w;
+      }
+      const sl = Math.hypot(sx, sy) || 1;
+      nx2[i] = sx / sl; ny2[i] = sy / sl;
+    }
+    nx.set(nx2); ny.set(ny2);
   }
 
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };

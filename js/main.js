@@ -29,7 +29,7 @@ const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unlocked: ['kart'], lv: {}, ballast: {},
   policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
 let S = fresh(), migrated = false;
 try {
@@ -93,6 +93,12 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
+function setCamMode(mode) {
+  const m = (mode === 'top' || mode === '2d') ? 'top' : mode === 'ground' ? 'ground' : 'iso';
+  view.setCamMode(m);
+  if (m !== 'ground') { S.camMode = m; save(); }
+}
+if (!new URLSearchParams(location.search).get('cam') && S.camMode === 'top') view.setCamMode('top');
 // TV camera: a director follows the most exciting battle on track (js/director.js).
 let tv = null;
 function setTv(on) {
@@ -359,6 +365,7 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
+    else if (a === 'iso' || a === 'top') setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
     else if (a === 'reset') { setTv(false); view.resetCam(); }
@@ -377,6 +384,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'b') toggleBox();
   else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
   else if (k === 't') setTv(!tv);
+  else if (k === 'v') setCamMode(view.getCam().mode === 'top' ? 'iso' : 'top');
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
@@ -569,9 +577,12 @@ function hud() {
     return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)}${riv} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
   if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
+  const cm = view.getCam();
   const fb = document.querySelector('[data-cam="follow"]');
-  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow && !tv);
+  if (fb) fb.setAttribute('aria-pressed', cm.follow && !tv);
   document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
+  document.querySelector('[data-cam="iso"]')?.setAttribute('aria-pressed', cm.mode === 'iso');
+  document.querySelector('[data-cam="top"]')?.setAttribute('aria-pressed', cm.mode === 'top');
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }

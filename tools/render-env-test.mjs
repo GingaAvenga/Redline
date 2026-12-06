@@ -8,6 +8,7 @@ import {
   makeTrackClearance,
   clipPolylineByClearance,
   roundPolylineCorners,
+  unfoldOffsetPolyline,
   buildVisualTrackSamples,
   computeShadowFrustum,
   findFallbackGarage,
@@ -241,6 +242,40 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(renderSrc.includes('new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500)'), 'ortho camera near/far must be 10..500');
   const projCalls = renderSrc.match(/^\s*camera\.updateProjectionMatrix\(\)/gm) || [];
   assert.equal(projCalls.length, 1, 'camera.updateProjectionMatrix() must not be duplicated');
+  assert.ok(renderSrc.includes("if (camMode === 'top') {"), 'top-down 2D camera mode must be handled');
+  assert.ok(renderSrc.includes('camera.up.set(0, 0, -1);'), 'top-down 2D mode must set camera up vector away from look axis');
+  assert.ok(renderSrc.includes('camera.position.set(targetX, CAM_DIST, targetZ);'), 'top-down 2D mode must place camera directly overhead');
+
+  // Regression checks for pit box clearance, isotropic ribbon UVs, and textured OSM surfaces
+  const modelsSrc = fs.readFileSync(new URL('../js/models3d.js', import.meta.url), 'utf8');
+  assert.ok(modelsSrc.includes('uv[i * 4 + 3] = wSeg * invTile;'), 'flat ribbons must use isotropic meter-based V UVs');
+  assert.ok(modelsSrc.includes('map: createOsmGrassTexture(theme), bumpMap: grassBump'), 'OSM grass polygons must use lazy textured grass + bump');
+  assert.ok(modelsSrc.includes('map: createRoofTexture('), 'OSM building roofs must use procedural roof texture');
+  assert.ok(modelsSrc.includes('map: createGrandstandTexture()'), 'OSM grandstand decks must use terraced seating texture');
+  assert.ok(modelsSrc.includes('unfoldOffsetPolyline(pts, rawYs, closed)'), 'walls and kerbs must unfold offset self-intersections');
+  assert.ok(modelsSrc.includes('function buildMonacoHarbor('), 'Monaco must build Port Hercule quays and yachts');
+  assert.ok(modelsSrc.includes('new THREE.InstancedMesh(hullGeo, matHull, count)'), 'Monaco yachts must use InstancedMesh');
+
+  // unfoldOffsetPolyline removes bowtie loops cleanly while preserving valid sharp hairpins
+  const bowtie = [
+    { x: 0, z: 0 }, { x: 10, z: 0 }, { x: 12, z: 2 }, { x: 8, z: 2 }, { x: 10, z: -2 }, { x: 10, z: -10 },
+  ];
+  const unf = unfoldOffsetPolyline(bowtie, [0, 0, 0, 0, 0, 0], false);
+  assert.ok(unf.pts.length < bowtie.length, `expected bowtie loop trimmed, got ${unf.pts.length} pts`);
+  assert.ok(unf.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.z)), 'unfolded points must be finite');
+  const hairpin = [
+    { x: -2, z: 0 }, { x: -1.5, z: 5 }, { x: -1, z: 10 }, { x: -0.5, z: 15 }, { x: 0, z: 20 },
+    { x: 0.5, z: 15 }, { x: 1, z: 10 }, { x: 1.5, z: 5 }, { x: 2, z: 0 },
+  ];
+  const unfHairpin = unfoldOffsetPolyline(hairpin, hairpin.map(() => 0), false);
+  assert.equal(unfHairpin.pts.length, hairpin.length, 'valid 170-deg hairpin apex must not be deleted');
+  assert.equal(Math.max(...unfHairpin.pts.map(p => p.z)), 20, 'hairpin apex tip must stay at z=20');
+  for (const [id, tr] of Object.entries(TRACKS)) {
+    const G = geo(tr);
+    const boxHalfW = G.pit.halfW * 0.32;
+    const innerEdge = Math.abs(G.pit.boxD - G.pit.laneD) - boxHalfW;
+    assert.ok(innerEdge > 0.085, `${id} pit box inner edge (${innerEdge.toFixed(3)}m) must clear laneD divider line (0.085m)`);
+  }
 }
 
 console.log('render-env-test: all assertions passed');

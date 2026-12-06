@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { geo } from '../js/geometry.js';
+import { geo, pose } from '../js/geometry.js';
 import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
@@ -530,25 +530,29 @@ test('34. Two-sided pit-wall collision on Monza', () => {
   assert(resChute.hit === false, `expected no wall hit in open pit-entry chute, got hit=${resChute.hit}, pen=${resChute.pen}`);
 });
 
-test('35. Pit-wall nose end-cap near d=wallAbs does not pop laterally', () => {
+test('35. Pit-wall nose end-cap near d=wallAbs stops longitudinally without popping laterally', () => {
   const G = geo(TRACKS.monza);
   const halfL = 2.4, halfW = 0.95, mass = 798, Iz = 1200;
   const pitSide = G.pit.side;
   const wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
   const sNoseRel = G.pit.limitStartS - halfL + 0.05;
   const s = ((sNoseRel % G.L) + G.L) % G.L;
-  const seg = Math.floor(s / G.ds) % G.N;
-  const nx = G.nx[seg], ny = G.ny[seg], tx = ny, ty = -nx;
   const dNose = (wallAbs + 0.02) * pitSide;
-  const x0 = G.cx[seg] + dNose * nx, y0 = G.cy[seg] + dNose * ny;
+  const ps = pose(G, s, dNose);
+  const tx = Math.cos(ps.a), ty = Math.sin(ps.a);
+  const nx = -ty, ny = tx;
   const c = makeCar({
-    s, x: x0, y: y0,
-    theta: Math.atan2(ty, tx),
+    s, x: ps.x, y: ps.y,
+    theta: ps.a,
     vx: 25 * tx, vy: 25 * ty,
   });
   const res = resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, 20, true);
+  assert(res.hit === true, 'expected head-on pit-wall nose hit');
   assert(res.pen < 0.15, `expected bounded end-cap penetration < 0.15m, got ${res.pen}`);
-  assert(Math.hypot(c.x - x0, c.y - y0) < 0.2, `expected no lateral pop at pit-wall nose, moved ${Math.hypot(c.x - x0, c.y - y0)}m`);
+  assert(res.imp > mass * 10, `expected concrete end-cap impulse > ${mass * 10}, got ${res.imp}`);
+  assert(Math.hypot(c.x - ps.x, c.y - ps.y) < 0.2, `expected bounded end-cap displacement, moved ${Math.hypot(c.x - ps.x, c.y - ps.y)}m`);
+  const latDisp = Math.abs((c.x - ps.x) * nx + (c.y - ps.y) * ny);
+  assert(latDisp < 0.02, `expected no lateral pop at pit-wall nose, latDisp=${latDisp}m`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

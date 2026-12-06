@@ -506,3 +506,50 @@ const baseSt = {
   assert.ok(minDist > R.W * 0.85, `Expected pit cars not to drive through each other (minDist=${minDist.toFixed(2)}m, W=${R.W.toFixed(2)}m)`);
   console.log(`16. Pit-lane traffic following & release yielding (minDist=${minDist.toFixed(2)}m): PASS`);
 }
+
+// 17. Stalled safety car pinned against a barrier recovers instead of deadlocking the caution
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.monaco;
+  const rng = mulberry32(1717);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  for (let i = 0; i < 120; i++) step(R, 0.05, rng);
+  deploySafetyCar(R);
+  R.scCar.theta -= Math.PI * 0.5;
+  R.scCar.vx = 0; R.scCar.vy = 0; R.scCar.v = 0;
+  const pStart = R.scCar.p;
+  for (let i = 0; i < 200; i++) step(R, 0.05, rng);
+  assert.ok(!R.scCar || (R.scCar.v > 6 && R.scCar.p > pStart + 0.02),
+    `Expected stalled safety car to recover and advance (v=${R.scCar?.v?.toFixed(2)}, dp=${((R.scCar?.p ?? 0) - pStart).toFixed(4)})`);
+  console.log(`17. Stalled safety car recovers from barrier pin: PASS`);
+}
+
+// 18. Car that misses pit entry on the track side of the pit wall aborts pitState instead of grinding on the wall
+{
+  const tier = TIERS.find(t => t.id === 'cup');
+  const track = TRACKS.talladega;
+  const rng = mulberry32(1818);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 3 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const c = R.cars[0];
+  const sEntry = G.pit.limitStartS + 5;
+  c.p = 2 + sEntry / G.L;
+  c.s = ((sEntry % G.L) + G.L) % G.L;
+  c.d = 0; // Track centreline: missed pit entry on track side of pit wall
+  c.v = 30;
+  c.pitState = 'entry';
+  c.stops = 1;
+  c.pitT = 4; c.pitDur = 4;
+  step(R, 0.1, rng);
+  assert.equal(c.pitState, 'none', `Expected missed pit entry on track side to abort pitState, got ${c.pitState}`);
+  assert.equal(c.stops, 0, `Expected aborted pit entry to undo stop count, got ${c.stops}`);
+  console.log(`18. Missed pit entry on track side aborts stop cleanly: PASS`);
+}

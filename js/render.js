@@ -204,7 +204,9 @@ export function makeView(cv) {
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
   let camMode = 'iso';
   try {
-    if (new URLSearchParams(location.search).get('cam') === 'ground') camMode = 'ground';
+    const qCam = new URLSearchParams(location.search).get('cam');
+    if (qCam === 'ground') camMode = 'ground';
+    else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
   let activeCamera = camMode === 'ground' ? perspCamera : camera;
   let shadowExtent = 0;
@@ -361,6 +363,7 @@ export function makeView(cv) {
 
   function screenToGroundOffset(dxPx, dyPx, zoom) {
     const worldPerPx = (baseHalfH * 2) / Math.max(1, H * zoom);
+    if (camMode === 'top') return { wx: dxPx * worldPerPx, wz: dyPx * worldPerPx };
     const cosA = Math.cos(AZIMUTH), sinA = Math.sin(AZIMUTH), sinE = Math.sin(ELEVATION);
     const rx = cosA, rz = -sinA;
     const fx = -sinA / sinE, fz = -cosA / sinE;
@@ -510,8 +513,8 @@ export function makeView(cv) {
     const ww = (x1 - x0) * scale + pad;
     const wh = (y1 - y0) * scale + pad;
     const aspect = W / H;
-    const projW = ww * Math.cos(AZIMUTH) + wh * Math.sin(AZIMUTH);
-    const projH = (ww * Math.sin(AZIMUTH) + wh * Math.cos(AZIMUTH)) * Math.sin(ELEVATION);
+    const projW = camMode === 'top' ? ww : ww * Math.cos(AZIMUTH) + wh * Math.sin(AZIMUTH);
+    const projH = camMode === 'top' ? wh : (ww * Math.sin(AZIMUTH) + wh * Math.cos(AZIMUTH)) * Math.sin(ELEVATION);
     baseHalfH = Math.max(projH / 2, projW / (2 * aspect)) * 1.06;
   }
 
@@ -775,7 +778,7 @@ export function makeView(cv) {
 
     // Camera viewport footprint box
     const camMX = targetX / scale + cx0, camMY = targetZ / scale + cy0;
-    const vwM = (halfW * 2) / scale, vhM = (halfH * 2 / Math.sin(ELEVATION)) / scale;
+    const vwM = (halfW * 2) / scale, vhM = (halfH * 2 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) / scale;
     hg.strokeStyle = 'rgba(255,255,255,.45)';
     hg.lineWidth = 1;
     hg.strokeRect((camMX - vwM / 2) * mk + mox, (camMY - vhM / 2) * mk + moy, vwM * mk, vhM * mk);
@@ -972,7 +975,13 @@ export function makeView(cv) {
       camera.left = -halfW; camera.right = halfW;
       camera.top = halfH; camera.bottom = -halfH;
       camera.updateProjectionMatrix();
-      camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+      if (camMode === 'top') {
+        camera.up.set(0, 0, -1);
+        camera.position.set(targetX, CAM_DIST, targetZ);
+      } else {
+        camera.up.set(0, 1, 0);
+        camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+      }
       camera.lookAt(targetX, 0, targetZ);
       updateDynamicShadows(targetX, targetZ, halfW, halfH);
     }
@@ -1324,7 +1333,12 @@ export function makeView(cv) {
     cutTo,
     zoomBy,
     resetCam,
-    setCamMode: mode => { camMode = mode === 'ground' ? 'ground' : 'iso'; },
+    setCamMode: mode => {
+      const next = mode === 'ground' ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      if (next === camMode) return;
+      camMode = next;
+      layout();
+    },
     getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
     at: (s, d) => P(s, d || 0),
   };

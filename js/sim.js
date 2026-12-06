@@ -3,7 +3,7 @@
 // passing lane, defence) and works throttle, brake and steering. Positions are also kept in track
 // coordinates: race distance p (laps), arc length s and lateral offset d (meters from the centreline).
 import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt } from './geometry.js';
-import { buildSpec, maxCornerSpeed, stepVehicle, resolveCarCarCollision, resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './physics.js';
+import { buildSpec, maxCornerSpeedTrig, stepVehicle, resolveCarCarCollision, resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './physics.js';
 import { CAR } from './data.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -493,25 +493,9 @@ function planSpeed(R, c, act, pace, lim, rng) {
   let vPlan = vTerm * 1.15;
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
-  const veh = R.veh, mass = veh.mass, mu0 = veh.mu0, ClA = veh.ClA || 0, loadSens = veh.loadSens || 0;
+  const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
   const muBase = muPlan * 0.74 * drvMargin * drvMargin;
-  if (!R.cosBank) {
-    R.cosBank = new Float64Array(G.N);
-    R.sinBank = new Float64Array(G.N);
-    for (let j = 0; j < G.N; j++) {
-      R.cosBank[j] = Math.cos(G.bank[j]);
-      R.sinBank[j] = Math.sin(G.bank[j]);
-    }
-  }
-  const cosBank = R.cosBank, sinBank = R.sinBank;
-  const cornerV = (k, cosB, sinB, muS) => {
-    if (k < 1e-6) return Infinity;
-    const muEff = mu0 * muS;
-    const denom = mass * k * (cosB - muEff * sinB) - 0.5 * 1.225 * ClA * dfPlan * muEff;
-    if (denom <= 1e-6) return Infinity;
-    const num = mass * 9.81 * (muEff * cosB + sinB);
-    return num <= 0 ? 0 : Math.sqrt(num / denom);
-  };
+  const cosBank = G.cosBank, sinBank = G.sinBank;
   let lastKEff = 0;
   const capAt = k => {
     const j = (i0 + k) % G.N;
@@ -529,10 +513,10 @@ function planSpeed(R, c, act, pace, lim, rng) {
     lastKEff = kEff;
     const marbles = kEff > 0.004 ? 1 - 0.04 * Math.min(1, off / G.hw) : 1;
     const cosB = cosBank[j], sinB = sinBank[j];
-    const vRaw = cornerV(kEff, cosB, sinB, muBase);
+    const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);
     const vRef = vRaw < vTerm ? vRaw : vTerm;
     const ls = clamp(1 - loadSens * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
-    return cornerV(kEff, cosB, sinB, muBase * ls) * R.lockLim[j] * marbles;
+    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * marbles;
   };
   const stepBrake = (vCur, kEff) => {
     const ls = clamp(1 - loadSens * aeroK * vCur * vCur, 0.65, 1.0);
@@ -681,6 +665,7 @@ function pedals(R, c, vd, pace, rng) {
   const rawSat = c.frontSat || 0;
   const satAlpha = rawSat > (c.frontSatSmooth || 0) ? 0.75 : 0.25;
   c.frontSatSmooth = (c.frontSatSmooth || 0) + (rawSat - (c.frontSatSmooth || 0)) * satAlpha;
+  if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
   const vErr = vd - c.v;
   if (vErr > 0.55) {
     c.inCmd.thr = 1.0;
@@ -701,7 +686,6 @@ function pedals(R, c, vd, pace, rng) {
     const overshoot = (1 - prec) * (0.28 + press * 1.4);
     const sat = c.frontSatSmooth;
     let peakBrk = rawDemand * brkVar * clamp(0.86 + prec * 0.10, 0.78, 0.96) * clamp(gripEst, 0.65, 1.0);
-    if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
     if (press > 0 && rawDemand > 0.65 && (c.in.brk || 0) < 0.25 && c.brkOverT <= 0 && rng() < overshoot * 0.5) {
       c.brkOverT = 0.25;
       c.brkOverAmt = 0.08 + overshoot * 0.14;
@@ -932,6 +916,14 @@ function pitLane(R, c, h, rng, ev) {
     c.pitState = 'entry'; c.pitReq = false; c.stops++; c.pitYieldT = 0;
     c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
     ev.push({ type: 'pitIn', c });
+  }
+  if (c.pitState !== 'none' && sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) {
+    const wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
+    if (c.d * G.pit.side < wallAbs) {
+      // Missed pit entry or knocked back onto track side of the solid pit wall: abort stop
+      if (c.pitState === 'entry' || c.pitState === 'lane') c.stops = Math.max(0, c.stops - 1);
+      c.pitState = 'none'; c.pitReq = false; c.pitT = 0; c.pitDur = 0; c.pitYieldT = 0;
+    }
   }
   if (c.pitState !== 'none' && (c.pitState === 'box' || (c.recState !== 'OUT_OF_CONTROL' && c.recState !== 'RECOVERING'))) {
     const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
@@ -1416,9 +1408,10 @@ function stepSafetyCar(R, lead, h) {
     const uSc = sc.s / G.ds, iSc0 = Math.floor(uSc) % G.N, fracSc = uSc - Math.floor(uSc);
     const scCapAt = j => {
       const k = R.kLocal ? R.kLocal[j] : G.ks[j];
-      const vRaw = maxCornerSpeed(spec, k, G.bank[j], 0.68);
+      const cosB = G.cosBank[j], sinB = G.sinBank[j];
+      const vRaw = maxCornerSpeedTrig(spec, k, cosB, sinB, 0.68);
       const ls = clamp(1 - (spec.loadSens || 0) * (1.4 * aeroK * vRaw * vRaw + 0.3), 0.68, 1.0);
-      return maxCornerSpeed(spec, k, G.bank[j], 0.68 * ls) * (R.lockLim ? R.lockLim[j] : 1);
+      return maxCornerSpeedTrig(spec, k, cosB, sinB, 0.68 * ls) * (R.lockLim ? R.lockLim[j] : 1);
     };
     let vPlan = vTgt;
     for (let k = nLook; k >= 1; k--) {
@@ -1489,6 +1482,14 @@ function stepSafetyCar(R, lead, h) {
   else if (deltaS > G.L * 0.5) deltaS -= G.L;
   sc.p += deltaS / G.L;
   sc.yaw = wrapA(sc.theta - proj.heading);
+  if (sc.v < 2 && R.scT > 2) sc.stallT = (sc.stallT || 0) + h;
+  else sc.stallT = 0;
+  if (sc.stallT > 3) {
+    const ps = pose(G, sc.s, lineAt(G, sc.s));
+    sc.x = ps.x; sc.y = ps.y; sc.theta = ps.a;
+    sc.vx = Math.cos(ps.a) * 12; sc.vy = Math.sin(ps.a) * 12; sc.omega = 0;
+    sc.v = 12; sc.vLon = 12; sc.vLat = 0; sc.yaw = 0; sc.stallT = 0;
+  }
 }
 
 function scTick(R, act, h, ev) {
