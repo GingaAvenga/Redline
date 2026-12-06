@@ -530,4 +530,25 @@ test('34. Two-sided pit-wall collision on Monza', () => {
   assert(resChute.hit === false, `expected no wall hit in open pit-entry chute, got hit=${resChute.hit}, pen=${resChute.pen}`);
 });
 
+test('35. Pit-wall nose end-cap near d=wallAbs does not pop laterally', () => {
+  const G = geo(TRACKS.monza);
+  const halfL = 2.4, halfW = 0.95, mass = 798, Iz = 1200;
+  const pitSide = G.pit.side;
+  const wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
+  const sNoseRel = G.pit.limitStartS - halfL + 0.05;
+  const s = ((sNoseRel % G.L) + G.L) % G.L;
+  const seg = Math.floor(s / G.ds) % G.N;
+  const nx = G.nx[seg], ny = G.ny[seg], tx = ny, ty = -nx;
+  const dNose = (wallAbs + 0.02) * pitSide;
+  const x0 = G.cx[seg] + dNose * nx, y0 = G.cy[seg] + dNose * ny;
+  const c = makeCar({
+    s, x: x0, y: y0,
+    theta: Math.atan2(ty, tx),
+    vx: 25 * tx, vy: 25 * ty,
+  });
+  const res = resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, 20, true);
+  assert(res.pen < 0.15, `expected bounded end-cap penetration < 0.15m, got ${res.pen}`);
+  assert(Math.hypot(c.x - x0, c.y - y0) < 0.2, `expected no lateral pop at pit-wall nose, moved ${Math.hypot(c.x - x0, c.y - y0)}m`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

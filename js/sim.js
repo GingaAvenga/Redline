@@ -214,10 +214,12 @@ export function evalPolicyMode(R, c) {
 function sub(R, h, rng, ev) {
   const G = R.G, lim = G.hw - R.W * .55;
   R.t += h;
-  const act = R.cars.filter(onTrack);
+  const act = R._act || (R._act = []);
+  act.length = 0;
+  for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
   if (R.sc > 0) scTick(R, act, h, ev);
   if (R.sc > 0 || R.trucks.length > 0) trucksTick(R, h, rng, ev);
-  for (const c of act) c.s = (((c.p % 1) + 1) % 1) * G.L;
+  for (let i = 0; i < act.length; i++) act[i].s = (((act[i].p % 1) + 1) % 1) * G.L;
 
   for (const c of R.cars) {
     tickTimers(c, h);
@@ -254,9 +256,10 @@ function sub(R, h, rng, ev) {
     applyActuators(c, h);
     stepCar(R, c, pace, act, h, rng, ev);
   }
-  const onTrk = R.cars.filter(onTrack);
-  resolve(R, onTrk, rng, ev);
-  if (R.telemetry) recordTelemetry(R, onTrk);
+  act.length = 0;
+  for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
+  resolve(R, act, rng, ev);
+  if (R.telemetry) recordTelemetry(R, act);
 }
 
 function pacejkaPeakDeg(veh) {
@@ -490,6 +493,26 @@ function planSpeed(R, c, act, pace, lim, rng) {
   let vPlan = vTerm * 1.15;
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
+  const veh = R.veh, mass = veh.mass, mu0 = veh.mu0, ClA = veh.ClA || 0, loadSens = veh.loadSens || 0;
+  const muBase = muPlan * 0.74 * drvMargin * drvMargin;
+  if (!R.cosBank) {
+    R.cosBank = new Float64Array(G.N);
+    R.sinBank = new Float64Array(G.N);
+    for (let j = 0; j < G.N; j++) {
+      R.cosBank[j] = Math.cos(G.bank[j]);
+      R.sinBank[j] = Math.sin(G.bank[j]);
+    }
+  }
+  const cosBank = R.cosBank, sinBank = R.sinBank;
+  const cornerV = (k, cosB, sinB, muS) => {
+    if (k < 1e-6) return Infinity;
+    const muEff = mu0 * muS;
+    const denom = mass * k * (cosB - muEff * sinB) - 0.5 * 1.225 * ClA * dfPlan * muEff;
+    if (denom <= 1e-6) return Infinity;
+    const num = mass * 9.81 * (muEff * cosB + sinB);
+    return num <= 0 ? 0 : Math.sqrt(num / denom);
+  };
+  let lastKEff = 0;
   const capAt = k => {
     const j = (i0 + k) % G.N;
     const dist = k * G.ds;
@@ -503,30 +526,30 @@ function planSpeed(R, c, act, pace, lim, rng) {
       const kOff = Math.abs(kc) / Math.max(0.35, 1 - kc * laneD);
       kEff = Math.max(R.kLocal[j], R.kLocal[j] + (kOff - R.kLocal[j]) * Math.min(1, off / G.hw));
     }
+    lastKEff = kEff;
     const marbles = kEff > 0.004 ? 1 - 0.04 * Math.min(1, off / G.hw) : 1;
-    const muBase = muPlan * 0.74 * drvMargin * drvMargin;
-    const vRaw = maxCornerSpeed(R.veh, kEff, G.bank[j], muBase, dfPlan, Infinity);
-    const vRef = Math.min(vRaw, vTerm);
-    const ls = clamp(1 - (R.veh.loadSens || 0) * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
-    const vCap = maxCornerSpeed(R.veh, kEff, G.bank[j], muBase * ls, dfPlan, Infinity) * R.lockLim[j] * marbles;
-    return { kEff, vCap };
+    const cosB = cosBank[j], sinB = sinBank[j];
+    const vRaw = cornerV(kEff, cosB, sinB, muBase);
+    const vRef = vRaw < vTerm ? vRaw : vTerm;
+    const ls = clamp(1 - loadSens * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
+    return cornerV(kEff, cosB, sinB, muBase * ls) * R.lockLim[j] * marbles;
   };
   const stepBrake = (vCur, kEff) => {
-    const ls = clamp(1 - (R.veh.loadSens || 0) * aeroK * vCur * vCur, 0.65, 1.0);
-    const aMax = (R.veh.mu0 || 1.5) * muPlan * ls * 9.81 * (1 + aeroK * vCur * vCur) * 0.72;
+    const ls = clamp(1 - loadSens * aeroK * vCur * vCur, 0.65, 1.0);
+    const aMax = mu0 * muPlan * ls * 9.81 * (1 + aeroK * vCur * vCur) * 0.72;
     const aLat = Math.min(aMax * 0.96, vCur * vCur * kEff);
     const aTire = Math.sqrt(Math.max(0, aMax * aMax - aLat * aLat));
     return Math.max(3.0, (Math.min(aMech, aTire) + dragK * vCur * vCur) * brkMargin);
   };
   for (let k = nLook; k >= 1; k--) {
-    const { vCap, kEff } = capAt(k);
-    const aStep = stepBrake(vPlan, kEff);
+    const vCap = capAt(k);
+    const aStep = stepBrake(vPlan, lastKEff);
     vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * G.ds));
   }
-  const c0 = capAt(0), c1 = capAt(1);
-  const vc0 = Math.min(vTerm * 1.25, c0.vCap), vc1 = Math.min(vTerm * 1.25, c1.vCap);
+  const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff;
+  const vc1 = Math.min(vTerm * 1.25, capAt(1));
   const vCapNow = vc0 + (vc1 - vc0) * frac;
-  const aStep0 = stepBrake(vPlan, c0.kEff);
+  const aStep0 = stepBrake(vPlan, kEff0);
   vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
   c.vFree = Math.min(vTerm, vPlan);
   vd = Math.min(vd, vPlan);
@@ -678,13 +701,13 @@ function pedals(R, c, vd, pace, rng) {
     const overshoot = (1 - prec) * (0.28 + press * 1.4);
     const sat = c.frontSatSmooth;
     let peakBrk = rawDemand * brkVar * clamp(0.86 + prec * 0.10, 0.78, 0.96) * clamp(gripEst, 0.65, 1.0);
-    if (sat > 0.92) peakBrk *= clamp(1 - (sat - 0.92) * (1.6 + prec * 1.4), 0.55, 1.0);
     if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
-    if (rawDemand > 0.65 && (c.in.brk || 0) < 0.25 && c.brkOverT <= 0 && rng() < overshoot * 0.65) {
+    if (press > 0 && rawDemand > 0.65 && (c.in.brk || 0) < 0.25 && c.brkOverT <= 0 && rng() < overshoot * 0.5) {
       c.brkOverT = 0.25;
-      c.brkOverAmt = 0.16 + overshoot * 0.22;
+      c.brkOverAmt = 0.08 + overshoot * 0.14;
     }
     if (c.brkOverT > 0) peakBrk = Math.min(1.0, peakBrk + c.brkOverAmt);
+    if (sat > 0.88) peakBrk *= clamp(1 - (sat - 0.88) * (2.2 + prec * 1.4), 0.35, 1.0);
     // Trail-brake release: the front tyres can't brake hard and steer hard at once, and rear instability needs brake relief.
     const latUse = Math.abs(c.alphaF || 0) / Math.max(0.08, R.alphaPeak || 0.14);
     if (latUse > 0.45) peakBrk *= clamp(1 - (latUse - 0.45) * 0.95, 0.25, 1);
@@ -1379,36 +1402,40 @@ export function deploySafetyCar(R, ev = []) {
 function stepSafetyCar(R, lead, h) {
   const G = R.G, sc = R.scCar, spec = R.scSpec;
   if (!sc || !spec) return;
-  let vTgt = Math.min(R.k * 0.50, spec.vmax * 0.65);
-  if (lead) {
-    const gLead = (sc.p - lead.p) * G.L;
-    if (gLead > R.L * 6.0) vTgt *= 0.82;
-    else if (gLead < R.L * 2.2) vTgt *= 1.12;
+  if ((sc.aiT = (sc.aiT || 0) - h) <= 0) {
+    sc.aiT = 0.05;
+    let vTgt = Math.min(R.k * 0.50, spec.vmax * 0.65);
+    if (lead) {
+      const gLead = (sc.p - lead.p) * G.L;
+      if (gLead > R.L * 6.0) vTgt *= 0.82;
+      else if (gLead < R.L * 2.2) vTgt *= 1.12;
+    }
+    const nLook = Math.min(60, Math.floor(G.N * 0.35));
+    const aeroK = (0.5 * 1.225 * (spec.ClA || 0)) / (spec.mass * 9.81);
+    const aPlan = Math.min(spec.maxBrakeG, spec.mu0 * 0.50) * 9.81;
+    const uSc = sc.s / G.ds, iSc0 = Math.floor(uSc) % G.N, fracSc = uSc - Math.floor(uSc);
+    const scCapAt = j => {
+      const k = R.kLocal ? R.kLocal[j] : G.ks[j];
+      const vRaw = maxCornerSpeed(spec, k, G.bank[j], 0.68);
+      const ls = clamp(1 - (spec.loadSens || 0) * (1.4 * aeroK * vRaw * vRaw + 0.3), 0.68, 1.0);
+      return maxCornerSpeed(spec, k, G.bank[j], 0.68 * ls) * (R.lockLim ? R.lockLim[j] : 1);
+    };
+    let vPlan = vTgt;
+    for (let k = nLook; k >= 1; k--) {
+      const j = (iSc0 + k) % G.N;
+      vPlan = Math.min(scCapAt(j), Math.sqrt(vPlan * vPlan + 2 * aPlan * G.ds));
+    }
+    const vCapNow = scCapAt(iSc0) + (scCapAt((iSc0 + 1) % G.N) - scCapAt(iSc0)) * fracSc;
+    vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aPlan * (1 - fracSc) * G.ds));
+    sc.vd = Math.min(vTgt, vPlan);
   }
-  const nLook = Math.min(60, Math.floor(G.N * 0.35));
-  const aeroK = (0.5 * 1.225 * (spec.ClA || 0)) / (spec.mass * 9.81);
-  const aPlan = Math.min(spec.maxBrakeG, spec.mu0 * 0.50) * 9.81;
-  const uSc = sc.s / G.ds, iSc0 = Math.floor(uSc) % G.N, fracSc = uSc - Math.floor(uSc);
-  const scCapAt = j => {
-    const k = R.kLocal ? R.kLocal[j] : G.ks[j];
-    const vRaw = maxCornerSpeed(spec, k, G.bank[j], 0.68);
-    const ls = clamp(1 - (spec.loadSens || 0) * (1.4 * aeroK * vRaw * vRaw + 0.3), 0.68, 1.0);
-    return maxCornerSpeed(spec, k, G.bank[j], 0.68 * ls) * (R.lockLim ? R.lockLim[j] : 1);
-  };
-  let vPlan = vTgt;
-  for (let k = nLook; k >= 1; k--) {
-    const j = (iSc0 + k) % G.N;
-    vPlan = Math.min(scCapAt(j), Math.sqrt(vPlan * vPlan + 2 * aPlan * G.ds));
-  }
-  const vCapNow = scCapAt(iSc0) + (scCapAt((iSc0 + 1) % G.N) - scCapAt(iSc0)) * fracSc;
-  vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aPlan * (1 - fracSc) * G.ds));
-  const vd = Math.min(vTgt, vPlan);
+  const vd = sc.vd ?? Math.min(R.k * 0.50, spec.vmax * 0.65);
   const Ld = Math.max(R.L * 1.4, Math.min(24, R.L * 1.1 + sc.v * 0.32));
   const tp = pose(G, sc.s + Ld, clampInside(R, sc.s + Ld, lineAt(G, sc.s + Ld)));
   const alpha = wrapA(Math.atan2(tp.y - sc.y, tp.x - sc.x) - sc.theta);
   const ppStr = Math.atan2(2 * spec.wb * Math.sin(alpha), Ld) / spec.maxSteer;
   const omegaRef = sc.v * G.signedK[sc.segIdx];
-  const scAlphaPeak = pacejkaPeakDeg(spec) * Math.PI / 180;
+  const scAlphaPeak = R.scAlphaPeak || (R.scAlphaPeak = pacejkaPeakDeg(spec) * Math.PI / 180);
   const betaClamped = clamp(sc.beta || 0, -0.75, 0.75);
   const slideBlend = clamp((Math.abs(betaClamped) - 0.07) / 0.14, 0, 1);
   const kBetaStr = (0.95 / spec.maxSteer) * slideBlend;
@@ -1462,11 +1489,6 @@ function stepSafetyCar(R, lead, h) {
   else if (deltaS > G.L * 0.5) deltaS -= G.L;
   sc.p += deltaS / G.L;
   sc.yaw = wrapA(sc.theta - proj.heading);
-  if (sc.v < 4 && R.scT > 2) {
-    const ps = pose(G, sc.s, lineAt(G, sc.s));
-    sc.x = ps.x; sc.y = ps.y; sc.theta = ps.a;
-    sc.vx = Math.cos(ps.a) * 12; sc.vy = Math.sin(ps.a) * 12; sc.omega = 0;
-  }
 }
 
 function scTick(R, act, h, ev) {
