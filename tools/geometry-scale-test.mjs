@@ -107,4 +107,36 @@ for (const t of Object.values(TRACKS)) {
   }
 }
 
+// DRS-zone straightness and detect-point checks across all 18 tracks
+{
+  for (const t of Object.values(TRACKS)) {
+    const G = geo(t);
+    for (const [idx, z] of (t.drsZones || []).entries()) {
+      assert.ok(z.detect >= 0 && z.detect < 1, `${t.id} z${idx} detect out of range: ${z.detect}`);
+      assert.ok(z.start >= 0 && z.start < 1, `${t.id} z${idx} start out of range: ${z.start}`);
+      assert.ok(z.end >= 0 && z.end < 1, `${t.id} z${idx} end out of range: ${z.end}`);
+      const detectToStart = (z.start - z.detect + 1) % 1;
+      assert.ok(detectToStart > 0 && detectToStart < 0.2, `${t.id} z${idx} detect->start=${detectToStart.toFixed(3)} invalid`);
+      const iStart = Math.floor(z.start * G.N) % G.N;
+      const iEnd = Math.floor(z.end * G.N) % G.N;
+      let maxCn = 0;
+      let sumCn = 0;
+      let cnt = 0;
+      let i = iStart;
+      while (true) {
+        const c = G.cn[i];
+        if (c > maxCn) maxCn = c;
+        sumCn += c;
+        cnt++;
+        if (i === iEnd) break;
+        i = (i + 1) % G.N;
+        assert.ok(cnt <= G.N, `${t.id} z${idx} loop exceeded G.N`);
+      }
+      const avgCn = sumCn / cnt;
+      assert.ok(maxCn < 0.25, `${t.id} z${idx} maxCn=${maxCn.toFixed(3)} should be < 0.25`);
+      assert.ok(avgCn < 0.12, `${t.id} z${idx} avgCn=${avgCn.toFixed(3)} should be < 0.12`);
+    }
+  }
+}
+
 console.log('geometry-scale-test: all assertions passed');
