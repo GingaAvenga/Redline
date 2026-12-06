@@ -160,7 +160,8 @@ export function makeView(cv) {
   const sunDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
   const defaultSkyPal = SKY_PALETTES.lush;
   scene.background = new THREE.Color(defaultSkyPal.horizon);
-  scene.fog = new THREE.Fog(defaultSkyPal.horizon, 260, 1150);
+  const horizonFog = new THREE.Fog(defaultSkyPal.horizon, 260, 1150);
+  scene.fog = null;
 
   const envCache = new Map();
   const getEnvRT = key => {
@@ -199,7 +200,7 @@ export function makeView(cv) {
   rim.position.set(-70, 38, -60);
   scene.add(rim);
 
-  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 25, 420);
+  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
   let camMode = 'iso';
   try {
@@ -470,7 +471,7 @@ export function makeView(cv) {
     const skyKey = skyPaletteKey(T);
     const skyPal = SKY_PALETTES[skyKey] || defaultSkyPal;
     scene.background.setHex(skyPal.horizon);
-    scene.fog.color.setHex(skyPal.horizon);
+    horizonFog.color.setHex(skyPal.horizon);
     scene.environment = getEnvRT(skyKey).texture;
     skyMat.uniforms.uZenith.value.setHex(skyPal.zenith);
     skyMat.uniforms.uMidSky.value.setHex(skyPal.midSky);
@@ -943,12 +944,10 @@ export function makeView(cv) {
     const aspect = W / H;
     const halfH = baseHalfH / cam.zoom;
     const halfW = halfH * aspect;
-    camera.left = -halfW; camera.right = halfW;
-    camera.top = halfH; camera.bottom = -halfH;
-    camera.updateProjectionMatrix();
 
     const targetX = cam.panX + sx, targetZ = cam.panY + sz;
     if (camMode === 'ground' && G) {
+      scene.fog = horizonFog;
       activeCamera = perspCamera;
       perspCamera.aspect = aspect;
       perspCamera.updateProjectionMatrix();
@@ -966,8 +965,9 @@ export function makeView(cv) {
         gw.z - dirZ * distBack + sideZ * distBack * 0.16
       );
       perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
-      updateDynamicShadows(gw.x + dirX * distBack, gw.z + dirZ * distBack, 14, 14);
+      updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);
     } else {
+      scene.fog = null;
       activeCamera = camera;
       camera.left = -halfW; camera.right = halfW;
       camera.top = halfH; camera.bottom = -halfH;
@@ -981,7 +981,7 @@ export function makeView(cv) {
     // Projected screen length of a car to decide overview dot assist
     const carL = (R?.L || 4.8) * scale;
     const carScreenPx = carL * (H / (halfH * 2));
-    const useDotAssist = carScreenPx < 5.5;
+    const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
 
     if (R && G) {
       if (carKind !== kind) { clearCars(); carKind = kind; }

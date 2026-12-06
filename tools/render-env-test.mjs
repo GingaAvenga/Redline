@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { buildEnvCache, themeFor } from '../js/render-env.js';
 import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
 import {
@@ -226,6 +227,20 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   }
   const sh1 = computeShadowFrustum(10, -20, 20, 14, sunDir, elev, 36, 2048);
   assert.equal(sh1.extent, 36, 'hysteresis should keep current tier on small zoom changes');
+}
+
+// 7. Regression checks for js/render.js camera, fog, shadow frustum, and dot-assist
+{
+  const renderSrc = fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8');
+  assert.ok(renderSrc.includes("camMode !== 'ground' && carScreenPx < 5.5"), 'ground mode must disable useDotAssist');
+  assert.ok(renderSrc.includes('const horizonFog = new THREE.Fog('), 'horizonFog must be defined');
+  assert.ok(renderSrc.includes('scene.fog = horizonFog;'), 'ground mode must restore horizonFog');
+  assert.ok(renderSrc.includes('scene.fog = null;'), 'iso mode must disable scene.fog');
+  assert.ok(renderSrc.includes('horizonFog.color.setHex('), 'horizonFog color must update on track load');
+  assert.ok(renderSrc.includes('updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);'), 'ground mode must push shadow frustum 20 units ahead with halfW=36, halfH=36');
+  assert.ok(renderSrc.includes('new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500)'), 'ortho camera near/far must be 10..500');
+  const projCalls = renderSrc.match(/^\s*camera\.updateProjectionMatrix\(\)/gm) || [];
+  assert.equal(projCalls.length, 1, 'camera.updateProjectionMatrix() must not be duplicated');
 }
 
 console.log('render-env-test: all assertions passed');
