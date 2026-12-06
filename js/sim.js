@@ -762,7 +762,7 @@ function stepCar(R, c, { m, f, b }, act, h, rng, ev) {
   });
 
   const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
-  if (wRes.hit && wRes.imp > 2000 && c.cornerDmg) {
+  if (wRes.hit && wRes.imp > R.veh.mass * 7.2 && c.cornerDmg) {
     const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
     const dx = wRes.px - c.x, dy = wRes.py - c.y;
     const lx = dx * cosT + dy * sinT, ly = -dx * sinT + dy * cosT;
@@ -771,8 +771,11 @@ function stepCar(R, c, { m, f, b }, act, h, rng, ev) {
     const sev = wRes.imp / (R.veh.mass * 12);
     d.grip = Math.max(0.35, d.grip - sev * 0.25);
     d.toe = Math.max(-0.08, Math.min(0.08, d.toe + (ly >= 0 ? -1 : 1) * sev * 0.02));
-    if (sev > 0.7) d.flat = true;
-    if (sev > 1.35) d.detached = true;
+    if (sev > 0.9) d.flat = true;
+    if (sev > 2.0 && !d.detached) {
+      d.detached = true;
+      if (!c.out) retire(R, c, 'Detached wheel', rng, ev);
+    }
   }
   if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
   if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);

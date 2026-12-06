@@ -860,7 +860,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   c.omega += (rx * jy - ry * jx) / Iz;
 
   // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
-  if (vnCgPre < 0) {
+  if (vnCgPre < -2.5) {
     const vnCgPost = c.vx * wnx + c.vy * wny;
     const targetVn = e * Math.abs(vnCgPre);
     const dv = targetVn - vnCgPost;
