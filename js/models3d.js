@@ -134,6 +134,7 @@ function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0,
 
 function addWheels(group, xF, xR, zOff, rF, rR, wF, wR, matTire, matRim) {
   const frontWheels = [];
+  const wheels = [];
   for (const sgn of [-1, 1]) {
     const piv = new THREE.Group();
     piv.position.set(xF, rF, sgn * zOff);
@@ -141,11 +142,17 @@ function addWheels(group, xF, xR, zOff, rF, rR, wF, wR, matTire, matRim) {
     addCyl(piv, rF * 0.56, rF * 0.56, wF + 0.008, 10, matRim, 0, 0, 0, Math.PI / 2, 0, 0);
     group.add(piv);
     frontWheels.push(piv);
+    wheels.push(piv);
   }
   for (const sgn of [-1, 1]) {
-    addCyl(group, rR, rR, wR, 14, matTire, xR, rR, sgn * zOff, Math.PI / 2, 0, 0);
-    addCyl(group, rR * 0.56, rR * 0.56, wR + 0.008, 10, matRim, xR, rR, sgn * zOff, Math.PI / 2, 0, 0);
+    const piv = new THREE.Group();
+    piv.position.set(xR, rR, sgn * zOff);
+    addCyl(piv, rR, rR, wR, 14, matTire, 0, 0, 0, Math.PI / 2, 0, 0);
+    addCyl(piv, rR * 0.56, rR * 0.56, wR + 0.008, 10, matRim, 0, 0, 0, Math.PI / 2, 0, 0);
+    group.add(piv);
+    wheels.push(piv);
   }
+  group.userData.wheels = wheels;
   return frontWheels;
 }
 
@@ -325,7 +332,7 @@ export function buildCarMesh(kind, L, c1, c2) {
     }
   }
 
-  return { group, mat1, mat2, brakeLights, boostMesh, frontWheels };
+  return { group, mat1, mat2, brakeLights, boostMesh, frontWheels, wheels: group.userData.wheels || frontWheels };
 }
 
 export function buildSafetyCarMesh(L) {

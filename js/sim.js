@@ -46,7 +46,7 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], interlockT: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false })), interlockT: 0,
     steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
@@ -722,6 +722,7 @@ function pitLane(R, c, h, rng, ev) {
         c.damage = 0;
         c.steerBias = 0;
         c.latGripPen = 0;
+        if (c.cornerDmg) for (const d of c.cornerDmg) { d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; }
         c.frontAeroLoss = 0;
         c.puncture = 0;
         c.fuel = R.stint * c.st.fuel;
@@ -761,6 +762,21 @@ function stepCar(R, c, { m, f, b }, act, h, rng, ev) {
   });
 
   const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
+  if (wRes.hit && wRes.imp > R.veh.mass * 7.2 && c.cornerDmg) {
+    const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
+    const dx = wRes.px - c.x, dy = wRes.py - c.y;
+    const lx = dx * cosT + dy * sinT, ly = -dx * sinT + dy * cosT;
+    const idx = (lx >= 0 ? 0 : 2) + (ly >= 0 ? 0 : 1);
+    const d = c.cornerDmg[idx];
+    const sev = wRes.imp / (R.veh.mass * 12);
+    d.grip = Math.max(0.35, d.grip - sev * 0.25);
+    d.toe = Math.max(-0.08, Math.min(0.08, d.toe + (ly >= 0 ? -1 : 1) * sev * 0.02));
+    if (sev > 0.9) d.flat = true;
+    if (sev > 2.0 && !d.detached) {
+      d.detached = true;
+      if (!c.out) retire(R, c, 'Detached wheel', rng, ev);
+    }
+  }
   if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
   if (Math.abs(c.omega) > 2.6) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
