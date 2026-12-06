@@ -168,10 +168,18 @@ export function stepVehicle(c, spec, h, env = {}) {
   } else {
     let sumFzW = 0;
     for (let i = 0; i < 4; i++) {
-      const fz_i = Math.max(0, fzW[i]);
+      const dmg = c.cornerDmg?.[i];
+      const fz_i = dmg?.detached ? 0 : Math.max(0, fzW[i]);
       sumFzW += fz_i;
+      if (dmg?.detached && Math.abs(vLon) > 0.2) {
+        const scrapeF = -0.35 * m * GRAV * 0.25 * Math.sign(vLon);
+        FxTotal += scrapeF;
+        Mz += -ly[i] * scrapeF;
+        c.bottomImp = Math.max(c.bottomImp, 0.8);
+      }
       const isFront = i < 2;
-      const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
+      const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
+      const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
       const split = FxReq >= 0 ? (isFront ? spec.driveBias * 0.5 : (1 - spec.driveBias) * 0.5) : (isFront ? spec.brakeBias * 0.5 : (1 - spec.brakeBias) * 0.5);
       const FxReq_i = FxReq * split;
       const maxFx_i = mu_i * fz_i;
@@ -194,7 +202,7 @@ export function stepVehicle(c, spec, h, env = {}) {
       const v_i = vLat + c.omega * lx[i];
       const uw_i = isFront ? (u_i * cosD + v_i * sinD) : u_i;
       const vw_i = isFront ? (-u_i * sinD + v_i * cosD) : v_i;
-      const alpha_ss = Math.atan2(vw_i, Math.hypot(uw_i, 2.0));
+      const alpha_ss = Math.atan2(vw_i, Math.hypot(uw_i, 2.0)) + (dmg?.toe || 0);
       c.alpha[i] = c.alpha[i] + (alpha_ss - c.alpha[i]) * relK;
 
       const Fy_i = pacejkaLat(c.alpha[i], FyMax_i, spec.B, spec.C, spec.E) * fade * stab * latGripScale;
@@ -272,7 +280,9 @@ export function stepVehicle(c, spec, h, env = {}) {
       const comp = Math.max(0, spec.rideH - zCorner[i]);
       c.comp[i] = comp;
       let fz = 0;
-      if (zCorner[i] <= spec.rideH) {
+      if (c.cornerDmg?.[i]?.detached) {
+        c.bottomImp = Math.max(c.bottomImp, 0.8);
+      } else if (zCorner[i] <= spec.rideH) {
         const bumpEx = Math.max(0, comp - spec.bumpGap);
         const fBump = bumpEx * spec.bumpK * (1 + bumpEx * 20);
         fz = Math.max(0, fStat[i] + (spec.rideH - zCorner[i]) * spec.kSusp - vzCorner[i] * spec.cSusp + arbSign[i] + fBump);
@@ -283,7 +293,7 @@ export function stepVehicle(c, spec, h, env = {}) {
         fz += pen * spec.bumpK * 4 + Math.max(0, -vzCorner[i]) * spec.cSusp * 2;
         if (-vzCorner[i] > 0.35) c.bottomImp = Math.max(c.bottomImp, -vzCorner[i]);
       }
-      c.fz[i] = fz;
+      c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
       sumFz += fz;
       // Positive fz at front (cx > 0) pitches nose UP (+pitch); at left (cy > 0) rolls right-side DOWN (+roll)
       sumPitchM += fz * cx[i];
@@ -314,8 +324,9 @@ export function stepVehicle(c, spec, h, env = {}) {
     }
     c.pitchRate = (c.pitchRate + pitchAcc * hs) * Math.exp(-0.4 * hs);
     c.rollRate = (c.rollRate + rollAcc * hs) * Math.exp(-0.4 * hs);
-    c.pitch = clamp(c.pitch + c.pitchRate * hs, -0.85, 0.85);
-    c.roll = clamp(c.roll + c.rollRate * hs, -0.85, 0.85);
+    const maxTilt = c.out || c.isAirborne ? 1.35 : 0.85;
+    c.pitch = clamp(c.pitch + c.pitchRate * hs, -maxTilt, maxTilt);
+    c.roll = clamp(c.roll + c.rollRate * hs, -maxTilt, maxTilt);
   }
   c.isAirborne = c.z > 0.02;
   c.ayLat = ayLat;
@@ -823,8 +834,13 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     return { hit: true, imp: 0, jn: 0, px: hitX, py: hitY, pen: maxPen };
   }
 
-  const e = 0.22;
-  const muWall = 0.30;
+  const BARRIER = {
+    tire:  { e: 0.05, mu: 0.68 },
+    armco: { e: 0.10, mu: 0.52 },
+    safer: { e: 0.12, mu: 0.45 },
+  };
+  const bKind = G.kind === 'street' ? 'armco' : G.kind === 'oval' ? 'safer' : 'tire';
+  const { e, mu: muWall } = BARRIER[bKind];
   const rCrossN = rx * wny - ry * wnx;
   const denomN = 1 / mass + (rCrossN * rCrossN) / Iz;
   const jn = -(1 + e) * vn / denomN;
@@ -838,9 +854,23 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const jx = jn * wnx + jt * tx;
   const jy = jn * wny + jt * ty;
 
+  const vnCgPre = c.vx * wnx + c.vy * wny;
   c.vx += jx / mass;
   c.vy += jy / mass;
   c.omega += (rx * jy - ry * jx) / Iz;
+
+  // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
+  if (vnCgPre < 0) {
+    const vnCgPost = c.vx * wnx + c.vy * wny;
+    const targetVn = e * Math.abs(vnCgPre);
+    const dv = targetVn - vnCgPost;
+    c.vx += dv * wnx;
+    c.vy += dv * wny;
+    const vtCg = c.vx * tx + c.vy * ty;
+    const scrub = Math.min(Math.abs(vtCg) * 0.5, muWall * Math.abs(vnCgPre) * 0.65);
+    c.vx -= Math.sign(vtCg) * scrub * tx;
+    c.vy -= Math.sign(vtCg) * scrub * ty;
+  }
 
   const imp = Math.hypot(jx, jy);
   return {

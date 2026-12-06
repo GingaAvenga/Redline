@@ -374,4 +374,43 @@ test('26. Zeroing FL load under straight-line braking zeroes FL force and pulls 
   assert(c.omega < -0.001, `expected asymmetric braking yaw pull toward loaded FR side (omega < 0), got omega=${c.omega}`);
 });
 
+test('27. Road-course tire barrier absorbs > 85% normal KE and scrubs > 20% tangential speed', () => {
+  const G = { N: 2, L: 200, ds: 100, cx: [0, 100], cy: [0, 0], nx: [0, 0], ny: [1, 1], kind: 'road' };
+  const c = makeCar({ x: 0, y: 12.1, theta: 0, vx: 50, vy: 18 });
+  const res = resolveCarWallCollision(c, 2.4, 1.05, 1320, 1800, G, 12.5, false);
+  assert(res.hit === true, 'expected wall hit');
+  assert(Math.abs(c.vy) < 0.15 * 18, `expected normal rebound < 15% of 18, got vy=${c.vy}`);
+  assert(c.vx < 50 * 0.80, `expected > 20% tangential speed scrub, got vx=${c.vx}`);
+});
+
+test('28. Detached FL corner drops onto track: fz[0]=0, bottomImp > 0, asymmetric pull toward FL', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({
+    vx: 30,
+    cornerDmg: [
+      { toe: 0, grip: 1, flat: false, detached: true },
+      { toe: 0, grip: 1, flat: false, detached: false },
+      { toe: 0, grip: 1, flat: false, detached: false },
+      { toe: 0, grip: 1, flat: false, detached: false },
+    ],
+  });
+  let sawBottom = false;
+  for (let i = 0; i < 20; i++) {
+    stepVehicle(c, spec, 0.01);
+    if (c.bottomImp > 0) sawBottom = true;
+  }
+  assert(c.fz[0] === 0, `expected detached FL fz[0]=0, got ${c.fz[0]}`);
+  assert(sawBottom, 'expected bottomImp > 0 when detached corner scrapes track');
+  assert(c.omega > 0.01, `expected asymmetric drag pull toward FL (omega > 0), got omega=${c.omega}`);
+});
+
+test('29. Retired crash wreck decelerates realistically to rest (v === 0) without teleporting', () => {
+  const spec = buildSpec({ car: 'gt', vmax: 280 });
+  const c = makeCar({ vx: 35, out: true, in: { thr: 0, brk: 0.9, str: 0 } });
+  const x0 = c.x;
+  for (let i = 0; i < 500; i++) stepVehicle(c, spec, 0.01);
+  assert(c.v < 0.1, `expected retired wreck to come to rest, got v=${c.v}`);
+  assert(c.x - x0 < 120 && Number.isFinite(c.x), `expected finite non-teleporting stopping distance, got dx=${c.x - x0}`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

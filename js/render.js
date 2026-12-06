@@ -920,6 +920,20 @@ export function makeView(cv) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
           }
         }
+        if (entry.wheels && c.cornerDmg) {
+          const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          for (let wi = 0; wi < entry.wheels.length; wi++) {
+            const det = !!c.cornerDmg[wi]?.detached;
+            entry.wheels[wi].visible = !det;
+            if (det && c.v > 3 && Math.random() < 0.65) {
+              const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
+              const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
+              const sx = wq.x + cosA * lx - sinA * ly;
+              const sy = wq.y + sinA * lx + cosA * ly;
+              emit(sx, sy, c.s, (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8, carW * 0.08, 0xffe066, 0.24, 'spark');
+            }
+          }
+        }
         if (c.fire > 0) {
           if (Math.random() < 0.6) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
           if (c.fire > 0.25 && Math.random() < 0.7) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
