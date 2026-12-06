@@ -21,6 +21,7 @@ function fmt(n) {
 const dur = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.max(1, Math.round(s / 60)) + 'm';
 const secs = t => t == null ? '–' : t >= 60 ? Math.floor(t / 60) + ':' + (t % 60).toFixed(2).padStart(5, '0') : t.toFixed(2) + 's';
 const DEV = location.hash === '#dev';
+const telemetryEnabled = () => !!(window.REDLINE_TELEMETRY || new URLSearchParams(location.search).get('telemetry') === '1' || location.hash.includes('telemetry'));
 const ptsLabel = n => `${n} pt${n === 1 ? "" : "s"}`;
 
 /* ---------- save ---------- */
@@ -113,7 +114,7 @@ function syncPlayer() {
 function setupRace() {
   if (tv) tv = createDirector();
   const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
-  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN(), telemetry: telemetryEnabled() }, aiField(), Math.random);
   grid(R, Math.random);
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
   phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
@@ -640,3 +641,22 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) save();
   else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); }
 });
+
+window.__redlineDebug = {
+  startTestRace(tierId, trackId, opts = {}) {
+    if (tierId && TIER[tierId]) S.tier = tierId;
+    const t = TIER[tierId] || tier();
+    const tr = (trackId && TRACKS[trackId]) || track();
+    const tel = opts.telemetry !== undefined ? !!opts.telemetry : true;
+    window.REDLINE_TELEMETRY = tel;
+    const st = stats(), pol = policyOf(t.id);
+    R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN(), telemetry: tel }, aiField(), Math.random);
+    grid(R, Math.random);
+    phase = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
+    if (opts.speed) speed = opts.speed;
+    view.setTrack(tr); view.resetFx(); view.setFollow(true); showOv(null); hud();
+    return R;
+  },
+  getTelemetry() { return R ? R.telemetry : null; },
+  getState() { return { phase, t: R ? R.t : 0, tier: S.tier, track: R ? R.track : null, cars: R ? R.cars.length : 0, speed }; },
+};

@@ -352,7 +352,11 @@ export function makeView(cv) {
   }
 
   function clearCars() {
-    for (const entry of carMeshes.values()) { scene.remove(entry.mesh); disposeObject(entry.mesh); }
+    for (const entry of carMeshes.values()) {
+      scene.remove(entry.mesh);
+      disposeObject(entry.mesh);
+      if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
+    }
     carMeshes.clear();
     if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; }
     for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
@@ -544,6 +548,44 @@ export function makeView(cv) {
           }
         }
         if (e.c.me) { shake = Math.max(shake, 9.5); flashT = 0.35; } else if (e.imp > 0.45) shake = Math.max(shake, 4.5);
+      } else if (e.type === 'landing') {
+        const q = pose(G, e.s, e.d);
+        const imp = Math.min(2.5, (e.imp || 1) * 0.35);
+        for (let i = 0; i < 10; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.2 + Math.random() * 4.0) * imp;
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffd24d, 0.28, 'spark');
+        }
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (0.8 + Math.random() * 1.8) * imp;
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * (0.28 + Math.random() * 0.16), 0xd8d2c5, 0.65, 'smoke');
+        }
+      } else if (e.type === 'aeroLoss') {
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 4.2);
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'carbon', '#1a1d22', carW);
+        }
+      } else if (e.type === 'interlock') {
+        const q = pose(G, e.s, e.d);
+        if (e.launched) spawnRing(q.x, q.y, e.s, R.L * 2.2, 0xff7043, 0.38);
+        for (let i = 0; i < 12; i++) {
+          const a = Math.random() * 6.28, sp = u * (3.2 + Math.random() * 5.5);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.09, 0xffd24d, 0.30, 'spark');
+        }
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8);
+          const dk = i % 2 === 0 ? 'rubber' : 'carbon';
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'rubber' ? '#141414' : '#1a1d22', carW);
+        }
+      } else if (e.type === 'wheelRub') {
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.6);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.075, 0xffe066, 0.22, 'spark');
+        }
+        for (let i = 0; i < 3; i++) {
+          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.18, 0x26282c, 0.42, 'smoke');
+        }
       }
     }
   }
@@ -779,16 +821,18 @@ export function makeView(cv) {
         if (!entry) {
           const built = buildCarMesh(kind, carL, c.c1, c.c2);
           const mesh = built.group || built;
-          const sh = new THREE.Mesh(shadowGeo, shadowMat);
+          const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
           // Contact shadow sits slightly above asphalt (never buried underneath!)
           sh.userData.shared = true;
-          sh.position.y = 0.014;
-          sh.scale.setScalar(Math.max(0.18, carL * 0.92));
-          mesh.add(sh);
+          const shadowBaseScale = Math.max(0.18, carL * 0.92);
+          sh.scale.setScalar(shadowBaseScale);
+          scene.add(sh);
           mesh.rotation.order = 'YXZ';
           scene.add(mesh);
           entry = {
             mesh,
+            shadow: sh,
+            shadowBaseScale,
             mat1: built.mat1,
             mat2: built.mat2,
             c1: c.c1,
@@ -811,15 +855,26 @@ export function makeView(cv) {
           ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + (c.yaw || 0);
         }
 
-        // Compute bridge pitch (Suzuka) + braking nose-dive, and oval banking roll
+        // Compute bridge pitch (Suzuka) + 6-DOF pitch/roll/heave, and oval banking roll
         const eAhead = elevAt(c.s + R.L * 0.5), eBehind = elevAt(c.s - R.L * 0.5);
         const bridgePitch = Math.atan2(eAhead - eBehind, Math.max(0.05, R.L * scale));
-        const brakeDive = c.pitT <= 0 && !c.out ? -(c.in?.brk || 0) * 0.038 : 0;
         const bankRoll = G.pitSide * bankAt(c.s);
+        const cz = c.z || 0;
+        const zOff = cz * scale;
 
-        entry.mesh.position.set(w.x, w.y, w.z);
-        entry.mesh.rotation.set(bankRoll, -ang, bridgePitch + brakeDive);
+        entry.mesh.position.set(w.x, w.y + zOff, w.z);
+        entry.mesh.rotation.set(bankRoll + (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
+
+        if (entry.shadow) {
+          entry.shadow.visible = !useDotAssist;
+          const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
+          const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.014, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
+          entry.shadow.scale.setScalar(shScale);
+          entry.shadow.material.opacity = airFade;
+        }
 
         // Live front-wheel steering angle
         const steerRad = -(c.in?.str || 0) * 0.42;
