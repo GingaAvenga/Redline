@@ -1,0 +1,520 @@
+// Pure 3D track math, elevation/banking profiles, and track/pit-lane clearance guards.
+// No DOM or Three.js imports so headless Node tests can verify all 18 circuits directly.
+import { pose } from './geometry.js';
+
+export const TRACK_Y = 0.06;
+
+export function pitRoadCenterD(G, sRel) {
+  const { pit, hw } = G;
+  const edgeD = pit.side * Math.max(0, hw - pit.halfW);
+  if (sRel <= pit.entryStartS || sRel >= pit.exitEndS) return edgeD;
+  if (sRel >= pit.limitStartS && sRel <= pit.limitEndS) return pit.laneD;
+  if (sRel < pit.limitStartS) {
+    const u = (sRel - pit.entryStartS) / (pit.limitStartS - pit.entryStartS);
+    const b = u * u * u * (u * (u * 6 - 15) + 10);
+    return edgeD + (pit.laneD - edgeD) * b;
+  }
+  const u = (sRel - pit.limitEndS) / (pit.exitEndS - pit.limitEndS);
+  const b = u * u * u * (u * (u * 6 - 15) + 10);
+  return pit.laneD + (edgeD - pit.laneD) * b;
+}
+
+export function makeTrackProfile(G, T, scale) {
+  const N = G.N;
+  let overIdx = -1, underIdx = -1;
+  if (T.id === 'suzuka') {
+    let bestD2 = Infinity;
+    const minGap = Math.floor(N * 0.15);
+    for (let i = 0; i < N; i++) {
+      for (let j = i + minGap; j < N; j++) {
+        if (N - (j - i) < minGap) continue;
+        const dx = G.cx[i] - G.cx[j], dy = G.cy[i] - G.cy[j];
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) { bestD2 = d2; overIdx = i; underIdx = j; }
+      }
+    }
+  }
+
+  const bridgeH = Math.max(0.55, 6.4 * scale);
+  const bridgeHalfSpan = 0.072;
+  const elevAt = (s) => {
+    if (T.id !== 'suzuka' || overIdx < 0) return 0;
+    const u = ((s / G.L) % 1 + 1) % 1;
+    const center = overIdx / N;
+    let d = Math.abs(u - center);
+    if (d > 0.5) d = 1 - d;
+    if (d >= bridgeHalfSpan) return 0;
+    return bridgeH * 0.5 * (1 + Math.cos((Math.PI * d) / bridgeHalfSpan));
+  };
+
+  const bankAt = (s) => {
+    if (!G.bank || !T.bank) return 0;
+    const sn = ((s % G.L) + G.L) % G.L;
+    const f = sn / G.ds;
+    const i0 = Math.floor(f) % N, i1 = (i0 + 1) % N, t = f - Math.floor(f);
+    return (G.bank[i0] * (1 - t) + G.bank[i1] * t) * 0.55;
+  };
+
+  const bankLiftAt = (s, dMeters) => {
+    const b = bankAt(s);
+    if (b <= 1e-4) return 0;
+    const outerDist = Math.max(0, Math.min(G.hw * 2.25, -G.pitSide * dMeters + G.hw));
+    return outerDist * Math.tan(b) * scale;
+  };
+
+  const surfaceYAt = (s, dMeters = 0) => TRACK_Y + elevAt(s) + bankLiftAt(s, dMeters);
+  const sRelOf = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+  const inPitCorridor = (s, side, padM = 6) => {
+    if (side !== G.pit.side) return false;
+    const sr = sRelOf(s);
+    return sr >= G.pit.entryStartS - padM && sr <= G.pit.exitEndS + padM;
+  };
+
+  return { overIdx, underIdx, bridgeH, bridgeHalfSpan, elevAt, bankAt, bankLiftAt, surfaceYAt, sRelOf, inPitCorridor };
+}
+
+export function makeTrackClearance(G) {
+  const cell = Math.max(12, G.hw * 2.5);
+  const trackGrid = new Map();
+  const pitGrid = new Map();
+  const addPt = (grid, x, y, idx) => {
+    const ix = Math.floor(x / cell), iy = Math.floor(y / cell);
+    const key = `${ix},${iy}`;
+    let arr = grid.get(key);
+    if (!arr) { arr = []; grid.set(key, arr); }
+    arr.push(x, y, idx);
+  };
+  for (let i = 0; i < G.N; i++) addPt(trackGrid, G.cx[i], G.cy[i], i);
+  const pitStep = 1.5;
+  for (let s = G.pit.entryStartS; s < G.pit.exitEndS; s += pitStep) {
+    const p = pose(G, s, pitRoadCenterD(G, s));
+    addPt(pitGrid, p.x, p.y, -1);
+  }
+  const pEnd = pose(G, G.pit.exitEndS, pitRoadCenterD(G, G.pit.exitEndS));
+  addPt(pitGrid, pEnd.x, pEnd.y, -1);
+
+  function queryGrid(grid, mx, my, skipIdx = -1, skipRange = 0) {
+    const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
+    let best2 = Infinity, bx = mx, by = my;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const arr = grid.get(`${ix + dx},${iy + dy}`);
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k += 3) {
+          if (skipIdx >= 0 && skipRange > 0) {
+            let di = Math.abs(arr[k + 2] - skipIdx);
+            if (di > G.N * 0.5) di = G.N - di;
+            if (di <= skipRange) continue;
+          }
+          const ddx = mx - arr[k], ddy = my - arr[k + 1];
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < best2) { best2 = d2; bx = arr[k]; by = arr[k + 1]; }
+        }
+      }
+    }
+    return { dist: Math.sqrt(best2), tx: bx, ty: by };
+  }
+
+  const nearestTrack = (mx, my) => {
+    const t = queryGrid(trackGrid, mx, my);
+    const p = queryGrid(pitGrid, mx, my);
+    return p.dist < t.dist ? p : t;
+  };
+  const pitClearance = (mx, my) => queryGrid(pitGrid, mx, my).dist - G.pit.halfW;
+  const trackClearance = (mx, my) => queryGrid(trackGrid, mx, my).dist - G.hw;
+  const otherTrackClearance = (mx, my, selfIdx) => queryGrid(trackGrid, mx, my, selfIdx, Math.max(6, Math.ceil(G.hw * 2.5 / G.ds))).dist - G.hw;
+  const asphaltClearance = (mx, my) => Math.min(trackClearance(mx, my), pitClearance(mx, my));
+
+  // Unbounded finite distance for sorting distant scenery (e.g. >1600 OSM trees on Le Mans/Spa)
+  const stride = Math.max(1, Math.floor(G.N / 160));
+  const approxTrackDist2 = (mx, my) => {
+    let best2 = Infinity;
+    for (let i = 0; i < G.N; i += stride) {
+      const dx = mx - G.cx[i], dy = my - G.cy[i];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < best2) best2 = d2;
+    }
+    return best2;
+  };
+
+  const isPolyClear = (outer, marginM) => {
+    if (!outer || outer.length < 3) return false;
+    let cx = 0, cy = 0;
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i], b = outer[(i + 1) % outer.length];
+      cx += a[0]; cy += a[1];
+      if (asphaltClearance(a[0], a[1]) < marginM) return false;
+      const segL = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const subs = Math.min(8, Math.max(1, Math.ceil(segL / 6)));
+      for (let s = 1; s < subs; s++) {
+        const f = s / subs;
+        if (asphaltClearance(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f) < marginM) return false;
+      }
+    }
+    cx /= outer.length; cy /= outer.length;
+    return asphaltClearance(cx, cy) >= marginM;
+  };
+
+  const isBoxClear = (cx, cy, ang, lenM, depM, marginM, overlapsBuilding = null) => {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const nx = -sa, ny = ca;
+    for (let iu = -2; iu <= 2; iu++) {
+      const u = (iu / 2) * (lenM * 0.5 + 0.8);
+      for (let iv = -1; iv <= 1; iv++) {
+        const v = iv * (depM * 0.5 + 0.8);
+        const mx = cx + ca * u + nx * v;
+        const my = cy + sa * u + ny * v;
+        if (asphaltClearance(mx, my) < marginM) return false;
+        if (overlapsBuilding && overlapsBuilding(mx, my, 1.5)) return false;
+      }
+    }
+    return true;
+  };
+
+  return {
+    nearestTrack,
+    pitClearance,
+    trackClearance,
+    otherTrackClearance,
+    asphaltClearance,
+    approxTrackDist2,
+    isPolyClear,
+    isBoxClear,
+  };
+}
+
+export function clipPolylineByClearance(line, isClearFn, maxStepM = 2.0, minRunLenM = 0) {
+  if (!line || line.length < 2) return [];
+  const runs = [];
+  let cur = [];
+  let runLen = 0;
+  const flush = () => {
+    if (cur.length >= 2 && runLen >= minRunLenM) runs.push(cur);
+    cur = [];
+    runLen = 0;
+  };
+  const pushPt = (x, y) => {
+    if (cur.length) {
+      const prev = cur[cur.length - 1];
+      const d = Math.hypot(x - prev[0], y - prev[1]);
+      if (d < 1e-4) return;
+      runLen += d;
+    }
+    cur.push([x, y]);
+  };
+
+  for (let i = 0; i < line.length - 1; i++) {
+    const [ax, ay] = line[i];
+    const [bx, by] = line[i + 1];
+    const segLen = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.ceil(segLen / maxStepM));
+    const startS = i === 0 ? 0 : 1;
+    for (let s = startS; s <= steps; s++) {
+      const f = s / steps;
+      const x = ax + (bx - ax) * f;
+      const y = ay + (by - ay) * f;
+      if (isClearFn(x, y)) pushPt(x, y);
+      else flush();
+    }
+  }
+  flush();
+  return runs;
+}
+
+export function roundPolylineCorners(pts, maxFilletM = 6.0, segsPerCorner = 4) {
+  if (!pts || pts.length < 3) return pts ? pts.map(p => [p[0], p[1]]) : [];
+  const clean = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = clean[clean.length - 1];
+    if (Math.hypot(pts[i][0] - prev[0], pts[i][1] - prev[1]) > 1e-4) {
+      clean.push([pts[i][0], pts[i][1]]);
+    }
+  }
+  if (clean.length < 3) return clean;
+
+  const out = [clean[0]];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const a = clean[i - 1], b = clean[i], c = clean[i + 1];
+    const v1x = b[0] - a[0], v1y = b[1] - a[1];
+    const v2x = c[0] - b[0], v2y = c[1] - b[1];
+    const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    const d1x = v1x / l1, d1y = v1y / l1;
+    const d2x = v2x / l2, d2y = v2y / l2;
+    const cosA = d1x * d2x + d1y * d2y;
+    if (cosA > 0.995) {
+      out.push(b);
+      continue;
+    }
+    const r = Math.min(maxFilletM, 0.35 * l1, 0.35 * l2);
+    const p1x = b[0] - d1x * r, p1y = b[1] - d1y * r;
+    const p2x = b[0] + d2x * r, p2y = b[1] + d2y * r;
+    for (let k = 0; k <= segsPerCorner; k++) {
+      const t = k / segsPerCorner, u = 1 - t;
+      out.push([
+        u * u * p1x + 2 * u * t * b[0] + t * t * p2x,
+        u * u * p1y + 2 * u * t * b[1] + t * t * p2y,
+      ]);
+    }
+  }
+  out.push(clean[clean.length - 1]);
+  return out;
+}
+
+function segIntersect2D(a, b, c, d) {
+  const rx = b.x - a.x, rz = b.z - a.z;
+  const sx = d.x - c.x, sz = d.z - c.z;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) < 1e-10) return null;
+  const qpx = c.x - a.x, qpz = c.z - a.z;
+  const t = (qpx * sz - qpz * sx) / denom;
+  const u = (qpx * rz - qpz * rx) / denom;
+  if (t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4) {
+    return { t, u, x: a.x + t * rx, z: a.z + t * rz };
+  }
+  return null;
+}
+
+// Trim local bowtie self-intersections and 180-degree spikes from offset polylines (walls, kerbs, road edges).
+export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 28) {
+  if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
+  let p = pts.map(q => ({ x: q.x, z: q.z }));
+  let y = ys ? [...ys] : null;
+
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    let i = 0;
+    while (i < (closed ? p.length : p.length - 1)) {
+      const n = p.length;
+      if (n < (closed ? 4 : 3)) break;
+      const segCount = closed ? n : n - 1;
+      const iNext = (i + 1) % n;
+      const win = Math.min(maxWindow, segCount - 2);
+      let trimmed = false;
+      for (let gap = 2; gap <= win; gap++) {
+        const j = closed ? (i + gap) % n : i + gap;
+        if (!closed && j >= segCount) break;
+        const jNext = (j + 1) % n;
+        if (jNext === i) continue;
+        const hit = segIntersect2D(p[i], p[iNext], p[j], p[jNext]);
+        if (!hit) continue;
+        const yHit = y ? y[i] + (y[iNext] - y[i]) * hit.t : 0;
+        const np = [], ny = y ? [] : null;
+        if (!closed || i < j) {
+          for (let k = 0; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          for (let k = j + 1; k < n; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+        } else {
+          // Wrap-around loop [i+1 .. n-1, 0 .. j] trimmed; keep [jNext .. i] + hit
+          for (let k = jNext; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
+          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+        }
+        p = np; y = ny;
+        changed = true; trimmed = true;
+        break;
+      }
+      if (!trimmed) i++;
+    }
+    // Remove degenerate duplicates and acute hairpin fold-back spikes
+    const cleanedP = [], cleanedY = y ? [] : null;
+    for (let k = 0; k < p.length; k++) {
+      if (cleanedP.length) {
+        const prev = cleanedP[cleanedP.length - 1];
+        if (Math.hypot(p[k].x - prev.x, p[k].z - prev.z) < 1e-4) continue;
+      }
+      cleanedP.push(p[k]);
+      if (cleanedY) cleanedY.push(y[k]);
+    }
+    if (closed && cleanedP.length > 2) {
+      const first = cleanedP[0], last = cleanedP[cleanedP.length - 1];
+      if (Math.hypot(first.x - last.x, first.z - last.z) < 1e-4) {
+        cleanedP.pop();
+        if (cleanedY) cleanedY.pop();
+      }
+    }
+    p = cleanedP; y = cleanedY;
+    const n2 = p.length;
+    if (n2 >= 4) {
+      const keep = new Uint8Array(n2).fill(1);
+      let spikeRemoved = false;
+      for (let k = 0; k < n2; k++) {
+        if (!closed && (k === 0 || k === n2 - 1)) continue;
+        const a = p[(k - 1 + n2) % n2], b = p[k], c = p[(k + 1) % n2];
+        const v1x = b.x - a.x, v1z = b.z - a.z, l1 = Math.hypot(v1x, v1z);
+        const v2x = c.x - b.x, v2z = c.z - b.z, l2 = Math.hypot(v2x, v2z);
+        if (l1 < 1e-5 || l2 < 1e-5) { keep[k] = 0; spikeRemoved = true; continue; }
+        const cosA = (v1x * v2x + v1z * v2z) / (l1 * l2);
+        if (Math.min(l1, l2) < 1.0 && cosA < -0.85) { keep[k] = 0; spikeRemoved = true; }
+      }
+      if (spikeRemoved) {
+        const np = [], ny = y ? [] : null;
+        for (let k = 0; k < n2; k++) if (keep[k]) { np.push(p[k]); if (ny) ny.push(y[k]); }
+        p = np; y = ny;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return { pts: p, ys: y };
+}
+
+export function buildVisualTrackSamples(G, targetDs = 2.0) {
+  const N = G.N;
+  const sub = Math.max(1, Math.min(4, Math.ceil(G.ds / targetDs)));
+  const vN = N * sub;
+  const vDs = G.ds / sub;
+  const cx = new Float64Array(vN);
+  const cy = new Float64Array(vN);
+  const nx = new Float64Array(vN);
+  const ny = new Float64Array(vN);
+  const s = new Float64Array(vN);
+  const line = new Float64Array(vN);
+  const cn = new Float64Array(vN);
+  const wallPos = new Float64Array(vN);
+  const wallNeg = new Float64Array(vN);
+
+  for (let i = 0; i < N; i++) {
+    const i0 = (i - 1 + N) % N;
+    const i1 = i;
+    const i2 = (i + 1) % N;
+    const i3 = (i + 2) % N;
+    const p0x = G.cx[i0], p0y = G.cy[i0];
+    const p1x = G.cx[i1], p1y = G.cy[i1];
+    const p2x = G.cx[i2], p2y = G.cy[i2];
+    const p3x = G.cx[i3], p3y = G.cy[i3];
+
+    for (let k = 0; k < sub; k++) {
+      const vi = i * sub + k;
+      const t = k / sub;
+      const t2 = t * t, t3 = t2 * t;
+      cx[vi] = 0.5 * ((2 * p1x) + (-p0x + p2x) * t + (2 * p0x - 5 * p1x + 4 * p2x - p3x) * t2 + (-p0x + 3 * p1x - 3 * p2x + p3x) * t3);
+      cy[vi] = 0.5 * ((2 * p1y) + (-p0y + p2y) * t + (2 * p0y - 5 * p1y + 4 * p2y - p3y) * t2 + (-p0y + 3 * p1y - 3 * p2y + p3y) * t3);
+
+      const dx = 0.5 * ((-p0x + p2x) + 2 * (2 * p0x - 5 * p1x + 4 * p2x - p3x) * t + 3 * (-p0x + 3 * p1x - 3 * p2x + p3x) * t2);
+      const dy = 0.5 * ((-p0y + p2y) + 2 * (2 * p0y - 5 * p1y + 4 * p2y - p3y) * t + 3 * (-p0y + 3 * p1y - 3 * p2y + p3y) * t2);
+      const dl = Math.hypot(dx, dy) || 1;
+      nx[vi] = -dy / dl;
+      ny[vi] = dx / dl;
+
+      s[vi] = (i + t) * G.ds;
+      line[vi] = (G.line[i1] || 0) * (1 - t) + (G.line[i2] || 0) * t;
+      cn[vi] = (G.cn[i1] || 0) * (1 - t) + (G.cn[i2] || 0) * t;
+      wallPos[vi] = G.wallPos[i1] * (1 - t) + G.wallPos[i2] * t;
+      wallNeg[vi] = G.wallNeg[i1] * (1 - t) + G.wallNeg[i2] * t;
+    }
+  }
+
+  // Locally relax visual normals only at tight-chicane folds where inside road edge reverses direction
+  for (let pass = 0; pass < 8; pass++) {
+    const fold = new Uint8Array(vN);
+    let anyFold = false;
+    for (let i = 0; i < vN; i++) {
+      const j = (i + 1) % vN;
+      const tx = cx[j] - cx[i], ty = cy[j] - cy[i];
+      for (const side of [-1, 1]) {
+        const ex = (cx[j] + nx[j] * side * G.hw) - (cx[i] + nx[i] * side * G.hw);
+        const ey = (cy[j] + ny[j] * side * G.hw) - (cy[i] + ny[i] * side * G.hw);
+        if (tx * ex + ty * ey <= 0) {
+          for (let r = -3; r <= 3; r++) fold[(i + r + vN) % vN] = 1;
+          anyFold = true;
+        }
+      }
+    }
+    if (!anyFold) break;
+    const nx2 = new Float64Array(nx), ny2 = new Float64Array(ny);
+    for (let i = 0; i < vN; i++) {
+      if (!fold[i]) continue;
+      let sx = 0, sy = 0;
+      for (let r = -2; r <= 2; r++) {
+        const k = (i + r + vN) % vN;
+        const w = 3 - Math.abs(r);
+        sx += nx[k] * w; sy += ny[k] * w;
+      }
+      const sl = Math.hypot(sx, sy) || 1;
+      nx2[i] = sx / sl; ny2[i] = sy / sl;
+    }
+    nx.set(nx2); ny.set(ny2);
+  }
+
+  return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
+}
+
+const SHADOW_TIERS = [18, 36, 72, 136];
+
+export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048) {
+  const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;
+  let extent = SHADOW_TIERS[SHADOW_TIERS.length - 1];
+  if (prevExtent > 0 && needed <= prevExtent * 0.96 && needed >= prevExtent * 0.42) {
+    extent = prevExtent;
+  } else {
+    for (let i = 0; i < SHADOW_TIERS.length; i++) {
+      if (SHADOW_TIERS[i] >= needed) { extent = SHADOW_TIERS[i]; break; }
+    }
+  }
+  const texelSize = (extent * 2) / mapSize;
+
+  // Orthonormal basis around sunDir
+  const rLen = Math.hypot(sunDir.x, sunDir.z) || 1;
+  const rxAxis = -sunDir.z / rLen, rzAxis = sunDir.x / rLen;
+  // sunUp = sunDir x sunRight
+  const ux = sunDir.y * rzAxis;
+  const uy = sunDir.z * rxAxis - sunDir.x * rzAxis;
+  const uz = -sunDir.y * rxAxis;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  const uxAxis = ux / uLen, uyAxis = uy / uLen, uzAxis = uz / uLen;
+
+  const rx = Math.round((targetX * rxAxis + targetZ * rzAxis) / texelSize) * texelSize;
+  const ry = Math.round((targetX * uxAxis + targetZ * uzAxis) / texelSize) * texelSize;
+  const rz = targetX * sunDir.x + targetZ * sunDir.z;
+
+  const snapX = rxAxis * rx + uxAxis * ry + sunDir.x * rz;
+  const snapY = uyAxis * ry + sunDir.y * rz;
+  const snapZ = rzAxis * rx + uzAxis * ry + sunDir.z * rz;
+
+  const normalBias = Math.min(0.022, Math.max(0.006, texelSize * 0.30));
+  const bias = -0.0002;
+  const radius = Math.max(1.4, Math.min(3.2, 0.055 / Math.max(0.015, texelSize)));
+
+  return { extent, texelSize, snapX, snapY, snapZ, normalBias, bias, radius };
+}
+
+export function findFallbackGarage(G, clearance, overlapsBuilding) {
+  const stallSpan = Math.min(G.pit.halfSpan * 1.92, (G.pit.stalls[9] - G.pit.stalls[0]) + Math.max(8, G.hw * 1.2));
+  for (const alignedDep of [7.5, 5.2, 4.2]) {
+    const alignedGarD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + alignedDep * 0.5 + 3.2);
+    const candAligned = pose(G, 0, alignedGarD);
+    if (clearance.isBoxClear(candAligned.x, candAligned.y, candAligned.a, stallSpan, alignedDep, 2.2, overlapsBuilding)) {
+      return { pose: candAligned, lenM: stallSpan, depM: alignedDep, aligned: true };
+    }
+  }
+
+  const lenM = Math.min(G.pit.halfSpan * 1.35, Math.max(20, G.hw * 4.2));
+  const depM = 8.0;
+  const garD = G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + depM * 0.5 + 3.2);
+  for (const sTry of [0, -12, 12, -24, 24]) {
+    const cand = pose(G, sTry, garD);
+    if (clearance.isBoxClear(cand.x, cand.y, cand.a, lenM, depM, 2.2, overlapsBuilding)) {
+      return { pose: cand, lenM, depM, aligned: false };
+    }
+  }
+  return null;
+}
+
+export function findFallbackGrandstand(G, clearance, overlapsBuilding) {
+  const lenM = Math.max(18, G.hw * 4.2);
+  const depM = 8.5;
+  const sTries = [0, -18, 18, -36, 36, -54, 54, -72, 72];
+  for (const extraD of [0, 3.5, 7.0]) {
+    const gsD = -G.pit.side * (G.hw + depM * 0.5 + 4.5 + extraD);
+    for (const sTry of sTries) {
+      const sNorm = ((sTry % G.L) + G.L) % G.L;
+      const si = Math.floor(sNorm / G.ds) % G.N;
+      if ((G.cn[si] || 0) > 0.35) continue;
+      const cand = pose(G, sTry, gsD);
+      if (clearance.isBoxClear(cand.x, cand.y, cand.a, lenM, depM, 2.8, overlapsBuilding)) {
+        return { pose: cand, lenM, depM };
+      }
+    }
+  }
+  return null;
+}

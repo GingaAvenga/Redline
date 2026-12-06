@@ -1,7 +1,7 @@
 // Game shell: economy, saving, race lifecycle and UI. Simulation lives in sim.js, drawing in render.js.
 import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
-import { newRace, grid, step, standings, raceLaps, lapTime, isExciting } from './sim.js';
+import { newRace, grid, step, standings, raceLaps, lapTime, isExciting, deploySafetyCar } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
 import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
@@ -21,6 +21,7 @@ function fmt(n) {
 const dur = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.max(1, Math.round(s / 60)) + 'm';
 const secs = t => t == null ? '–' : t >= 60 ? Math.floor(t / 60) + ':' + (t % 60).toFixed(2).padStart(5, '0') : t.toFixed(2) + 's';
 const DEV = location.hash === '#dev';
+const telemetryEnabled = () => !!(window.REDLINE_TELEMETRY || new URLSearchParams(location.search).get('telemetry') === '1' || location.hash.includes('telemetry'));
 const ptsLabel = n => `${n} pt${n === 1 ? "" : "s"}`;
 
 /* ---------- save ---------- */
@@ -28,7 +29,7 @@ const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unlocked: ['kart'], lv: {}, ballast: {},
   policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
 let S = fresh(), migrated = false;
 try {
@@ -92,6 +93,12 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
+function setCamMode(mode) {
+  const m = (mode === 'top' || mode === '2d') ? 'top' : mode === 'ground' ? 'ground' : 'iso';
+  view.setCamMode(m);
+  if (m !== 'ground') { S.camMode = m; save(); }
+}
+if (!new URLSearchParams(location.search).get('cam') && S.camMode === 'top') view.setCamMode('top');
 // TV camera: a director follows the most exciting battle on track (js/director.js).
 let tv = null;
 function setTv(on) {
@@ -113,7 +120,7 @@ function syncPlayer() {
 function setupRace() {
   if (tv) tv = createDirector();
   const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
-  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random);
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: telemetryEnabled() });
   grid(R, Math.random);
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
   phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
@@ -149,14 +156,21 @@ function handle(evs) {
     else if (e.type === 'flag') log(`Chequered flag: ${e.c.name} wins`, me);
     else if (e.type === 'dnf') {
       if (me) raceClean = false;
-      log(`${e.c.name} retires: ${e.why === 'Crash' ? 'crash damage' : 'mechanical failure'}`, me);
-      if (me) { playerDnfT = 3; toast(e.why === 'Crash' ? 'Your race is over: too much damage to continue.' : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.'); }
+      const reason = e.why === 'Crash' ? 'crash damage' : e.why === 'Beached' ? 'beached in gravel' : e.why === 'Detached wheel' ? 'lost a wheel' : 'mechanical failure';
+      log(`${e.c.name} retires: ${reason}`, me);
+      if (me) {
+        playerDnfT = 3;
+        const msg = e.why === 'Crash' ? 'Your race is over: too much damage to continue.'
+          : e.why === 'Beached' ? 'Your race is over: beached in the gravel trap.'
+          : e.why === 'Detached wheel' ? 'Your race is over: a wheel came off in the impact.'
+          : 'Your car has broken down. Out of the race. Engineering upgrades make failures rarer.';
+        toast(msg);
+      }
     }
     else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
       if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
-    else if (e.type === 'towed') { log(`Marshals free ${e.c.name}'s stranded car`, me); if (me) toast('Stuck! The marshals pushed you back on track.'); }
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
@@ -256,7 +270,10 @@ function renderGrid() {
 // Race story: what happened to you, in a few lines.
 function storyLines(s) {
   const out = [];
-  if (s.out) out.push(`Started P${s.grid}, retired (${s.why === 'Crash' ? 'crash damage' : 'mechanical failure'})`);
+  if (s.out) {
+    const reason = s.why === 'Crash' ? 'crash damage' : s.why === 'Beached' ? 'beached in gravel' : s.why === 'Detached wheel' ? 'lost a wheel' : 'mechanical failure';
+    out.push(`Started P${s.grid}, retired (${reason})`);
+  }
   else { const g = s.grid - s.pos; out.push(`Started P${s.grid}, finished P${s.pos}` + (g > 0 ? ` <b class="up">(+${g})</b>` : g < 0 ? ` (${g})` : '')); }
   if (s.led) out.push(`Led ${s.led} lap${s.led > 1 ? 's' : ''}`);
   if (s.fastest) out.push(s.fastest.mine ? `<b class="up">Fastest lap</b> ${secs(s.fastest.t)}: +${usd(s.fastest.cash)} and a bonus point` : `Fastest lap: ${esc(s.fastest.name)}, ${secs(s.fastest.t)}`);
@@ -348,6 +365,7 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
+    else if (a === 'iso' || a === 'top') setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
     else if (a === 'reset') { setTv(false); view.resetCam(); }
@@ -366,6 +384,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'b') toggleBox();
   else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
   else if (k === 't') setTv(!tv);
+  else if (k === 'v') setCamMode(view.getCam().mode === 'top' ? 'iso' : 'top');
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
@@ -558,9 +577,12 @@ function hud() {
     return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)}${riv} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
   if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
+  const cm = view.getCam();
   const fb = document.querySelector('[data-cam="follow"]');
-  if (fb) fb.setAttribute('aria-pressed', view.getCam().follow && !tv);
+  if (fb) fb.setAttribute('aria-pressed', cm.follow && !tv);
   document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
+  document.querySelector('[data-cam="iso"]')?.setAttribute('aria-pressed', cm.mode === 'iso');
+  document.querySelector('[data-cam="top"]')?.setAttribute('aria-pressed', cm.mode === 'top');
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
@@ -621,7 +643,7 @@ function loop(now) {
     if (brk !== lastBrk) { lastBrk = brk; $('t-brk').style.width = brk + '%'; }
     if (str !== lastStr) { lastStr = str; $('t-str').style.left = str + '%'; }
   }
-  acc += rawDt; if (acc > .2) { acc = 0; hud(); }
+  acc += rawDt; if (acc > .2) { acc = 0; hud(); updateTelHud(); }
   S.last = Date.now();
   requestAnimationFrame(loop);
 }
@@ -640,3 +662,62 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) save();
   else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); }
 });
+
+window.__redlineDebug = {
+  startTestRace(tierId, trackId, opts = {}) {
+    if (tierId && TIER[tierId]) S.tier = tierId;
+    const t = TIER[tierId] || tier();
+    const tr = (trackId && TRACKS[trackId]) || track();
+    const tel = opts.telemetry !== undefined ? !!opts.telemetry : true;
+    window.REDLINE_TELEMETRY = tel;
+    const st = stats(), pol = policyOf(t.id);
+    R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: tel });
+    grid(R, Math.random);
+    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
+    if (opts.speed) speed = opts.speed;
+    view.setTrack(tr); view.resetFx(); view.setFollow(true); showOv(null); hud();
+    return R;
+  },
+  getTelemetry() { return R ? R.telemetry : null; },
+  getState() { return { phase, t: R ? R.t : 0, tier: S.tier, track: R ? R.track : null, cars: R ? R.cars.length : 0, speed }; },
+};
+
+/* ---------- URL autostart & live telemetry HUD ---------- */
+let telHudEl = null;
+function updateTelHud() {
+  if (!telemetryEnabled()) return;
+  if (!telHudEl) {
+    telHudEl = document.createElement('pre');
+    telHudEl.id = 'tel-hud';
+    telHudEl.style.cssText = 'position:fixed;top:8px;left:8px;margin:0;pointer-events:none;z-index:20;font:11px monospace;background:rgba(10,12,16,0.82);color:#e6f0ff;padding:6px 8px;border-radius:6px;';
+    document.body.appendChild(telHudEl);
+  }
+  const tel = R && R.telemetry;
+  if (!tel) { telHudEl.textContent = 'TEL: waiting...'; return; }
+  const t = R.t != null ? R.t.toFixed(1) : '0.0';
+  const avgSlip = tel.slipCount ? (tel.slipSumDeg / tel.slipCount).toFixed(2) : '0.00';
+  const satPct = tel.slipCount ? ((tel.satCount / tel.slipCount) * 100).toFixed(1) : '0.0';
+  const done = tel.logged ? ' [DONE 30s]' : '';
+  telHudEl.textContent =
+    `class=${tel.class || tier().id} t=${t}s${done}\n` +
+    `alpha=${(tel.peakAlphaDeg || 0).toFixed(2)}° avgSlip=${avgSlip}° peakSlip=${(tel.peakSlipDeg || 0).toFixed(2)}° sat=${satPct}%\n` +
+    `rub=${tel.rubCount || 0} wheelRub=${tel.wheelRubCount || 0} interlock=${tel.interlockCount || 0}\n` +
+    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${tel.damageEvents || 0}`;
+}
+
+{
+  const qp = new URLSearchParams(location.search);
+  const tierParam = qp.get('tier');
+  const trackParam = qp.get('track');
+  const speedRaw = Number(qp.get('speed'));
+  const speedParam = Number.isFinite(speedRaw) && speedRaw > 0 ? Math.max(1, Math.min(10, speedRaw)) : undefined;
+  if (qp.get('autostart') === '1') {
+    const tId = tierParam && TIER[tierParam] ? tierParam : S.tier;
+    const trId = trackParam && TRACKS[trackParam] ? trackParam : undefined;
+    window.__redlineDebug.startTestRace(tId, trId, { telemetry: telemetryEnabled(), speed: speedParam });
+    if (qp.get('sc') === '1' && R) deploySafetyCar(R);
+    if (qp.get('tv') === '1') setTv(true);
+    else if (qp.get('follow') === '1' || qp.get('tv') !== '1') view.setFollow(true);
+  }
+  updateTelHud();
+}

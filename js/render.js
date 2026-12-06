@@ -1,81 +1,396 @@
-// Drawing: circuit view and top-down car art. Reads race state, never changes it.
+// Drawing: 3D sunlit isometric diorama with procedural sky IBL, dynamic soft shadows,
+// OSM scenery, broadcast follow camera, minimap, and 2D HUD overlay.
+import * as THREE from 'three';
 import { geo, pose } from './geometry.js';
-import { themeFor, makePatterns, buildEnvCache, paintEnv } from './render-env.js';
-import { buildTrackArt, paintTrack, drawCar, drawCarDot } from './render-art.js';
+import { SUN, themeFor } from './render-env.js';
+import { drawCar, drawCarDot } from './render-art.js';
+import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildTrackScene } from './models3d.js';
+import { computeShadowFrustum } from './track3d-math.js';
+
 export { drawCar };
+
+const WORLD_SPAN = 160;
+const AZIMUTH = 28 * Math.PI / 180;
+const ELEVATION = 52 * Math.PI / 180;
+const CAM_DIST = 175;
+const GLOW_HEX = { DRS: 0x35c27a, OT: 0x8b7bff, P2P: 0xff4f4f, HYB: 0xf5c518, DRAFT: 0xffffff };
 
 const rr = (g, x, y, w, h, r) => { g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); };
 const ell = (g, x, y, rx, ry) => { g.beginPath(); g.ellipse(x, y, Math.max(.1, rx), Math.max(.1, ry), 0, 0, Math.PI * 2); };
-const poly = (g, pts) => { g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); };
+
+function disposeObject(obj) {
+  if (!obj) return;
+  const seenGeo = new Set(), seenMat = new Set(), seenTex = new Set();
+  obj.traverse(child => {
+    if (child.userData && child.userData.shared) return;
+    if (child.geometry && !seenGeo.has(child.geometry)) {
+      seenGeo.add(child.geometry);
+      child.geometry.dispose();
+    }
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m || seenMat.has(m)) continue;
+        seenMat.add(m);
+        for (const k of ['map', 'bumpMap', 'roughnessMap', 'normalMap']) {
+          if (m[k] && !seenTex.has(m[k])) { seenTex.add(m[k]); m[k].dispose(); }
+        }
+        m.dispose();
+      }
+    }
+  });
+}
+
+const SKY_PALETTES = {
+  med: {
+    zenith: 0x2666b8, midSky: 0x62a4e4, horizon: 0xf7dfbd, ground: 0x7a8a56, sunColor: 0xfff3d6,
+  },
+  coastal: {
+    zenith: 0x2b74c8, midSky: 0x6fb4ea, horizon: 0xe6eff6, ground: 0x6f7f78, sunColor: 0xfff7e6,
+  },
+  speedway: {
+    zenith: 0x2462b5, midSky: 0x63a6e6, horizon: 0xebe4d4, ground: 0x5c7d48, sunColor: 0xfff4dc,
+  },
+  lush: {
+    zenith: 0x2a66b6, midSky: 0x6baae2, horizon: 0xe2eaf2, ground: 0x557544, sunColor: 0xfff5e0,
+  },
+};
+
+function skyPaletteKey(T) {
+  const id = String(T?.id || '').toLowerCase();
+  if (id === 'monza' || id === 'monaco' || id === 'southgarda') return 'med';
+  if (id === 'longbeach') return 'coastal';
+  if (id === 'daytona' || id === 'daytonarc' || id === 'talladega' || id === 'indy' || id === 'bristol' || id === 'iowa' || id === 'martinsville' || id === 'sebring') return 'speedway';
+  return 'lush';
+}
+
+function createSkyMaterial(sunDir, palette) {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: sunDir.clone() },
+      uZenith: { value: new THREE.Color(palette.zenith) },
+      uMidSky: { value: new THREE.Color(palette.midSky) },
+      uHorizon: { value: new THREE.Color(palette.horizon) },
+      uGround: { value: new THREE.Color(palette.ground) },
+      uSunCol: { value: new THREE.Color(palette.sunColor) },
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uSunDir;
+      uniform vec3 uZenith;
+      uniform vec3 uMidSky;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      uniform vec3 uSunCol;
+      varying vec3 vDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = d.y;
+        vec3 skyCol = mix(uHorizon, uMidSky, smoothstep(0.0, 0.24, max(0.0, h)));
+        skyCol = mix(skyCol, uZenith, smoothstep(0.18, 0.85, max(0.0, h)));
+        vec3 col = h >= 0.0
+          ? skyCol
+          : mix(uHorizon * 0.82, uGround, pow(clamp(-h, 0.0, 1.0), 0.45));
+
+        if (h > 0.01) {
+          vec2 uv = d.xz / (h + 0.18) * 1.15;
+          float n = vnoise(uv) * 0.55 + vnoise(uv * 2.3 + 7.1) * 0.30 + vnoise(uv * 4.8 + 13.7) * 0.15;
+          float cloud = smoothstep(0.56, 0.80, n) * smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.65, 0.98, h));
+          col = mix(col, mix(uSunCol, vec3(1.0), 0.45), cloud * 0.38);
+        }
+
+        float sunAmt = max(dot(d, uSunDir), 0.0);
+        col += uSunCol * pow(sunAmt, 12.0) * 0.42;
+        col += uSunCol * pow(sunAmt, 220.0) * 2.4;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+}
+
+// Procedural sky-dome IBL baked via PMREMGenerator for crisp clearcoat/metal/glass reflections
+function createSkyEnvMap(renderer, sunDir, palette) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(60, 24, 16);
+  const skyMat = createSkyMaterial(sunDir, palette);
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+  const rt = pmrem.fromScene(envScene, 0.025);
+  skyGeo.dispose();
+  skyMat.dispose();
+  pmrem.dispose();
+  return rt;
+}
 
 export function makeView(cv) {
-  const g = cv.getContext('2d');
-  let G = null, T = null, k = 1, ox = 0, oy = 0, tw = 20, W = 1, H = 1, dpr = 1, bg = null, skids = null;
-  let theme = null, envCache = [], trackArt = null, patterns = { asphalt: null, grass: null, gravel: null };
+  const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap; // honours shadow.radius for silky soft penumbras
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.04;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  const sunDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
+  const defaultSkyPal = SKY_PALETTES.lush;
+  scene.background = new THREE.Color(defaultSkyPal.horizon);
+  const horizonFog = new THREE.Fog(defaultSkyPal.horizon, 260, 1150);
+  scene.fog = null;
+
+  const envCache = new Map();
+  const getEnvRT = key => {
+    let rt = envCache.get(key);
+    if (!rt) {
+      rt = createSkyEnvMap(renderer, sunDir, SKY_PALETTES[key] || defaultSkyPal);
+      envCache.set(key, rt);
+    }
+    return rt;
+  };
+  scene.environment = getEnvRT('lush').texture;
+  scene.environmentIntensity = 0.55;
+
+  const skyMat = createSkyMaterial(sunDir, defaultSkyPal);
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 20), skyMat);
+  skyMesh.frustumCulled = false;
+  skyMesh.renderOrder = -1000;
+  scene.add(skyMesh);
+
+  // Golden-hour 3-point daylight rig aligned with SUN = { dx: 0.65, dy: 0.76 }
+  const hemi = new THREE.HemisphereLight(0x9acfff, 0x34482c, 0.52);
+  scene.add(hemi);
+
+  const sun = new THREE.DirectionalLight(0xffedd0, 3.1);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near = 25;
+  sun.shadow.camera.far = 145;
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.014;
+  sun.shadow.radius = 2.0;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  const rim = new THREE.DirectionalLight(0xaad0ff, 0.36);
+  rim.position.set(-70, 38, -60);
+  scene.add(rim);
+
+  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
+  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
+  let camMode = 'iso';
+  try {
+    const qCam = new URLSearchParams(location.search).get('cam');
+    if (qCam === 'ground') camMode = 'ground';
+    else if (qCam === 'top' || qCam === '2d') camMode = 'top';
+  } catch { }
+  let activeCamera = camMode === 'ground' ? perspCamera : camera;
+  let shadowExtent = 0;
+  const camOffset = new THREE.Vector3(
+    Math.sin(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST,
+    Math.sin(ELEVATION) * CAM_DIST,
+    Math.cos(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST
+  );
+
+  // Sibling 2D HUD overlay canvas (position tags, minimap, markers, floaters, overview LOD dots)
+  const hud = document.createElement('canvas');
+  hud.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;';
+  if (cv.parentElement) cv.parentElement.appendChild(hud);
+  const hg = hud.getContext('2d');
+
+  let G = null, T = null, W = 1, H = 1, dpr = 1;
+  let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
+  let trackObj = null, trackGroup = null;
+  let pitTeamKey = '';
+  let carMeshes = new Map(), carKind = null, lastCarL = 0;
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, truckMeshes = [];
+  const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
-  let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 }, drag = null, manualZoom = false;
-  let targetZoom = 1, focusX = 0, focusY = 0, focusInit = false, zoomAnchor = null;
-  let miniRect = null, lastCarL = 0, lastCarW = 1.8;
-  // honour the OS "reduce motion" setting: no screen shake or red flash
-  let calm = false; try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
+  let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
+  let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
+  let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
+  let drag = null, miniRect = null;
+  let calm = false;
+  try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
+
+  // Shared FX geometries & soft contact shadow
+  const fxGroup = new THREE.Group();
+  scene.add(fxGroup);
+
+  const skidGeo = new THREE.PlaneGeometry(1, 0.34);
+  skidGeo.rotateX(-Math.PI / 2);
+  const scorchGeo = new THREE.CircleGeometry(1, 14);
+  scorchGeo.rotateX(-Math.PI / 2);
+  const ringGeo = new THREE.RingGeometry(0.76, 1, 24);
+  ringGeo.rotateX(-Math.PI / 2);
+  const debrisGeo = new THREE.BoxGeometry(1, 0.38, 0.6);
+  const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
+  const sparkGeo = new THREE.BoxGeometry(0.14, 0.14, 0.65);
+  const shadowGeo = new THREE.PlaneGeometry(1.36, 0.86);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    gr.addColorStop(0, 'rgba(10,12,16,0.34)');
+    gr.addColorStop(0.65, 'rgba(10,12,16,0.14)');
+    gr.addColorStop(1, 'rgba(10,12,16,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const skidMat = new THREE.MeshBasicMaterial({
+    color: 0x0d0e11, transparent: true, opacity: 0.48, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const scorchMat = new THREE.MeshBasicMaterial({
+    color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+
+  const projVec = new THREE.Vector3();
+
+  function surfaceYAt(s, d = 0) {
+    return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
+  }
+  function elevAt(s) {
+    return trackObj && trackObj.elevAt ? trackObj.elevAt(s) : 0;
+  }
+  function bankAt(s) {
+    return trackObj && trackObj.bankAt ? trackObj.bankAt(s) : 0;
+  }
+  function toWorld(x, y, s = 0, d = 0) {
+    return { x: (x - cx0) * scale, y: surfaceYAt(s, d), z: (y - cy0) * scale };
+  }
+  function P(s, d = 0) {
+    if (!G) return { x: 0, y: 0, z: 0.06, a: 0 };
+    const q = pose(G, s, d);
+    const w = toWorld(q.x, q.y, s, d);
+    return { x: w.x, y: w.z, z: w.y, a: q.a };
+  }
+  function carWorldPose(c) {
+    if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
+      return { x: c.x, y: c.y, a: c.theta };
+    }
+    if (c.pitT > 0 && G && G.pit) return pose(G, G.pit.stalls[c.id % 10], G.pit.boxD ?? G.pit.laneD);
+    return G ? pose(G, c.s, c.d) : { x: 0, y: 0, a: 0 };
+  }
 
   function maxZoom() {
     const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
-    const carScreenAt1 = Math.max(0.05, carL * k);
-    const targetScreenL = 0.20 * Math.min(W, H);
-    return Math.max(18, Math.min(120, targetScreenL / carScreenAt1));
+    const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
+    const carPxAt1 = Math.max(0.08, (carL * scale) / worldPerPxAt1);
+    const wantPx = 0.16 * Math.min(W, H);
+    return Math.max(14, Math.min(90, wantPx / carPxAt1));
+  }
+
+  function wantFollowZoom() {
+    if (!G) return 3.2;
+    const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
+    const spanM = Math.max(120, Math.min(260, carL * 32));
+    const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
+    const desired = (W * worldPerPxAt1) / Math.max(1, spanM * scale);
+    return Math.max(2.2, Math.min(maxZoom(), desired));
+  }
+
+  function clampZoom(z) {
+    return Math.max(1, Math.min(maxZoom(), z));
   }
 
   function resetCam() {
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
-    cam.follow = false; cam.targetId = 0; manualZoom = false;
-    focusInit = false; zoomAnchor = null;
+    cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false; lookDirInit = false;
   }
+
   function setFollow(on) {
     const wasFollow = cam.follow;
     cam.follow = !!on;
     if (cam.follow && !wasFollow) {
-      focusX = W / 2 - cam.panX / cam.zoom;
-      focusY = H / 2 - cam.panY / cam.zoom;
+      focusX = cam.panX;
+      focusZ = cam.panY;
       focusInit = true;
     }
     if (cam.follow && !manualZoom) {
-      const want = G ? Math.max(2.0, Math.min(12, W / (120 * Math.max(0.01, k)))) : Math.max(2.6, Math.min(10, 48 / Math.max(1, tw)));
-      targetZoom = Math.max(targetZoom, Math.max(1, Math.min(maxZoom(), want)));
+      targetZoom = Math.max(targetZoom, wantFollowZoom());
       if (calm) cam.zoom = targetZoom;
     }
-    if (!cam.follow) focusInit = false;
+    if (!cam.follow) { focusInit = false; lookDirInit = false; }
   }
+
   function setTarget(id) { cam.targetId = id || 0; }
-  function cutTo(id) { if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; } setFollow(true); } // hard cut, like a TV director
-  function applyZoomStep(factor, anchor) {
+  function cutTo(id) {
+    if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; lookDirInit = false; }
+    setFollow(true);
+  }
+
+  function zoomBy(f) {
     manualZoom = true;
-    targetZoom = Math.max(1, Math.min(maxZoom(), targetZoom * factor));
-    zoomAnchor = anchor;
+    targetZoom = clampZoom(targetZoom * f);
     if (calm) {
-      const oldZ = cam.zoom;
       cam.zoom = targetZoom;
-      if (cam.follow && focusInit) {
-        const panBlend = Math.min(1, Math.max(0, (cam.zoom - 1) / 0.35));
-        cam.panX = (W / 2 - focusX) * cam.zoom * panBlend;
-        cam.panY = (H / 2 - focusY) * cam.zoom * panBlend;
-      } else if (!cam.follow) {
-        if (cam.zoom <= 1.01 && targetZoom <= 1.01) {
-          cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
-        } else if (oldZ > 0) {
-          const s = cam.zoom / oldZ;
-          cam.panX = anchor.mx - (anchor.mx - cam.panX) * s;
-          cam.panY = anchor.my - (anchor.my - cam.panY) * s;
-        }
-      }
+      if (!cam.follow && cam.zoom <= 1.01) { cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0; }
     }
   }
-  function zoomBy(f) { applyZoomStep(f, { mx: 0, my: 0 }); }
+
+  function screenToGroundOffset(dxPx, dyPx, zoom) {
+    const worldPerPx = (baseHalfH * 2) / Math.max(1, H * zoom);
+    if (camMode === 'top') return { wx: dxPx * worldPerPx, wz: dyPx * worldPerPx };
+    const cosA = Math.cos(AZIMUTH), sinA = Math.sin(AZIMUTH), sinE = Math.sin(ELEVATION);
+    const rx = cosA, rz = -sinA;
+    const fx = -sinA / sinE, fz = -cosA / sinE;
+    return {
+      wx: (dxPx * rx - dyPx * fx) * worldPerPx,
+      wz: (dxPx * rz - dyPx * fz) * worldPerPx,
+    };
+  }
+
   cv.addEventListener('wheel', e => {
     e.preventDefault();
-    const r = cv.getBoundingClientRect(), mx = e.clientX - r.left - W / 2, my = e.clientY - r.top - H / 2;
-    applyZoomStep(e.deltaY < 0 ? 1.18 : 1 / 1.18, { mx, my });
+    const prevTgt = targetZoom;
+    const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    manualZoom = true;
+    targetZoom = clampZoom(targetZoom * f);
+    if (!cam.follow && targetZoom > 1.01 && prevTgt > 0) {
+      // Gently pull pan toward cursor on manual zoom
+      const r = cv.getBoundingClientRect();
+      const mx = e.clientX - r.left - W / 2;
+      const my = e.clientY - r.top - H / 2;
+      const before = screenToGroundOffset(mx, my, prevTgt);
+      const after = screenToGroundOffset(mx, my, targetZoom);
+      cam.panX += before.wx - after.wx;
+      cam.panY += before.wz - after.wz;
+    }
   }, { passive: false });
+
   cv.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     if (miniRect && cam.zoom > 1.35 && G) {
@@ -89,14 +404,13 @@ export function makeView(cv) {
           if (d2 <= bestD2) { bestD2 = d2; bestDot = d; }
         }
         if (bestDot) {
-          cam.targetId = bestDot.id;
-          setFollow(true);
+          cutTo(bestDot.id);
         } else {
-          const wx = (px - miniRect.mox) / miniRect.mk;
-          const wy = (py - miniRect.moy) / miniRect.mk;
-          cam.follow = false; focusInit = false; targetZoom = cam.zoom;
-          cam.panX = (W / 2 - (wx * k + ox)) * cam.zoom;
-          cam.panY = (H / 2 - (wy * k + oy)) * cam.zoom;
+          const mx = (px - miniRect.mox) / miniRect.mk;
+          const my = (py - miniRect.moy) / miniRect.mk;
+          const w = toWorld(mx, my);
+          cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
+          cam.panX = w.x; cam.panY = w.z;
         }
         return;
       }
@@ -104,155 +418,328 @@ export function makeView(cv) {
     drag = { x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY };
     cv.setPointerCapture(e.pointerId);
   });
-  cv.addEventListener('pointermove', e => { if (!drag) return; cam.follow = false; focusInit = false; targetZoom = cam.zoom; cam.panX = drag.px + (e.clientX - drag.x); cam.panY = drag.py + (e.clientY - drag.y); });
+
+  cv.addEventListener('pointermove', e => {
+    if (!drag) return;
+    cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
+    const off = screenToGroundOffset(e.clientX - drag.x, e.clientY - drag.y, cam.zoom);
+    cam.panX = drag.px - off.wx;
+    cam.panY = drag.py - off.wz;
+  });
   cv.addEventListener('pointerup', () => { drag = null; });
   cv.addEventListener('dblclick', resetCam);
 
+  function clearFxGroup() {
+    for (const m of marks) fxGroup.remove(m.mesh);
+    for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
+    for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
+    for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
+    marks = []; debris = []; parts = []; rings = [];
+  }
+
   function resetFx() {
-    parts = []; debris = []; marks = []; rings = []; shake = 0; flashT = 0;
-    if (skids) skids.getContext('2d').clearRect(0, 0, skids.width, skids.height);
+    clearFxGroup();
+    shake = 0; flashT = 0;
   }
-  function setTrack(t) {
-    if (T !== t) {
-      T = t;
-      G = geo(t);
-      theme = themeFor(T);
-      envCache = buildEnvCache(T.env);
-      trackArt = buildTrackArt(G, T);
-      layout();
+
+  function clearCars() {
+    for (const entry of carMeshes.values()) {
+      scene.remove(entry.mesh);
+      disposeObject(entry.mesh);
+      if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
     }
+    carMeshes.clear();
+    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; }
+    if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
+    for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
+    truckMeshes = [];
   }
+
+  function setTrack(t) {
+    if (T === t) return;
+    T = t;
+    G = geo(t);
+    const [x0, y0, x1, y1] = G.bounds;
+    cx0 = (x0 + x1) / 2;
+    cy0 = (y0 + y1) / 2;
+    const span = Math.max(1, x1 - x0, y1 - y0);
+    scale = WORLD_SPAN / span;
+
+    if (trackGroup) { scene.remove(trackGroup); disposeObject(trackGroup); trackGroup = null; trackObj = null; }
+    pitTeamKey = '';
+    clearCars();
+    resetFx();
+
+    const theme = themeFor(T);
+    const skyKey = skyPaletteKey(T);
+    const skyPal = SKY_PALETTES[skyKey] || defaultSkyPal;
+    scene.background.setHex(skyPal.horizon);
+    horizonFog.color.setHex(skyPal.horizon);
+    scene.environment = getEnvRT(skyKey).texture;
+    skyMat.uniforms.uZenith.value.setHex(skyPal.zenith);
+    skyMat.uniforms.uMidSky.value.setHex(skyPal.midSky);
+    skyMat.uniforms.uHorizon.value.setHex(skyPal.horizon);
+    skyMat.uniforms.uGround.value.setHex(skyPal.ground);
+    skyMat.uniforms.uSunCol.value.setHex(skyPal.sunColor);
+
+    hemi.groundColor.set(theme.grass);
+    // Warm Mediterranean sun vs crisp afternoon sun
+    const isMed = T.id === 'monza' || T.id === 'monaco' || T.id === 'southgarda';
+    sun.color.setHex(isMed ? 0xffe4b5 : 0xffefd2);
+    sun.intensity = isMed ? 3.2 : 3.0;
+    hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
+    shadowExtent = 0;
+
+    trackObj = buildTrackScene(G, T, (x, y) => ({ x: (x - cx0) * scale, y: 0, z: (y - cy0) * scale }), scale);
+    trackGroup = trackObj.group || trackObj;
+    scene.add(trackGroup);
+    layout();
+  }
+
   function layout() {
     if (!G) return;
-    focusInit = false;
-    const fig = cv.parentElement;
-    W = Math.max(1, fig.clientWidth); H = Math.max(1, fig.clientHeight); dpr = Math.min(2, window.devicePixelRatio || 1);
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    patterns = makePatterns(g);
-    const [x0, y0, x1, y1] = G.bounds, m = G.hw * 4.4;
-    k = Math.min((W - 16) / (x1 - x0 + 2 * m), (H - 16) / (y1 - y0 + 2 * m));
-    ox = (W - (x1 - x0) * k) / 2 - x0 * k; oy = (H - (y1 - y0) * k) / 2 - y0 * k;
-    tw = 2 * G.hw * k;
-    bg = document.createElement('canvas'); bg.width = cv.width; bg.height = cv.height;
-    const bgCtx = bg.getContext('2d'); bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0); paint(bgCtx, 1, null);
-    skids = document.createElement('canvas'); skids.width = cv.width; skids.height = cv.height;
-    const sg = skids.getContext('2d'); for (const mk of marks) paintMark(sg, mk, true);
+    focusInit = false; lookDirInit = false;
+    const fig = cv.parentElement || cv;
+    W = Math.max(1, fig.clientWidth);
+    H = Math.max(1, fig.clientHeight);
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(W, H, false);
+    hud.width = Math.round(W * dpr);
+    hud.height = Math.round(H * dpr);
+
+    const [x0, y0, x1, y1] = G.bounds;
+    const pad = G.hw * scale * 4.5;
+    const ww = (x1 - x0) * scale + pad;
+    const wh = (y1 - y0) * scale + pad;
+    const aspect = W / H;
+    const projW = camMode === 'top' ? ww : ww * Math.cos(AZIMUTH) + wh * Math.sin(AZIMUTH);
+    const projH = camMode === 'top' ? wh : (ww * Math.sin(AZIMUTH) + wh * Math.cos(AZIMUTH)) * Math.sin(ELEVATION);
+    baseHalfH = Math.max(projH / 2, projW / (2 * aspect)) * 1.06;
   }
-  const P = (s, d) => { const q = pose(G, s, d); return { x: q.x * k + ox, y: q.y * k + oy, a: q.a }; };
-  const pitD = () => G.pitSide * G.hw * 2.2;
-  function pitXY(slot) { const s = (-.5 + slot / 9) * G.hw * 22; return P(s, pitD()); }
-  function paint(ctx, zoom = 1, viewRect = null, showDrs = false) {
-    const street = T.type === 'street';
-    ctx.fillStyle = theme.bg;
-    ctx.fillRect(0, 0, W, H);
-    if (street) {
-      ctx.fillStyle = theme.stripe;
-      for (let x = 6; x < W; x += 54) for (let y = 6; y < H; y += 42) ctx.fillRect(x, y, 44, 32);
-    } else {
-      ctx.fillStyle = theme.stripe;
-      for (let x = -H; x < W; x += 40) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 20, 0); ctx.lineTo(x + 20 + H, H); ctx.lineTo(x + H, H); ctx.fill();
-      }
-      if (patterns.grass) {
-        ctx.save();
-        ctx.globalAlpha = 0.25;
-        ctx.fillStyle = patterns.grass;
-        ctx.fillRect(0, 0, W, H);
-        ctx.restore();
-      }
+
+  function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke') {
+    if (parts.length >= 260) {
+      const old = parts.shift();
+      fxGroup.remove(old.mesh);
+      old.mesh.material.dispose();
     }
-    paintEnv(ctx, envCache, theme, patterns, k, ox, oy, zoom, viewRect);
-    paintTrack(ctx, G, T, trackArt, theme, patterns, k, ox, oy, tw, zoom, viewRect, showDrs);
+    const isSpark = kind === 'spark';
+    const isFire = kind === 'fire';
+    const mat = new THREE.MeshBasicMaterial({
+      color: col,
+      transparent: true,
+      opacity: isSpark ? 0.95 : isFire ? 0.85 : 0.44,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(isSpark ? sparkGeo : smokeGeo, mat);
+    const w = toWorld(wx, wy, s, 0);
+    const sz = Math.max(0.06, rMeters * scale * (isSpark ? 1.5 : 1.9));
+    mesh.position.set(w.x, w.y + sz * 0.5, w.z);
+    mesh.scale.setScalar(sz);
+    if (isSpark) mesh.lookAt(w.x + vx * scale, w.y + 0.25, w.z + vy * scale);
+    fxGroup.add(mesh);
+    parts.push({
+      mesh, groundY: w.y + 0.05,
+      vx: vx * scale, vy: isFire ? 2.8 : isSpark ? 2.4 : 1.15, vz: vy * scale,
+      s: sz, t: 0, life, kind,
+    });
   }
-  const GLOW = { DRS: '#35c27a', OT: '#8b7bff', P2P: '#ff4f4f', HYB: '#f5c518', DRAFT: 'rgba(255,255,255,.5)' };
-  function emit(wx, wy, vx, vy, r, col, life, kind = 'smoke') {
-    if (parts.length > 260) parts.shift();
-    parts.push({ wx, wy, vx, vy, r, col, t: 0, life, kind });
-  }
-  function paintMark(sg, m, useDpr = true) {
-    sg.save();
-    if (useDpr) sg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const q = Number.isFinite(m.wx) && Number.isFinite(m.wy) ? { x: m.wx * k + ox, y: m.wy * k + oy } : P(m.s, m.d);
-    if (m.kind === 'skid') {
-      const w = m.w * k, len = m.len * k;
-      const nx = -Math.sin(m.a) * w, ny = Math.cos(m.a) * w, dx = Math.cos(m.a) * len, dy = Math.sin(m.a) * len;
-      sg.strokeStyle = m.col; sg.lineWidth = Math.max(useDpr ? 1.2 : 0.7 / cam.zoom, Math.min(tw * .07, (lastCarW * 0.22) * k)); sg.lineCap = 'round';
-      for (const sgn of [-1, 1]) { sg.beginPath(); sg.moveTo(q.x + nx * sgn - dx, q.y + ny * sgn - dy); sg.lineTo(q.x + nx * sgn + dx, q.y + ny * sgn + dy); sg.stroke(); }
-    } else {
-      const rad = Math.max(useDpr ? 4 : 2 / cam.zoom, m.r * k);
-      const gr = sg.createRadialGradient(q.x, q.y, 1, q.x, q.y, rad);
-      gr.addColorStop(0, 'rgba(10,10,10,.75)'); gr.addColorStop(1, 'rgba(10,10,10,0)');
-      sg.fillStyle = gr; ell(sg, q.x, q.y, rad, rad); sg.fill();
-    }
-    sg.restore();
-  }
+
   function addMark(m) {
-    if (marks.length >= 600) marks.shift();
-    marks.push(m);
-    if (skids) paintMark(skids.getContext('2d'), m, true);
-  }
-  function skidMark(s, d, a, w, col, len) { addMark({ kind: 'skid', s, d, a, w, col, len }); }
-  function skidMarkWorld(wx, wy, a, w, col, len) { addMark({ kind: 'skid', wx, wy, a, w, col, len }); }
-  function scorchMark(s, d, r) { addMark({ kind: 'scorch', s, d, r }); }
-  // every car is a physics body now (pit lane included); track pose is only a fallback
-  function carWorldPose(c) {
-    return Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) ? { x: c.x, y: c.y, a: c.theta } : pose(G, c.s, c.d);
-  }
-  function addDebris(wx, wy, vx, vy, kind, col, carW) {
-    let w, h;
-    if (kind === 'rubber') {
-      w = carW * (0.08 + Math.random() * 0.06);
-      h = carW * (0.05 + Math.random() * 0.04);
-    } else if (kind === 'carbon') {
-      w = carW * (0.14 + Math.random() * 0.14);
-      h = carW * (0.05 + Math.random() * 0.05);
-    } else {
-      w = carW * (0.16 + Math.random() * 0.16);
-      h = carW * (0.07 + Math.random() * 0.06);
+    if (marks.length >= 900) {
+      const old = marks.shift();
+      fxGroup.remove(old.mesh);
     }
-    debris.push({ wx, wy, vx, vy, ang: Math.random() * 6.28, va: (Math.random() - .5) * 12, col, kind, w, h, t: 0 });
+    const hasXY = Number.isFinite(m.wx) && Number.isFinite(m.wy);
+    const q = hasXY ? { x: m.wx, y: m.wy, a: m.a } : pose(G, m.s, m.d);
+    const w = toWorld(q.x, q.y, m.s || 0, m.d || 0);
+    let mesh;
+    if (m.kind === 'skid') {
+      mesh = new THREE.Mesh(skidGeo, skidMat);
+      mesh.rotation.y = -(m.a ?? q.a);
+      mesh.scale.set(Math.max(0.14, m.len * scale * 1.9), 1, Math.max(0.07, m.w * scale * 1.4));
+      mesh.position.set(w.x, w.y + 0.003, w.z);
+      mesh.renderOrder = 16;
+    } else {
+      mesh = new THREE.Mesh(scorchGeo, scorchMat);
+      mesh.scale.setScalar(Math.max(0.22, m.r * scale));
+      mesh.position.set(w.x, w.y + 0.0032, w.z);
+      mesh.renderOrder = 16;
+    }
+    fxGroup.add(mesh);
+    marks.push({ mesh });
   }
+
+  function spawnRing(wx, wy, s, maxR, col, life) {
+    const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(ringGeo, mat);
+    const w = toWorld(wx, wy, s, 0);
+    mesh.position.set(w.x, w.y + 0.08, w.z);
+    fxGroup.add(mesh);
+    rings.push({ mesh, maxR: Math.max(0.35, maxR * scale), t: 0, life });
+  }
+
+  function spawnDebris(wx, wy, s, vx, vz, kind, col, carW) {
+    if (debris.length >= 90) {
+      const old = debris.shift();
+      fxGroup.remove(old.mesh);
+      old.mesh.material.dispose();
+    }
+    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' ? 0.35 : 0.2 });
+    const mesh = new THREE.Mesh(debrisGeo, mat);
+    const w = toWorld(wx, wy, s, 0);
+    const sz = Math.max(0.05, carW * scale * (kind === 'rubber' ? 0.14 : 0.24));
+    mesh.scale.set(sz * 1.2, sz * 0.65, sz * 0.85);
+    mesh.position.set(w.x, w.y + 0.16, w.z);
+    mesh.castShadow = true;
+    fxGroup.add(mesh);
+    debris.push({
+      mesh, groundY: w.y + sz * 0.25,
+      vx: vx * scale, vy: 1.8 + Math.random() * 2.8, vz: vz * scale,
+      rx: (Math.random() - 0.5) * 14, ry: (Math.random() - 0.5) * 14, rz: (Math.random() - 0.5) * 14,
+      t: 0,
+    });
+  }
+
   function onEvents(evs, R) {
     if (!G || !R) return;
-    const u = G.hw, carW = R.W || R.L * 0.4;
+    const u = G.hw, carW = R.W || R.L * 0.42;
     for (const e of evs) {
       if (e.type === 'lockup') {
-        const q = pose(G, e.s, e.d);
-        skidMark(e.s, e.d, q.a + e.c.yaw, R.L * .18, 'rgba(12,12,12,.65)', R.L * .45);
-        for (let i = 0; i < 4; i++) emit(q.x, q.y, (Math.random() - .5) * u * 1.1, (Math.random() - .5) * u * 1.1, carW * (.14 + Math.random() * .10), 'rgba(235,235,235,.32)', .75);
+        const c = e.c;
+        const wq = c ? carWorldPose(c) : pose(G, e.s, e.d);
+        const ang = Number.isFinite(c?.theta) ? wq.a : wq.a + (c?.yaw || 0);
+        const lf = R.veh ? R.veh.lf : R.L * 0.30;
+        const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
+        const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const anyLock = !!(c?.wheelLock?.[0] || c?.wheelLock?.[1]);
+        for (let i = 0; i < 2; i++) {
+          if (c?.cornerDmg?.[i]?.detached) continue;
+          if (anyLock && !c.wheelLock[i]) continue;
+          const ly = i === 0 ? halfT : -halfT;
+          const wx = wq.x + cosA * lf - sinA * ly;
+          const wy = wq.y + sinA * lf + cosA * ly;
+          const vWx = (c?.vx || 0) - (c?.omega || 0) * (wy - wq.y);
+          const vWy = (c?.vy || 0) + (c?.omega || 0) * (wx - wq.x);
+          const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
+          addMark({ kind: 'skid', wx, wy, s: e.s, d: e.d, a: skidAng, w: Math.max(0.24, carW * 0.17), len: R.L * 0.45 });
+          for (let k = 0; k < 2; k++) {
+            emit(wx, wy, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.18 + Math.random() * 0.12), 0xf0f2f5, 0.72, 'smoke');
+          }
+        }
       } else if (e.type === 'rub') {
         const q = pose(G, e.s, e.d);
-        for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, sp = u * (2.5 + Math.random() * 4); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, carW * .04, '#ffd24d', .22, 'spark'); }
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.5 + Math.random() * 4);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffd24d, 0.24, 'spark');
+        }
       } else if (e.type === 'contact') {
         const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me, sh = e.tier === 'shunt';
-        if (e.sev > .35) rings.push({ wx: q.x, wy: q.y, maxR: R.L * (1.6 + e.sev * (sh ? 1.1 : .7)), col: mine ? '#ff4f4f' : '#ffd24d', t: 0, life: .35 });
-        for (let i = 0; i < (sh ? 14 : 10); i++) { const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, carW * .05, '#ffd24d', .32, 'spark'); }
+        if (e.sev > 0.35) spawnRing(q.x, q.y, e.b.s, R.L * (1.6 + e.sev * (sh ? 1.1 : 0.7)), mine ? 0xff4f4f : 0xffd24d, 0.35);
+        for (let i = 0; i < (sh ? 14 : 10); i++) {
+          const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6);
+          emit(q.x, q.y, e.b.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.09, 0xffd24d, 0.32, 'spark');
+        }
         for (let i = 0; i < (sh ? 7 : 4); i++) {
           const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2);
           const dk = i % 3 === 0 ? 'rubber' : i % 2 ? 'body' : 'carbon';
           const col = dk === 'rubber' ? '#141414' : dk === 'carbon' ? '#1a1d22' : e.b.c1;
-          addDebris(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
+          spawnDebris(q.x, q.y, e.b.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
         }
-        if (mine) { shake = Math.max(shake, sh ? 9 : 6); flashT = sh ? .3 : .2; } else if (e.sev > .6) shake = Math.max(shake, sh ? 5 : 3);
+        if (mine) { shake = Math.max(shake, sh ? 9 : 6); flashT = sh ? 0.3 : 0.2; } else if (e.sev > 0.6) shake = Math.max(shake, sh ? 5 : 3);
       } else if (e.type === 'wall') {
         const q = pose(G, e.s, e.d);
-        rings.push({ wx: q.x, wy: q.y, maxR: R.L * (e.fire > .4 ? 2.8 : 2.0), col: e.fire > .4 ? '#ff551a' : '#ffae33', t: 0, life: .38 });
-        for (let i = 0; i < 16; i++) { const a = Math.random() * 6.28, sp = u * (4 + Math.random() * 7); emit(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, carW * .06, '#ffae33', .35, 'spark'); }
+        spawnRing(q.x, q.y, e.s, R.L * (e.fire > 0.4 ? 2.8 : 2.0), e.fire > 0.4 ? 0xff551a : 0xffae33, 0.38);
+        for (let i = 0; i < 16; i++) {
+          const a = Math.random() * 6.28, sp = u * (4 + Math.random() * 7);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.1, 0xffae33, 0.35, 'spark');
+        }
         for (let i = 0; i < 7; i++) {
           const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8);
           const dk = i % 3 === 0 ? 'carbon' : i % 4 === 1 ? 'rubber' : 'body';
           const col = dk === 'rubber' ? '#141414' : dk === 'carbon' ? '#1a1d22' : (i % 2 ? e.c.c1 : e.c.c2);
-          addDebris(q.x, q.y, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
         }
-        if (e.fire > .4) {
-          scorchMark(e.s, e.d, R.L * .9);
-          for (let i = 0; i < 8; i++) emit(q.x + (Math.random() - .5) * u * .4, q.y + (Math.random() - .5) * u * .4, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * (.45 + Math.random() * .4), i < 3 ? '#fff3a1' : '#ff6a1a', .42, 'fire');
+        if (e.fire > 0.4) {
+          addMark({ kind: 'scorch', s: e.s, d: e.d, r: R.L * 0.9 });
+          for (let i = 0; i < 8; i++) {
+            emit(q.x + (Math.random() - 0.5) * u * 0.4, q.y + (Math.random() - 0.5) * u * 0.4, e.s,
+              (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8,
+              carW * (0.4 + Math.random() * 0.35), i < 3 ? 0xfff3a1 : 0xff6a1a, 0.42, 'fire');
+          }
         }
-        if (e.c.me) { shake = Math.max(shake, 9.5); flashT = .35; } else if (e.imp > .45) shake = Math.max(shake, 4.5);
+        if (e.c.me) { shake = Math.max(shake, 9.5); flashT = 0.35; } else if (e.imp > 0.45) shake = Math.max(shake, 4.5);
+      } else if (e.type === 'landing') {
+        const q = pose(G, e.s, e.d);
+        const imp = Math.min(2.5, (e.imp || 1) * 0.35);
+        const nSparks = e.bottom ? 16 : 10;
+        for (let i = 0; i < nSparks; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.2 + Math.random() * 4.0) * imp;
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, e.bottom ? 0xffe066 : 0xffd24d, 0.28, 'spark');
+        }
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (0.8 + Math.random() * 1.8) * imp;
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * (0.28 + Math.random() * 0.16), 0xd8d2c5, 0.65, 'smoke');
+        }
+      } else if (e.type === 'aeroLoss') {
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 4.2);
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'carbon', '#1a1d22', carW);
+        }
+      } else if (e.type === 'interlock') {
+        const q = pose(G, e.s, e.d);
+        if (e.launched) spawnRing(q.x, q.y, e.s, R.L * 2.2, 0xff7043, 0.38);
+        for (let i = 0; i < 12; i++) {
+          const a = Math.random() * 6.28, sp = u * (3.2 + Math.random() * 5.5);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.09, 0xffd24d, 0.30, 'spark');
+        }
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8);
+          const dk = i % 2 === 0 ? 'rubber' : 'carbon';
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'rubber' ? '#141414' : '#1a1d22', carW);
+        }
+      } else if (e.type === 'wheelRub') {
+        const q = pose(G, e.s, e.d);
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.6);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.075, 0xffe066, 0.22, 'spark');
+        }
+        for (let i = 0; i < 3; i++) {
+          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.18, 0x26282c, 0.42, 'smoke');
+        }
       }
     }
   }
-  function drawMinimap(R) {
+
+  function projectTo2D(wx, wy, wz) {
+    projVec.set(wx, wy, wz).project(activeCamera);
+    return {
+      x: (projVec.x * 0.5 + 0.5) * W,
+      y: (-projVec.y * 0.5 + 0.5) * H,
+      vis: projVec.z >= -1 && projVec.z <= 1,
+    };
+  }
+
+  function updateDynamicShadows(targetX, targetZ, halfW, halfH) {
+    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048);
+    shadowExtent = sh.extent;
+    sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
+    sun.position.set(sh.snapX + sunDir.x * 85, sh.snapY + sunDir.y * 85, sh.snapZ + sunDir.z * 85);
+    sun.shadow.camera.left = -sh.extent;
+    sun.shadow.camera.right = sh.extent;
+    sun.shadow.camera.top = sh.extent;
+    sun.shadow.camera.bottom = -sh.extent;
+    sun.shadow.bias = sh.bias;
+    sun.shadow.normalBias = sh.normalBias;
+    sun.shadow.radius = sh.radius;
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
+  }
+
+  function drawMinimap(R, targetX, targetZ, halfW, halfH) {
     const mw = Math.min(170, Math.round(W * 0.26));
     const mh = Math.round(mw * 115 / 170);
     const mx0 = 12, my0 = H - mh - 12;
@@ -260,50 +747,51 @@ export function makeView(cv) {
     const mk = Math.min((mw - 16) / Math.max(1, bx1 - bx0), (mh - 16) / Math.max(1, by1 - by0));
     const mox = mx0 + (mw - (bx1 - bx0) * mk) / 2 - bx0 * mk;
     const moy = my0 + (mh - (by1 - by0) * mk) / 2 - by0 * mk;
-    g.save();
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = 'rgba(15,18,22,.72)';
-    g.strokeStyle = 'rgba(255,255,255,.16)';
-    g.lineWidth = 1;
-    rr(g, mx0, my0, mw, mh, 8);
-    g.fill();
-    g.stroke();
-    // Circuit outline
-    g.strokeStyle = 'rgba(220,225,232,.55)';
-    g.lineWidth = 2;
-    g.beginPath();
+
+    hg.save();
+    hg.fillStyle = 'rgba(15,18,22,.78)';
+    hg.strokeStyle = 'rgba(255,255,255,.18)';
+    hg.lineWidth = 1;
+    rr(hg, mx0, my0, mw, mh, 8);
+    hg.fill();
+    hg.stroke();
+
+    // Circuit loop
+    hg.strokeStyle = 'rgba(220,226,234,.62)';
+    hg.lineWidth = 2;
+    hg.beginPath();
     for (let i = 0; i < G.N; i++) {
       const px = G.cx[i] * mk + mox, py = G.cy[i] * mk + moy;
-      i ? g.lineTo(px, py) : g.moveTo(px, py);
+      i ? hg.lineTo(px, py) : hg.moveTo(px, py);
     }
-    g.closePath();
-    g.stroke();
+    hg.closePath();
+    hg.stroke();
+
     // Start tick
     const s0 = pose(G, 0, 0);
-    g.strokeStyle = '#ffffff';
-    g.lineWidth = 1.5;
-    g.beginPath();
-    g.moveTo(s0.x * mk + mox - Math.sin(s0.a) * 4, s0.y * mk + moy + Math.cos(s0.a) * 4);
-    g.lineTo(s0.x * mk + mox + Math.sin(s0.a) * 4, s0.y * mk + moy - Math.cos(s0.a) * 4);
-    g.stroke();
-    // Current viewport box
-    const cx0 = (-W / 2 - cam.panX) / cam.zoom + W / 2;
-    const cx1 = (W / 2 - cam.panX) / cam.zoom + W / 2;
-    const cy0 = (-H / 2 - cam.panY) / cam.zoom + H / 2;
-    const cy1 = (H / 2 - cam.panY) / cam.zoom + H / 2;
-    const vx0 = ((cx0 - ox) / k) * mk + mox, vy0 = ((cy0 - oy) / k) * mk + moy;
-    const vx1 = ((cx1 - ox) / k) * mk + mox, vy1 = ((cy1 - oy) / k) * mk + moy;
-    g.strokeStyle = 'rgba(255,255,255,.5)';
-    g.lineWidth = 1;
-    g.strokeRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+    hg.strokeStyle = '#ffffff';
+    hg.lineWidth = 1.5;
+    hg.beginPath();
+    hg.moveTo(s0.x * mk + mox - Math.sin(s0.a) * 4, s0.y * mk + moy + Math.cos(s0.a) * 4);
+    hg.lineTo(s0.x * mk + mox + Math.sin(s0.a) * 4, s0.y * mk + moy - Math.cos(s0.a) * 4);
+    hg.stroke();
+
+    // Camera viewport footprint box
+    const camMX = targetX / scale + cx0, camMY = targetZ / scale + cy0;
+    const vwM = (halfW * 2) / scale, vhM = (halfH * 2 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) / scale;
+    hg.strokeStyle = 'rgba(255,255,255,.45)';
+    hg.lineWidth = 1;
+    hg.strokeRect((camMX - vwM / 2) * mk + mox, (camMY - vhM / 2) * mk + moy, vwM * mk, vhM * mk);
+
     // Safety car dot
-    if (R.sc > 0 && R.scLead) {
-      const sq = pose(G, R.scLead.s + R.L * 2.2, R.scLead.d);
-      g.fillStyle = '#f5c518';
-      ell(g, sq.x * mk + mox, sq.y * mk + moy, 2.5, 2.5);
-      g.fill();
+    if (R.sc > 0 && (R.scCar || R.scLead)) {
+      const sq = R.scCar ? { x: R.scCar.x, y: R.scCar.y } : pose(G, R.scLead.s + R.L * 2.2, R.scLead.d);
+      hg.fillStyle = '#f5c518';
+      ell(hg, sq.x * mk + mox, sq.y * mk + moy, 2.5, 2.5);
+      hg.fill();
     }
-    // Colored car dots (player on top)
+
+    // Car dots
     const dots = [];
     const sorted = [...R.cars].sort((a, b) => (a.me - b.me) || (a.id === cam.targetId ? 1 : 0));
     for (const c of sorted) {
@@ -311,18 +799,19 @@ export function makeView(cv) {
       const dx = wq.x * mk + mox, dy = wq.y * mk + moy;
       dots.push({ id: c.id, x: dx, y: dy });
       const rad = c.me ? 3.5 : 2.3;
-      g.fillStyle = c.c1 || '#fff';
-      ell(g, dx, dy, rad, rad);
-      g.fill();
+      hg.fillStyle = c.c1 || '#fff';
+      ell(hg, dx, dy, rad, rad);
+      hg.fill();
       if (c.me || c.id === cam.targetId) {
-        g.strokeStyle = c.me ? '#fff' : '#f5c518';
-        g.lineWidth = 1.2;
-        g.stroke();
+        hg.strokeStyle = c.me ? '#fff' : '#f5c518';
+        hg.lineWidth = 1.2;
+        hg.stroke();
       }
     }
     miniRect = { x: mx0, y: my0, w: mw, h: mh, mk, mox, moy, dots };
-    g.restore();
+    hg.restore();
   }
+
   function drawPositionTags(R, tgt) {
     const ranked = [...R.cars].sort((a, b) => (a.out - b.out) || (b.p - a.p));
     const rankOf = new Map();
@@ -330,87 +819,118 @@ export function makeView(cv) {
     const refCar = tgt || R.cars.find(c => c.me) || R.cars[0];
     const refPos = carWorldPose(refCar);
     const placed = [];
-    g.save();
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.font = '700 10px "Titillium Web",sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
+
+    hg.save();
+    hg.font = '700 10px "Titillium Web",sans-serif';
+    hg.textAlign = 'center';
+    hg.textBaseline = 'middle';
     for (const c of ranked) {
       if (c.out && !c.me && c.id !== cam.targetId) continue;
       const wq = carWorldPose(c);
       const dist = Math.hypot(wq.x - refPos.x, wq.y - refPos.y);
-      if (!c.me && c.id !== cam.targetId && dist > 22) continue;
-      const sx = ((wq.x * k + ox) - W / 2) * cam.zoom + W / 2 + cam.panX;
-      const tagOffset = Math.min(36, Math.max(16, (R.L || 4.8) * k * cam.zoom * 0.55 + 10));
-      let sy = ((wq.y * k + oy) - H / 2) * cam.zoom + H / 2 + cam.panY - tagOffset;
-      if (sx < 20 || sx > W - 20 || sy < 14 || sy > H - 14) continue;
+      if (!c.me && c.id !== cam.targetId && dist > 35) continue;
+      const w = toWorld(wq.x, wq.y, c.s, c.d);
+      const sp = projectTo2D(w.x, w.y + Math.max(0.25, (R.L || 4.8) * scale * 0.45), w.z);
+      if (!sp.vis || sp.x < 24 || sp.x > W - 24 || sp.y < 18 || sp.y > H - 18) continue;
+      let sy = sp.y - 16;
       const label = c.me ? `P${rankOf.get(c.id)} · YOU` : `P${rankOf.get(c.id)}`;
-      const pw = g.measureText(label).width + 10, ph = 16;
+      const pw = hg.measureText(label).width + 10, ph = 16;
       for (const b of placed) {
-        if (Math.abs(sx - b.x) < (pw + b.w) / 2 + 2 && Math.abs(sy - b.y) < ph + 2) sy = b.y - ph - 3;
+        if (Math.abs(sp.x - b.x) < (pw + b.w) / 2 + 2 && Math.abs(sy - b.y) < ph + 2) sy = b.y - ph - 3;
       }
-      placed.push({ x: sx, y: sy, w: pw });
-      g.fillStyle = c.me ? 'rgba(20,24,30,.88)' : 'rgba(15,18,22,.72)';
-      g.strokeStyle = c.me ? '#ffffff' : (c.id === cam.targetId ? '#f5c518' : 'rgba(255,255,255,.22)');
-      g.lineWidth = 1;
-      rr(g, sx - pw / 2, sy - ph / 2, pw, ph, 4);
-      g.fill();
-      g.stroke();
-      g.fillStyle = c.me ? '#ffffff' : '#e0e4ec';
-      g.fillText(label, sx, sy + 0.5);
+      placed.push({ x: sp.x, y: sy, w: pw });
+      hg.fillStyle = c.me ? 'rgba(20,24,30,.88)' : 'rgba(15,18,22,.74)';
+      hg.strokeStyle = c.me ? '#ffffff' : (c.id === cam.targetId ? '#f5c518' : 'rgba(255,255,255,.22)');
+      hg.lineWidth = 1;
+      rr(hg, sp.x - pw / 2, sy - ph / 2, pw, ph, 4);
+      hg.fill();
+      hg.stroke();
+      hg.fillStyle = c.me ? '#ffffff' : '#e0e4ec';
+      hg.fillText(label, sp.x, sy + 0.5);
     }
-    g.restore();
+    hg.restore();
   }
-  function draw(R, kind, floaters, dt = .016) {
+
+  function draw(R, kind, floaters, dt = 0.016) {
     fxT += dt;
     if (R?.L) lastCarL = R.L;
-    if (R?.W) lastCarW = R.W;
     if (calm) { shake = 0; flashT = 0; }
     if (shake > 0) shake = Math.max(0, shake - dt * 22);
     if (flashT > 0) flashT = Math.max(0, flashT - dt);
-    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+
+    if (trackObj && trackObj.update) trackObj.update(fxT);
+    // Sync 3D gantry start lights with HUD start lights when counting down
+    if (trackObj && trackObj.setStartLights && ovLights) {
+      const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
+      trackObj.setStartLights(lit);
+    }
+    if (R && trackObj) {
+      const key = R.cars.map(c => c.c1 + c.c2).join('|');
+      if (key !== pitTeamKey && trackObj.setPitTeams) {
+        trackObj.setPitTeams(R.cars);
+        pitTeamKey = key;
+      }
+      if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
+    }
+
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     if (cam.follow && tgt && G) {
       const wq = carWorldPose(tgt);
-      const mq = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
-      const ang = mq.a;
+      const w = toWorld(wq.x, wq.y, tgt.s, tgt.d);
       const spdFrac = Math.min(1, (tgt.v || 0) / Math.max(1, R.k || 50));
-      const mz = maxZoom();
       if (!manualZoom) {
-        const baseZoom = Math.max(2.0, Math.min(12, W / (120 * Math.max(0.01, k))));
-        targetZoom = Math.max(1, Math.min(mz, baseZoom * (1.10 - 0.22 * spdFrac)));
+        targetZoom = clampZoom(wantFollowZoom() * (1.08 - 0.20 * spdFrac));
       }
       const zoomScale = Math.min(1, 3.5 / Math.max(1, cam.zoom));
-      let aheadM = (8 + 26 * spdFrac) * (T.type === 'kart' ? 0.55 : 1) * zoomScale;
+      let aheadM = (7 + 22 * spdFrac) * (T.type === 'kart' ? 0.5 : 1) * zoomScale;
       const slideT = tgt.spinT > 0 ? 1 : Math.min(1, Math.max(0, (Math.abs(tgt.beta || 0) - 0.15) / 0.25));
       aheadM *= 1 - 0.65 * slideT;
-      const ax = Math.cos(ang) * aheadM * k, ay = Math.sin(ang) * aheadM * k;
-      const wantFX = mq.x + ax, wantFY = mq.y + ay;
-      if (!focusInit) {
-        focusX = wantFX; focusY = wantFY; focusInit = true;
-      } else {
-        const af = calm ? 1 : 1 - Math.exp(-Math.min(14, 10 + cam.zoom * 0.08) * dt);
-        focusX += (wantFX - focusX) * af;
-        focusY += (wantFY - focusY) * af;
+      const trkA = pose(G, tgt.s, tgt.d).a;
+      const trkX = Math.cos(trkA), trkY = Math.sin(trkA);
+      let dirX = trkX, dirZ = trkY;
+      const vMag = Math.hypot(tgt.vx || 0, tgt.vy || 0);
+      if (vMag > 2.5 && !(tgt.spinT > 0)) {
+        const vxU = tgt.vx / vMag, vyU = tgt.vy / vMag;
+        const fwdAlign = vxU * trkX + vyU * trkY;
+        const velW = Math.min(1, Math.max(0, (vMag - 2.5) / 5.0)) * Math.min(1, Math.max(0, fwdAlign));
+        if (velW > 0) {
+          const bx = trkX + (vxU - trkX) * velW;
+          const bz = trkY + (vyU - trkY) * velW;
+          const bLen = Math.hypot(bx, bz);
+          if (bLen > 1e-4) { dirX = bx / bLen; dirZ = bz / bLen; }
+        }
       }
-      const az = calm ? 1 : 1 - Math.exp(-(manualZoom ? 12 : 2.5) * dt);
-      cam.zoom += (targetZoom - cam.zoom) * az;
-      if (Math.abs(targetZoom - cam.zoom) < 0.001) cam.zoom = targetZoom;
-      cam.zoom = Math.max(1, Math.min(mz, cam.zoom));
+      if (!lookDirInit) {
+        lookDirX = dirX; lookDirZ = dirZ; lookDirInit = true;
+      } else {
+        const ldF = calm ? 1 : 1 - Math.exp(-6 * dt);
+        lookDirX += (dirX - lookDirX) * ldF;
+        lookDirZ += (dirZ - lookDirZ) * ldF;
+        const ldLen = Math.hypot(lookDirX, lookDirZ);
+        if (ldLen > 1e-4) { lookDirX /= ldLen; lookDirZ /= ldLen; }
+        else { lookDirX = dirX; lookDirZ = dirZ; }
+      }
+      const wantX = w.x + lookDirX * aheadM * scale;
+      const wantZ = w.z + lookDirZ * aheadM * scale;
+      if (!focusInit) {
+        focusX = wantX; focusZ = wantZ; focusInit = true;
+      } else {
+        const af = calm ? 1 : 1 - Math.exp(-Math.min(14, 9 + cam.zoom * 0.08) * dt);
+        focusX += (wantX - focusX) * af;
+        focusZ += (wantZ - focusZ) * af;
+      }
+      const az = calm ? 1 : 1 - Math.exp(-(manualZoom ? 12 : 2.8) * dt);
+      cam.zoom = clampZoom(cam.zoom + (targetZoom - cam.zoom) * az);
+      if (Math.abs(targetZoom - cam.zoom) < 0.002) cam.zoom = targetZoom;
       const panBlend = Math.min(1, Math.max(0, (cam.zoom - 1) / 0.35));
-      cam.panX = (W / 2 - focusX) * cam.zoom * panBlend;
-      cam.panY = (H / 2 - focusY) * cam.zoom * panBlend;
+      cam.panX = focusX * panBlend;
+      cam.panY = focusZ * panBlend;
     } else if (!cam.follow) {
       if (Math.abs(targetZoom - cam.zoom) > 0.0005) {
         const oldZ = cam.zoom;
         const az = calm ? 1 : 1 - Math.exp(-12 * dt);
-        cam.zoom += (targetZoom - cam.zoom) * az;
+        cam.zoom = clampZoom(cam.zoom + (targetZoom - cam.zoom) * az);
         if (Math.abs(targetZoom - cam.zoom) < 0.002) cam.zoom = targetZoom;
-        cam.zoom = Math.max(1, Math.min(maxZoom(), cam.zoom));
-        const s = cam.zoom / oldZ;
-        const ax = zoomAnchor ? zoomAnchor.mx : 0, ay = zoomAnchor ? zoomAnchor.my : 0;
-        cam.panX = ax - (ax - cam.panX) * s;
-        cam.panY = ay - (ay - cam.panY) * s;
         if (targetZoom <= 1.01 && oldZ > 1) {
           const pull = Math.min(1, Math.max(0, (cam.zoom - 1) / (oldZ - 1)));
           cam.panX *= pull;
@@ -421,162 +941,405 @@ export function makeView(cv) {
         cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
       }
     }
-    const sx = shake > 0 ? (Math.random() - .5) * 2 * shake * dpr : 0, sy = shake > 0 ? (Math.random() - .5) * 2 * shake * dpr : 0;
-    g.save();
-    g.setTransform(dpr, 0, 0, dpr, sx, sy);
-    g.translate(W / 2 + cam.panX, H / 2 + cam.panY);
-    g.scale(cam.zoom, cam.zoom);
-    g.translate(-W / 2, -H / 2);
-    let viewRect = null;
-    if (G && cam.zoom > 1.15) {
-      const cx0 = (-W / 2 - cam.panX) / cam.zoom + W / 2;
-      const cx1 = (W / 2 - cam.panX) / cam.zoom + W / 2;
-      const cy0 = (-H / 2 - cam.panY) / cam.zoom + H / 2;
-      const cy1 = (H / 2 - cam.panY) / cam.zoom + H / 2;
-      const pad = G.hw * 6;
-      viewRect = [(cx0 - ox) / k - pad, (cy0 - oy) / k - pad, (cx1 - ox) / k + pad, (cy1 - oy) / k + pad];
-    }
-    if (cam.zoom <= 1.15) {
-      if (bg) g.drawImage(bg, 0, 0, W, H);
-      if (skids) g.drawImage(skids, 0, 0, W, H);
-    } else if (G) {
-      paint(g, cam.zoom, viewRect, !!(R?.feat?.drs));
-      for (const mk of marks) {
-        if (viewRect) {
-          const wq = Number.isFinite(mk.wx) ? { x: mk.wx, y: mk.wy } : pose(G, mk.s, mk.d);
-          if (wq.x < viewRect[0] || wq.x > viewRect[2] || wq.y < viewRect[1] || wq.y > viewRect[3]) continue;
-        }
-        paintMark(g, mk, false);
-      }
-    }
-    if (!R || !G) { g.restore(); miniRect = null; return; }
-    const invZ = 1 / cam.zoom, L = R.L * k, carW = R.W || R.L * 0.4, screenL = L * cam.zoom, visL = Math.max(L, 10 * invZ), u = G.hw;
-    for (let i = debris.length - 1; i >= 0; i--) {
-      const d = debris[i];
-      if (d.t < .7) { d.wx += d.vx * dt; d.wy += d.vy * dt; d.vx *= Math.exp(-4.5 * dt); d.vy *= Math.exp(-4.5 * dt); d.ang += d.va * dt; }
-      d.t += dt;
-      if (d.t >= 14) { debris.splice(i, 1); continue; }
-      const alpha = d.t > 8 ? Math.max(0, 1 - (d.t - 8) / 6) : 1;
-      g.save(); g.globalAlpha = alpha; g.translate(d.wx * k + ox, d.wy * k + oy); g.rotate(d.ang); g.fillStyle = d.col;
-      const dw = Math.max(1.5 * invZ, (d.w || carW * .16) * k), dh = Math.max(1.0 * invZ, (d.h || carW * .07) * k);
-      if (d.kind === 'carbon' || d.kind === 'body') {
-        poly(g, [[-dw * .5, -dh * .4], [dw * .45, -dh * .5], [dw * .5, dh * .35], [-dw * .35, dh * .5]]);
-        g.fill();
-      } else {
-        g.fillRect(-dw / 2, -dh / 2, dw, dh);
-      }
-      g.restore();
-    }
-    if (debris.length > 80) debris.splice(0, debris.length - 80);
 
-    const cars = [...R.cars].sort((a, b) => (a.out - b.out) || (a.ghost - b.ghost) || (a.me - b.me));
-    for (const c of cars) {
-      const wq = carWorldPose(c);
-      const q = { x: wq.x * k + ox, y: wq.y * k + oy, a: wq.a };
-      const ang = q.a;
-      if (c.pitState === 'none' && !c.out && wq) {
-        const lockup = c.frontSat >= 1.0 && (c.in?.brk || 0) > 0.5;
-        const wheelspin = c.rearSat >= 1.02 && (c.in?.thr || 0) > 0.7 && c.v < R.k * 0.45;
-        const bigSlide = c.spinT > 0 || Math.abs(c.beta || 0) > 0.35;
-        if ((lockup || wheelspin || bigSlide) && Math.random() < .30) {
-          skidMarkWorld(wq.x, wq.y, ang, R.L * .18, 'rgba(15,15,15,.32)', R.L * .16);
-          emit(wq.x, wq.y, (Math.random() - .5) * carW * 1.1, (Math.random() - .5) * carW * 1.1, carW * (.14 + Math.random() * .10), 'rgba(230,230,230,.28)', .45);
-        }
-        if ((c.surface === 'grass' || c.offTrack) && Math.random() < .35) emit(wq.x, wq.y, (Math.random() - .5) * carW * 1.4, (Math.random() - .5) * carW * 1.4, carW * (.20 + Math.random() * .06), 'rgba(166,138,98,.42)', .42);
-        if (c.surface === 'gravel' && Math.random() < .45) emit(wq.x, wq.y, (Math.random() - .5) * carW * 1.6, (Math.random() - .5) * carW * 1.6, carW * (.20 + Math.random() * .08), 'rgba(195,182,155,.52)', .38);
-      }
-      if (c.fire > 0 && wq) {
-        if (Math.random() < .65) emit(wq.x + (Math.random() - .5) * u * .4, wq.y + (Math.random() - .5) * u * .4, (Math.random() - .5) * u * .9, -u * (1.2 + Math.random()), u * (.22 + c.fire * .35), 'rgba(40,42,46,.55)', .75);
-        if (c.fire > .25 && Math.random() < .75) emit(wq.x + (Math.random() - .5) * u * .3, wq.y + (Math.random() - .5) * u * .3, (Math.random() - .5) * u, -u * (.6 + Math.random() * .8), u * (.22 + c.fire * .35), Math.random() < .5 ? '#ff6a1a' : '#ffd23f', .25, 'fire');
-      }
-      g.save();
-      if (c.ghost) g.globalAlpha = .45;
-      if (c.out) g.globalAlpha = c.rec === 'done' ? .55 : .85;
-      if (screenL < 8) {
-        drawCarDot(g, q.x, q.y, 7 * invZ, c.c1, c.c2, c.num, c.me, c.id === cam.targetId);
-        g.restore(); g.globalAlpha = 1;
-      } else {
-        g.translate(q.x, q.y);
-        if (c.me && !c.out) { g.fillStyle = 'rgba(255,255,255,.18)'; ell(g, 0, 0, L * .85, L * .85); g.fill(); }
-        else if (c.id === cam.targetId && !c.me) { g.fillStyle = 'rgba(245,197,24,.3)'; ell(g, 0, 0, L * .9, L * .9); g.fill(); }
-        g.rotate(ang);
-        if (c.braking && c.pitState === 'none' && !c.out) { g.fillStyle = 'rgba(255,40,30,.75)'; ell(g, -L * .52, -L * .14, L * .09, L * .065); g.fill(); ell(g, -L * .52, L * .14, L * .09, L * .065); g.fill(); }
-        if (c.boost && c.pitState === 'none' && !c.out) { g.strokeStyle = GLOW[c.boost]; g.lineWidth = Math.max(1.5 * invZ, L * .14); g.beginPath(); g.moveTo(-L * .55, 0); g.lineTo(-L * 1.35, 0); g.stroke(); }
-        if (c.draftT > .35 && c.pitState === 'none' && !c.out) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = Math.max(0.8 * invZ, L * .06); for (const sg of [-1, 1]) { g.beginPath(); g.moveTo(-L * .45, sg * L * .22); g.lineTo(-L * 1.15, sg * L * .25); g.stroke(); } }
-        drawCar(g, kind, L, c.c1, c.c2, c.num, c.in?.str || 0, ang);
-        g.restore(); g.globalAlpha = 1;
-        const mw = 5 * invZ, mh = 7 * invZ, my = q.y - L * .75 - 2 * invZ;
-        if (c.me) { g.fillStyle = '#fff'; poly(g, [[q.x, my], [q.x - mw, my - mh], [q.x + mw, my - mh]]); g.fill(); }
-        else if (c.id === cam.targetId) { g.fillStyle = '#f5c518'; poly(g, [[q.x, my], [q.x - mw, my - mh], [q.x + mw, my - mh]]); g.fill(); }
-        if (c.pitState === 'box' && c.pitDur > 0) {
-          g.strokeStyle = '#35c27a'; g.lineWidth = 2.5 * invZ; g.beginPath();
-          g.arc(q.x, q.y, L * .8, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2); g.stroke();
-        }
-      }
-    }
+    const sx = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
+    const sz = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
+    const aspect = W / H;
+    const halfH = baseHalfH / cam.zoom;
+    const halfW = halfH * aspect;
 
-    // Safety car
-    if (R.sc > 0 && R.scLead) {
-      const sq = P(R.scLead.s + R.L * 2.2, R.scLead.d);
-      g.save(); g.translate(sq.x, sq.y); g.rotate(sq.a);
-      drawCar(g, 'gt', visL * 1.05, '#e8eaee', '#111', null, 0, sq.a);
-      if (Math.floor(fxT * 8) % 2) { g.fillStyle = '#ffaa00'; ell(g, 0, 0, visL * .18, visL * .18); g.fill(); }
-      g.restore();
-    }
-
-    // Recovery trucks
-    for (const tr of R.trucks || []) {
-      const tq = P(tr.s, tr.d), twq = pose(G, tr.s, tr.d);
-      if (tr.state === 'work' && Math.random() < .6) emit(twq.x, twq.y, (Math.random() - .5) * u * 1.8, (Math.random() - .5) * u * 1.8, u * .25, 'rgba(245,250,255,.75)', .35);
-      g.save(); g.translate(tq.x, tq.y); g.rotate(tq.a);
-      g.fillStyle = '#e5a91a'; rr(g, -visL * .65, -visL * .32, visL * 1.3, visL * .64, 2); g.fill();
-      g.fillStyle = '#262a31'; g.fillRect(-visL * .6, -visL * .26, visL * .75, visL * .52);
-      if (Math.floor(fxT * 10) % 2) { g.fillStyle = '#ff9900'; ell(g, visL * .25, 0, visL * .16, visL * .16); g.fill(); }
-      g.restore();
-    }
-
-    // Particles & shockwave rings
-    for (let i = rings.length - 1; i >= 0; i--) {
-      const r = rings[i]; r.t += dt;
-      if (r.t >= r.life) { rings.splice(i, 1); continue; }
-      const p = r.t / r.life, rad = Math.max(2, r.maxR * k * p);
-      g.globalAlpha = (1 - p) * .85; g.strokeStyle = r.col; g.lineWidth = Math.max(1.5, 3 * (1 - p)) * invZ;
-      ell(g, r.wx * k + ox, r.wy * k + oy, rad, rad); g.stroke();
-    }
-    for (let i = parts.length - 1; i >= 0; i--) {
-      const p = parts[i]; p.t += dt;
-      if (p.t >= p.life) { parts.splice(i, 1); continue; }
-      p.wx += p.vx * dt; p.wy += p.vy * dt;
-      g.globalAlpha = 1 - p.t / p.life;
-      const sx0 = p.wx * k + ox, sy0 = p.wy * k + oy;
-      if (p.kind === 'spark') {
-        g.strokeStyle = p.col; g.lineWidth = Math.max(1.0 * invZ, Math.min(2.5 * invZ, p.r * k)); g.lineCap = 'round';
-        g.beginPath(); g.moveTo(sx0, sy0); g.lineTo(sx0 - p.vx * k * .04, sy0 - p.vy * k * .04); g.stroke();
-      } else {
-        g.fillStyle = p.col;
-        const pr = p.r * k * (p.kind === 'smoke' ? 1 + p.t * 0.65 : 1);
-        ell(g, sx0, sy0, pr, pr); g.fill();
-      }
-    }
-    g.globalAlpha = 1;
-
-    g.textAlign = 'center'; g.font = `700 ${14 * invZ}px "Titillium Web",sans-serif`;
-    for (const f of floaters) { g.globalAlpha = Math.max(0, 1 - f.t / 1.4); g.fillStyle = '#35c27a'; g.fillText(f.txt, f.x, f.y - (16 + f.t * 28) * invZ); }
-    g.globalAlpha = 1;
-    g.restore();
-
-    if (cam.zoom > 1.35) {
-      drawPositionTags(R, tgt);
-      drawMinimap(R);
+    const targetX = cam.panX + sx, targetZ = cam.panY + sz;
+    if (camMode === 'ground' && G) {
+      scene.fog = horizonFog;
+      activeCamera = perspCamera;
+      perspCamera.aspect = aspect;
+      perspCamera.updateProjectionMatrix();
+      const gTgt = tgt || (R && R.cars[0]);
+      const gwq = gTgt ? carWorldPose(gTgt) : pose(G, 0, 0);
+      const gw = toWorld(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0);
+      const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
+      const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
+      const sideX = -dirZ, sideZ = dirX;
+      const distBack = Math.max(2.2, 14 * scale);
+      const camH = Math.max(0.55, 2.6 * scale);
+      perspCamera.position.set(
+        gw.x - dirX * distBack + sideX * distBack * 0.16,
+        gw.y + camH,
+        gw.z - dirZ * distBack + sideZ * distBack * 0.16
+      );
+      perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
+      updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);
     } else {
-      miniRect = null;
+      scene.fog = null;
+      activeCamera = camera;
+      camera.left = -halfW; camera.right = halfW;
+      camera.top = halfH; camera.bottom = -halfH;
+      camera.updateProjectionMatrix();
+      if (camMode === 'top') {
+        camera.up.set(0, 0, -1);
+        camera.position.set(targetX, CAM_DIST, targetZ);
+      } else {
+        camera.up.set(0, 1, 0);
+        camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+      }
+      camera.lookAt(targetX, 0, targetZ);
+      updateDynamicShadows(targetX, targetZ, halfW, halfH);
+    }
+    skyMesh.position.copy(activeCamera.position);
+
+    // Projected screen length of a car to decide overview dot assist
+    const carL = (R?.L || 4.8) * scale;
+    const carScreenPx = carL * (H / (halfH * 2));
+    const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
+
+    if (R && G) {
+      if (carKind !== kind) { clearCars(); carKind = kind; }
+      const u = G.hw, carW = R.W || R.L * 0.42;
+
+      for (const c of R.cars) {
+        let entry = carMeshes.get(c.id);
+        if (!entry) {
+          const built = buildCarMesh(kind, carL, c.c1, c.c2);
+          const mesh = built.group || built;
+          const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          // Contact shadow sits slightly above asphalt (never buried underneath!)
+          sh.userData.shared = true;
+          const shadowBaseScale = Math.max(0.18, carL * 0.92);
+          sh.scale.setScalar(shadowBaseScale);
+          sh.rotation.order = 'YXZ';
+          scene.add(sh);
+          mesh.rotation.order = 'YXZ';
+          scene.add(mesh);
+          entry = {
+            mesh,
+            shadow: sh,
+            shadowBaseScale,
+            mat1: built.mat1,
+            mat2: built.mat2,
+            c1: c.c1,
+            c2: c.c2,
+            brakeLights: built.brakeLights,
+            boostMesh: built.boostMesh,
+            frontWheels: built.frontWheels || [],
+            wheels: built.wheels || [],
+          };
+          carMeshes.set(c.id, entry);
+        }
+        if (entry.c1 !== c.c1 && entry.mat1) { entry.mat1.color.set(c.c1); entry.c1 = c.c1; }
+        if (entry.c2 !== c.c2 && entry.mat2) { entry.mat2.color.set(c.c2); entry.c2 = c.c2; }
+
+        const wq = carWorldPose(c);
+        const w = toWorld(wq.x, wq.y, c.s, c.d);
+        let ang = wq.a;
+        if (c.pitT <= 0 && !Number.isFinite(c.theta)) {
+          const ra = pose(G, c.s - R.L * 0.35, c.d);
+          const fa = pose(G, c.s + R.L * 0.35, c.d + (c.in?.str || 0) * G.hw * 0.12);
+          ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + (c.yaw || 0);
+        }
+
+        // Compute bridge pitch (Suzuka) + 6-DOF pitch/roll/heave, and oval banking roll
+        const eAhead = elevAt(c.s + R.L * 0.5), eBehind = elevAt(c.s - R.L * 0.5);
+        const bridgePitch = Math.atan2(eAhead - eBehind, Math.max(0.05, R.L * scale));
+        const bankRoll = G.pitSide * bankAt(c.s);
+        const cz = c.z || 0;
+        const zOff = cz * scale;
+
+        entry.mesh.position.set(w.x, w.y + 0.007 + zOff, w.z);
+        entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
+        entry.mesh.visible = !useDotAssist;
+
+        if (entry.shadow) {
+          entry.shadow.visible = !useDotAssist;
+          const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
+          const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.004, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.renderOrder = 17;
+          entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
+          entry.shadow.scale.setScalar(shScale);
+          entry.shadow.material.opacity = airFade;
+        }
+
+        // Live front-wheel steering angle
+        const steerRad = -(c.in?.str || 0) * 0.42;
+        for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
+
+        if (entry.brakeLights) {
+          entry.brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
+        }
+        if (entry.boostMesh) {
+          const showBoost = !!(c.boost && c.pitT <= 0 && !c.out);
+          entry.boostMesh.visible = showBoost;
+          if (showBoost && entry.boostMesh.material) {
+            entry.boostMesh.material.color.setHex(GLOW_HEX[c.boost] || 0x35c27a);
+            entry.boostMesh.scale.set(1 + Math.sin(fxT * 28 + c.id) * 0.15, 1, 1);
+          }
+        }
+
+        // Live tire smoke, gravel dust, and fire FX
+        if (c.pitT <= 0 && !c.out && c.v > 4) {
+          const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          const lf = R.veh ? R.veh.lf : R.L * 0.30;
+          const lr = R.veh ? R.veh.lr : R.L * 0.30;
+          const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
+          const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
+          const peakA = R.alphaPeak || 0.14;
+          const markW = Math.max(0.24, carW * 0.17);
+          const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
+          for (let i = 0; i < 4; i++) {
+            if (c.cornerDmg?.[i]?.detached) continue;
+            const wx = wq.x + cosA * lx[i] - sinA * ly[i];
+            const wy = wq.y + sinA * lx[i] + cosA * ly[i];
+            const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
+            const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
+            const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
+            const locked = !!(c.wheelLock && c.wheelLock[i]);
+            const absAlpha = Math.abs((c.alpha && c.alpha[i]) || 0);
+            const slipExcess = absAlpha - peakA * 1.08;
+            const rearSpin = i >= 2 && (c.rearSat || 0) > 0.98 && (c.in?.thr || 0) > 0.4;
+            if (locked) {
+              addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+              if (Math.random() < 0.45) {
+                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
+              }
+            } else if (slipExcess > 0.025 || rearSpin) {
+              if (slipExcess > 0.04 || rearSpin) {
+                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+              }
+              const slipInt = Math.min(1, Math.max(0.25, slipExcess / 0.25));
+              if (Math.random() < 0.20 + 0.40 * slipInt) {
+                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
+              }
+            }
+          }
+          if (c.offTrack && Math.random() < 0.4) {
+            emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
+          }
+        }
+        if (entry.wheels && c.cornerDmg) {
+          const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          for (let wi = 0; wi < entry.wheels.length; wi++) {
+            const det = !!c.cornerDmg[wi]?.detached;
+            entry.wheels[wi].visible = !det;
+            if (det && c.v > 3 && Math.random() < 0.65) {
+              const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
+              const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
+              const sx = wq.x + cosA * lx - sinA * ly;
+              const sy = wq.y + sinA * lx + cosA * ly;
+              emit(sx, sy, c.s, (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8, carW * 0.08, 0xffe066, 0.24, 'spark');
+            }
+          }
+        }
+        if (c.fire > 0) {
+          if (Math.random() < 0.6) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
+          if (c.fire > 0.25 && Math.random() < 0.7) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
+        }
+      }
+
+      // Safety car
+      if (R.sc > 0 && (R.scCar || R.scLead)) {
+        if (!scMesh) {
+          const sb = buildSafetyCarMesh(carL * 1.05);
+          scMesh = sb.group || sb;
+          scBeacon = sb.beacon || null;
+          scFrontWheels = sb.frontWheels || [];
+          scBrakeLights = sb.brakeLights || null;
+          scMesh.rotation.order = 'YXZ';
+          scene.add(scMesh);
+          scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          scShadow.userData.shared = true;
+          scShadowBaseScale = Math.max(0.18, carL * 1.05 * 0.92);
+          scShadow.scale.setScalar(scShadowBaseScale);
+          scShadow.rotation.order = 'YXZ';
+          scene.add(scShadow);
+        }
+        const sc = R.scCar;
+        const sq = sc ? { x: sc.x, y: sc.y, a: sc.theta, s: sc.s, d: sc.d } : { ...pose(G, R.scLead.s + R.L * 2.2, R.scLead.d), s: R.scLead.s + R.L * 2.2, d: R.scLead.d };
+        const sw = toWorld(sq.x, sq.y, sq.s, sq.d);
+        const eA = elevAt(sq.s + R.L * 0.5), eB = elevAt(sq.s - R.L * 0.5);
+        const scPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (sc ? sc.pitch || 0 : 0);
+        const scRoll = G.pitSide * bankAt(sq.s) - (sc ? sc.roll || 0 : 0);
+        const scZ = sc ? (sc.z || 0) * scale : 0;
+        scMesh.position.set(sw.x, sw.y + 0.007 + scZ, sw.z);
+        scMesh.rotation.set(scRoll, -sq.a, scPitch);
+        scMesh.visible = !useDotAssist;
+        if (scShadow) {
+          scShadow.visible = !useDotAssist;
+          scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.004, sw.z + SUN.dy * scZ * 0.65);
+          scShadow.renderOrder = 17;
+          scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
+        }
+        const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
+        for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
+        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (Math.floor(fxT * 8) % 2) ? 3.5 : 0.4;
+      } else {
+        if (scMesh) scMesh.visible = false;
+        if (scShadow) scShadow.visible = false;
+      }
+
+      // Recovery trucks
+      const trucks = R.trucks || [];
+      while (truckMeshes.length < trucks.length) {
+        const tb = buildTruckMesh(carL);
+        const tm = tb.group || tb;
+        scene.add(tm);
+        truckMeshes.push({ mesh: tm, beacon: tb.beacon || null });
+      }
+      for (let i = 0; i < truckMeshes.length; i++) {
+        const tm = truckMeshes[i];
+        if (i < trucks.length) {
+          const tr = trucks[i], tq = pose(G, tr.s, tr.d);
+          const tw = toWorld(tq.x, tq.y, tr.s, tr.d);
+          if (tr.state === 'work' && Math.random() < 0.5) emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * u * 1.4, (Math.random() - 0.5) * u * 1.4, carW * 0.22, 0xf5faff, 0.35, 'smoke');
+          tm.mesh.position.set(tw.x, tw.y + 0.007, tw.z);
+          tm.mesh.rotation.y = -tq.a;
+          tm.mesh.visible = true;
+          if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
+        } else {
+          tm.mesh.visible = false;
+        }
+      }
+
+      // Update 3D FX particles, debris, and shockwave rings
+      for (const d of debris) {
+        if (d.t < 0.85) {
+          d.vy -= 12 * dt;
+          d.mesh.position.x += d.vx * dt;
+          d.mesh.position.y = Math.max(d.groundY, d.mesh.position.y + d.vy * dt);
+          d.mesh.position.z += d.vz * dt;
+          if (d.mesh.position.y <= d.groundY) { d.vy *= -0.28; d.vx *= 0.68; d.vz *= 0.68; }
+          d.mesh.rotation.x += d.rx * dt;
+          d.mesh.rotation.y += d.ry * dt;
+          d.mesh.rotation.z += d.rz * dt;
+        }
+        d.t += dt;
+      }
+      for (let i = rings.length - 1; i >= 0; i--) {
+        const r = rings[i]; r.t += dt;
+        if (r.t >= r.life) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); rings.splice(i, 1); continue; }
+        const p = r.t / r.life;
+        r.mesh.scale.setScalar(Math.max(0.05, r.maxR * p));
+        r.mesh.material.opacity = (1 - p) * 0.82;
+      }
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i]; p.t += dt;
+        if (p.t >= p.life) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); parts.splice(i, 1); continue; }
+        if (p.kind === 'spark') p.vy -= 10 * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        if (p.kind === 'spark' && p.mesh.position.y < p.groundY) {
+          p.mesh.position.y = p.groundY;
+          p.vy *= -0.35;
+        }
+        const fade = 1 - p.t / p.life;
+        p.mesh.material.opacity = fade * (p.kind === 'spark' ? 0.95 : p.kind === 'fire' ? 0.85 : 0.44);
+        if (p.kind === 'smoke') p.mesh.scale.setScalar(p.s * (1 + p.t * 1.45));
+      }
+    }
+
+    renderer.render(scene, activeCamera);
+
+    // 2D HUD Overlay
+    hg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hg.clearRect(0, 0, W, H);
+    if (G) {
+      const lp3 = pose(G, 0, G.pit.side * (Math.abs(G.pit.laneD) + G.pit.halfW + 3.2));
+      const lw = toWorld(lp3.x, lp3.y, 0, 0);
+      const lp = projectTo2D(lw.x, lw.y + 0.5, lw.z);
+      if (lp.vis) {
+        hg.fillStyle = 'rgba(255,255,255,0.78)';
+        hg.font = '700 11px "Titillium Web",sans-serif';
+        hg.textAlign = 'center';
+        hg.textBaseline = 'middle';
+        hg.fillText('PIT', lp.x, lp.y);
+      }
+    }
+    if (R && G) {
+      // Overview LOD dots when cars are tiny on huge tracks
+      if (useDotAssist) {
+        const sorted = [...R.cars].sort((a, b) => (a.me - b.me) || (a.id === cam.targetId ? 1 : 0));
+        for (const c of sorted) {
+          const wq = carWorldPose(c);
+          const w = toWorld(wq.x, wq.y, c.s, c.d);
+          const sp = projectTo2D(w.x, w.y + 0.2, w.z);
+          if (!sp.vis) continue;
+          hg.save();
+          if (c.ghost) hg.globalAlpha = 0.45;
+          if (c.out) hg.globalAlpha = c.rec === 'done' ? 0.5 : 0.8;
+          drawCarDot(hg, sp.x, sp.y, 6.2, c.c1, c.c2, c.num, c.me, c.id === cam.targetId);
+          hg.restore();
+        }
+      } else {
+        for (const c of R.cars) {
+          if (!c.me && c.id !== cam.targetId && !(c.pitT > 0 && c.pitDur > 0)) continue;
+          const wq = carWorldPose(c);
+          const w = toWorld(wq.x, wq.y, c.s, c.d);
+          const sp = projectTo2D(w.x, w.y + Math.max(0.35, carL * 0.48), w.z);
+          if (!sp.vis) continue;
+          if (c.me || c.id === cam.targetId) {
+            hg.fillStyle = c.me ? '#ffffff' : '#f5c518';
+            hg.beginPath();
+            hg.moveTo(sp.x, sp.y - 6);
+            hg.lineTo(sp.x - 5.5, sp.y - 15);
+            hg.lineTo(sp.x + 5.5, sp.y - 15);
+            hg.closePath();
+            hg.fill();
+          }
+          if (c.pitT > 0 && c.pitDur > 0) {
+            hg.strokeStyle = '#35c27a';
+            hg.lineWidth = 2.5;
+            hg.beginPath();
+            hg.arc(sp.x, sp.y + 6, 14, -Math.PI / 2, -Math.PI / 2 + Math.min(1, 1 - c.pitT / c.pitDur) * Math.PI * 2);
+            hg.stroke();
+          }
+        }
+      }
+
+      // Floating payout text
+      hg.textAlign = 'center';
+      hg.font = '700 14px "Titillium Web",sans-serif';
+      for (const f of floaters) {
+        const fp = projectTo2D(f.x, 1.2, f.y);
+        if (!fp.vis) continue;
+        hg.globalAlpha = Math.max(0, 1 - f.t / 1.4);
+        hg.fillStyle = '#35c27a';
+        hg.fillText(f.txt, fp.x, fp.y - 16 - f.t * 28);
+      }
+      hg.globalAlpha = 1;
+
+      if (cam.zoom > 1.35) {
+        drawPositionTags(R, tgt);
+        drawMinimap(R, targetX, targetZ, halfW, halfH);
+      } else {
+        miniRect = null;
+      }
     }
 
     if (flashT > 0) {
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.fillStyle = `rgba(227,38,27,${(flashT / .35) * .22})`;
-      g.fillRect(0, 0, W, H);
+      hg.fillStyle = `rgba(227,38,27,${(flashT / 0.35) * 0.22})`;
+      hg.fillRect(0, 0, W, H);
     }
   }
-  return { setTrack, layout, draw, resetFx, onEvents, setFollow, setTarget, cutTo, zoomBy, resetCam, getCam: () => ({ ...cam, maxZoom: maxZoom() }), at: (s, d) => P(s, d || 0) };
+
+  return {
+    setTrack,
+    layout,
+    draw,
+    resetFx,
+    onEvents,
+    setFollow,
+    setTarget,
+    cutTo,
+    zoomBy,
+    resetCam,
+    setCamMode: mode => {
+      const next = mode === 'ground' ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      if (next === camMode) return;
+      camMode = next;
+      layout();
+    },
+    getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
+    at: (s, d) => P(s, d || 0),
+  };
 }

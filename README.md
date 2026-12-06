@@ -2,13 +2,13 @@
 
 **Latest build:** [Open Redline (standalone HTML)](https://gingaavenga.github.io/Redline/) · [Direct file](https://gingaavenga.github.io/Redline/redline-standalone.html) (live once GitHub Pages is enabled for the repository with "GitHub Actions" as the source)
 
-Idle motorsport management game built with plain HTML, CSS, and ES modules (zero runtime dependencies; Node.js is used only for bundling and headless tests). Manage a team from Kart Club across 13 series in four career branches (open-wheel, American open-wheel, stock car, and sports car/endurance) over 18 real-world OpenStreetMap circuits.
+Idle motorsport management game built with plain HTML, CSS, ES modules, and Three.js (`0.170.0` via jsDelivr CDN; Node.js is used only for bundling and headless tests). Manage a team from Kart Club across 13 series in four career branches (open-wheel, American open-wheel, stock car, and sports car/endurance) over 18 real-world OpenStreetMap circuits.
 
 ## Running and building
 
 GitHub Pages deploys `redline-standalone.html` automatically via [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on pushes to `main` and manual workflow dispatch.
 
-### Standalone bundle (works from `file://`)
+### Standalone bundle (requires internet for Three.js CDN)
 
 ```sh
 npm run build
@@ -29,7 +29,7 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 - **Physics and simulation:** Headless 2D rigid-body vehicle model with Pacejka lateral tires, oval banking, surface friction (`asphalt`, `pit`, `kerb`, `grass`, `gravel`), OBB car-car and car-wall impulse collisions, physical drivable pit lanes, spin/crash recovery, safety cars/cautions, and recovery trucks.
 - **Series systems:** DRS (Formula 2), Overtake Mode and active aero (Grand Prix), push-to-pass (Indy NXT/IndyCar), hybrid ERS (IndyCar/Hypercar), drafting and two-tire stops (stock cars), Balance of Performance success ballast (GT4/GT3), and fuel stints (LMP2/Hypercar).
 - **Real-world circuits:** 18 circuits (2 kart, 8 road, 2 street, 6 banked ovals) scaled in real meters with surrounding environment geometry imported from OpenStreetMap.
-- **Rendering and camera:** Top-down Canvas 2D with regional daylight themes, procedural surface textures, offscreen environment cache, kerbs and brake boards, series-specific car art, smooth follow/overview camera, a TV camera that cuts to the most exciting battle or incident on track, interactive minimap, crash effects, and `prefers-reduced-motion` support.
+- **Rendering and camera:** Three.js 3D isometric diorama (`models3d.js`, `track3d-math.js`, `render.js`) with regional daylight themes, procedural sky-dome IBL and PBR textures, animated water, extruded OSM buildings/grandstands/forests, smooth follow/overview camera, a TV camera that cuts to the most exciting battle or incident on track, interactive minimap, crash effects, and `prefers-reduced-motion` support.
 - **Race control:** Conserve/Normal/Push modes, manual or automated pit wall policy (wear threshold, safety-car pits, late push, wear conservation, auto-start), `1×`/`2×`/`5×`/`10×` speed with auto-slow on close battles, incidents, pit windows, and the final lap, live input telemetry, and keyboard shortcuts (`1`–`3` mode, `[` `]` speed, `B` box, `F` follow, `T` TV camera, `Space` start/next).
 - **Goals and race story:** a next-goals strip (upgrade to save for, promotion progress, championship fight), a championship rival tagged in every race, a post-race story (grid to finish, laps led, fastest lap, clean race, rival result) and a fastest-lap bonus (cash, fame and a championship point for a top-10 finisher).
 - **Progression:** Per-series Car, Driver, and Team Operations skill trees; real-world-scale budgets ($40K Kart Club to $140M Grand Prix, 1.6× cost growth per level); position, lap, and sector payouts; persistent 10-car seasons with championship bonuses; 10-race sponsor contracts (lap, podium, or clean-race bonuses); browser `localStorage` saves (`redline-v3`); and offline progression at half rate for up to 8 hours. Promotion requires both enough feeder-series fame and a completed feeder garage.
@@ -49,10 +49,12 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 | `js/economy.js` | Series garage budgets, 1.6× upgrade pricing, position/lap/sector prize formulas |
 | `js/season.js` | Persistent seasons, standings, championship bonuses, 10-race sponsor contracts, offline progression |
 | `js/flavor.js` | Team journal upgrade story lines per series and level |
-| `js/render-env.js` | Regional daylight themes, procedural surface patterns, offscreen environment cache |
-| `js/render-art.js` | Track art (kerbs, runoff, brake boards, pit lane) and series-specific top-down car rendering |
+| `js/render-env.js` | Regional daylight themes and OSM environment cache (trees, grandstands) |
+| `js/render-art.js` | Track art specs (kerbs, runoff, brake boards, pit stalls) and 2D car livery preview/dot helpers |
+| `js/track3d-math.js` | Pure-JS 3D elevation/banking profiles and track/pit-lane clearance guards |
+| `js/models3d.js` | Three.js 3D car builders, procedural PBR textures, water shader, and OSM diorama geometry |
 | `js/director.js` | TV camera director: scores battles and incidents and picks the shot, with hold times so it doesn't flicker |
-| `js/render.js` | Live canvas viewport, broadcast/follow camera, minimap, HUD markers, skid marks and crash effects |
+| `js/render.js` | Live 3D WebGL viewport, sky IBL, dynamic shadows, broadcast/follow camera, minimap, HUD markers, and crash effects |
 | `js/main.js` | Browser shell, `localStorage` save/migration, offline catch-up, animation loop, controls, `#dev` bar |
 | `tools/build-html.mjs` | Bundles `index.html` and `js/*.js` into `redline-standalone.html` |
 | `tools/import-osm.mjs` | Overpass API CLI for importing circuit tracks and environment geometry from OpenStreetMap |

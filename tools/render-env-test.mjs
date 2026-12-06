@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
-import { buildEnvCache, paintEnv, themeFor } from '../js/render-env.js';
-import { makeView } from '../js/render.js';
+import fs from 'node:fs';
+import { buildEnvCache, themeFor } from '../js/render-env.js';
+import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
+import {
+  pitRoadCenterD,
+  makeTrackProfile,
+  makeTrackClearance,
+  clipPolylineByClearance,
+  roundPolylineCorners,
+  unfoldOffsetPolyline,
+  buildVisualTrackSamples,
+  computeShadowFrustum,
+  findFallbackGarage,
+  findFallbackGrandstand,
+} from '../js/track3d-math.js';
+import { geo } from '../js/geometry.js';
+import { TRACKS } from '../js/tracks.js';
 
 function makeMockCtx(calls) {
   const ctx = {
@@ -23,49 +38,13 @@ function makeMockCtx(calls) {
   ];
   for (const op of methods) {
     ctx[op] = (...args) => {
-      calls.push({
-        op,
-        args,
-        fillStyle: ctx.fillStyle,
-        strokeStyle: ctx.strokeStyle,
-        lineWidth: ctx.lineWidth,
-      });
+      calls.push({ op, args, fillStyle: ctx.fillStyle, strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth });
     };
   }
   ctx.measureText = txt => ({ width: String(txt).length * 6 });
-  ctx.createPattern = () => null;
-  ctx.createLinearGradient = () => ({ addColorStop: () => {} });
-  ctx.createRadialGradient = () => ({ addColorStop: () => {} });
   return ctx;
 }
 
-function renderTrack(track) {
-  const created = [];
-  globalThis.window = { devicePixelRatio: 1 };
-  globalThis.document = {
-    createElement() {
-      const calls = [];
-      const ctx = makeMockCtx(calls);
-      const canvas = { width: 0, height: 0, getContext: () => ctx, calls };
-      created.push(canvas);
-      return canvas;
-    },
-  };
-  const mainCalls = [];
-  const mainCtx = makeMockCtx(mainCalls);
-  const cv = {
-    width: 0,
-    height: 0,
-    parentElement: { clientWidth: 800, clientHeight: 600 },
-    getContext: () => mainCtx,
-    addEventListener: () => {},
-  };
-  const view = makeView(cv);
-  view.setTrack(track);
-  return created.find(c => c.width === 800 && c.height === 600).calls;
-}
-
-// Closed ~200x120m loop
 const pts = [
   [-100, -60], [100, -60], [120, -40], [120, 40],
   [100, 60], [-100, 60], [-120, 40], [-120, -40],
@@ -80,224 +59,223 @@ const trackWithEnv = {
   crash: 1,
   pit: 3,
   pts,
-  // Intentionally unsorted z order to verify ascending z sorting
   env: [
-    {
-      kind: 'grandstand',
-      z: 85,
-      outer: [[-60, -90], [60, -90], [60, -75], [-60, -75]],
-    },
-    {
-      kind: 'barrier',
-      z: 90,
-      line: [[-130, -70], [130, -70]],
-    },
+    { kind: 'grandstand', z: 85, outer: [[-60, -90], [60, -90], [60, -75], [-60, -75]] },
+    { kind: 'barrier', z: 90, line: [[-130, -70], [130, -70]] },
     {
       kind: 'forest',
       z: 30,
       outer: [[-180, -140], [-80, -140], [-80, -80], [-180, -80]],
       holes: [[[-150, -125], [-110, -125], [-110, -95], [-150, -95]]],
     },
-    {
-      kind: 'gravel',
-      z: 50,
-      outer: [[80, 70], [150, 70], [150, 110], [80, 110]],
-    },
-    {
-      kind: 'service_road',
-      z: 70,
-      line: [[-140, 80], [0, 80], [60, 100]],
-    },
+    { kind: 'gravel', z: 50, outer: [[80, 70], [150, 70], [150, 110], [80, 110]] },
+    { kind: 'service_road', z: 70, line: [[-140, 80], [0, 80], [60, 100]] },
   ],
 };
 
-const calls1 = renderTrack(trackWithEnv);
-const calls2 = renderTrack(trackWithEnv);
+// 1. buildEnvCache sorts ascending by z and produces deterministic forest trees & grandstand spectators
+const cache1 = buildEnvCache(trackWithEnv.env);
+const cache2 = buildEnvCache(trackWithEnv.env);
+assert.equal(cache1.length, 5);
+assert.deepEqual(cache1.map(c => c.z), [30, 50, 70, 85, 90], 'envCache must sort by ascending z');
+const forest1 = cache1.find(c => c.kind === 'forest');
+const forest2 = cache2.find(c => c.kind === 'forest');
+assert.ok(forest1.trees.length > 0, 'expected deterministic tree positions in forest');
+assert.deepEqual(forest1.trees, forest2.trees, 'tree positions must be deterministic');
+const gs1 = cache1.find(c => c.kind === 'grandstand');
+assert.ok(gs1.gs && gs1.gs.spectators.length > 0, 'expected spectators computed for grandstand');
 
-// 1. Polygons with holes use fill('evenodd')
-const evenoddIdx = calls1
-  .map((c, i) => (c.op === 'fill' && c.args[0] === 'evenodd' ? i : -1))
-  .filter(i => i >= 0);
-assert.ok(evenoddIdx.length >= 1, 'expected fill("evenodd") for env polygons');
+// 2. Empty/undefined env completes cleanly
+assert.deepEqual(buildEnvCache([]), []);
+assert.deepEqual(buildEnvCache(undefined), []);
 
-// 2. Deterministic tree circles across two runs
-const arcs1 = calls1.filter(c => c.op === 'arc');
-const arcs2 = calls2.filter(c => c.op === 'arc');
-assert.ok(arcs1.length > 0, 'expected tree canopy arc calls in forest');
-assert.equal(arcs1.length, arcs2.length, 'tree circle count should be deterministic');
-for (let i = 0; i < arcs1.length; i++) {
-  assert.deepEqual(arcs1[i].args, arcs2[i].args, `tree arc ${i} should match across runs`);
-}
-
-// 3. Environment layers draw before track layers
-const lastEnvFillIdx = evenoddIdx[evenoddIdx.length - 1];
-const lastTreeArcIdx = calls1.map((c, i) => (c.op === 'arc' ? i : -1)).filter(i => i >= 0).pop();
-const trackBorderIdx = calls1.findIndex(c => c.op === 'stroke' && c.strokeStyle === '#e9e9e4');
-const pitTextIdx = calls1.findIndex(c => c.op === 'fillText' && c.args[0] === 'PIT');
-assert.ok(trackBorderIdx > 0, 'expected track border stroke');
-assert.ok(pitTextIdx > 0, 'expected PIT label fillText');
-assert.ok(lastEnvFillIdx < trackBorderIdx, 'env polygons must draw before track border');
-assert.ok(lastTreeArcIdx < trackBorderIdx, 'tree canopies must draw before track border');
-assert.ok(lastEnvFillIdx < pitTextIdx, 'env polygons must draw before PIT label');
-
-// 4. Grandstand tiered roof lines draw strokes inside a clip block
-const clipIdx = calls1.findIndex(c => c.op === 'clip');
-assert.ok(clipIdx >= 0, 'expected clip call for grandstand tiered roof lines');
-const strokeAfterClip = calls1.slice(clipIdx + 1).some(c => c.op === 'stroke' && c.strokeStyle === 'rgba(255,255,255,.14)');
-assert.ok(strokeAfterClip, 'expected grandstand tier stroke after clip');
-
-// 5. Empty or missing env completes without error
-renderTrack({ ...trackWithEnv, id: 'test-empty', env: [] });
-renderTrack({ ...trackWithEnv, id: 'test-undef', env: undefined });
-
-// 6. Overview dot LOD, zoomed follow vector skids, minimap, and screen-space tags
-{
-  const created = [];
-  globalThis.window = { devicePixelRatio: 1 };
-  globalThis.document = {
-    createElement() {
-      const calls = [];
-      const ctx = makeMockCtx(calls);
-      const canvas = { width: 0, height: 0, getContext: () => ctx, calls };
-      created.push(canvas);
-      return canvas;
-    },
-  };
-  const mainCalls = [];
-  const mainCtx = makeMockCtx(mainCalls);
-  const cv = {
-    width: 0,
-    height: 0,
-    parentElement: { clientWidth: 800, clientHeight: 600 },
-    getContext: () => mainCtx,
-    addEventListener: () => {},
-  };
-  const view = makeView(cv);
-  view.setTrack(trackWithEnv);
-  const race = {
-    L: 2.0,
-    k: 60,
-    sc: 0,
-    cars: [
-      { id: 0, me: true, s: 10, d: 0, v: 45, yaw: 0, p: 100, out: 0, pitT: 0, c1: '#e3261b', c2: '#fff', num: 1 },
-      { id: 1, me: false, s: 2, d: 2, v: 44, yaw: 0, p: 92, out: 0, pitT: 0, c1: '#2673e3', c2: '#fff', num: 2 },
-    ],
-    trucks: [],
-  };
-  // Overview zoom (zoom = 1) -> dot LOD (arc calls, no car number)
-  view.draw(race, 'gt', [], 0.016);
-  const overviewArcs = mainCalls.filter(c => c.op === 'arc').length;
-  assert.ok(overviewArcs >= 2, 'expected overview dot LOD arcs');
-
-  // Zoomed follow -> vector skids, minimap, and screen-space tags
-  mainCalls.length = 0;
-  view.onEvents([{ type: 'lockup', s: 10, d: 0, c: race.cars[0] }], race);
-  view.setFollow(true);
-  view.draw(race, 'gt', [], 1.0);
-  const tagTexts = mainCalls.filter(c => c.op === 'fillText').map(c => c.args[0]);
-  assert.ok(tagTexts.some(t => String(t).includes('P1') && String(t).includes('YOU')), 'expected screen-space P1 · YOU tag');
-  const minimapRects = mainCalls.filter(c => c.op === 'roundRect' && c.fillStyle === 'rgba(15,18,22,.72)');
-  assert.ok(minimapRects.length >= 1, 'expected minimap card roundRect');
-
-  // Regression: smooth follow-camera zoom without viewport jump
-  for (let i = 0; i < 10; i++) view.draw(race, 'gt', [], 0.1);
-  mainCalls.length = 0;
-  view.draw(race, 'gt', [], 0.016);
-  const startZoom = mainCalls.find(c => c.op === 'scale')?.args[0] || 1;
-  assert.ok(startZoom >= 2, `expected settled follow zoom >= 2, got ${startZoom}`);
-  const startTag = mainCalls.find(c => c.op === 'fillText' && String(c.args[0]).includes('P1'));
-  assert.ok(startTag, 'expected P1 tag before zoomBy');
-
-  view.zoomBy(1.5);
-  let prevX = startTag.args[1], prevY = startTag.args[2];
-  const zooms = [];
-  for (let i = 0; i < 15; i++) {
-    mainCalls.length = 0;
-    view.draw(race, 'gt', [], 0.016);
-    const z = mainCalls.find(c => c.op === 'scale')?.args[0];
-    const tag = mainCalls.find(c => c.op === 'fillText' && String(c.args[0]).includes('P1'));
-    assert.ok(z !== undefined && tag, `expected scale and P1 tag on frame ${i}`);
-    zooms.push(z);
-    const jump = Math.hypot(tag.args[1] - prevX, tag.args[2] - prevY);
-    assert.ok(jump < 20, `expected continuous car screen pos (<20px), got ${jump.toFixed(2)}px on frame ${i}`);
-    prevX = tag.args[1];
-    prevY = tag.args[2];
+// 3. All 18 real OSM circuits: track art, 3D elevation/banking, and clearance invariants
+for (const [id, tr] of Object.entries(TRACKS)) {
+  const G = geo(tr);
+  const art = buildTrackArt(G, tr);
+  const theme = themeFor(tr);
+  assert.ok(theme.bg && theme.asphalt && theme.water && theme.kerbA, `${id} theme missing required keys`);
+  assert.equal(art.gridBoxes.length, 10, `${id} should have 10 starting grid boxes`);
+  assert.equal(art.pitStalls.length, 10, `${id} should have 10 pit stalls`);
+  if (tr.type !== 'oval') {
+    assert.ok(art.kerbs.length > 0, `${id} should generate continuous kerbs`);
   }
-  assert.ok(zooms[0] > startZoom && zooms[0] < startZoom * 1.49, `expected smooth zoom on frame 0, got ${zooms[0]}`);
-  assert.ok(zooms[zooms.length - 1] > zooms[0], `expected zoom to continue easing, got ${zooms[zooms.length - 1]} <= ${zooms[0]}`);
+
+  const [x0, y0, x1, y1] = G.bounds;
+  const scale = 160 / Math.max(1, x1 - x0, y1 - y0);
+  const profile = makeTrackProfile(G, tr, scale);
+  if (id === 'suzuka') {
+    assert.ok(profile.overIdx >= 0, 'suzuka must detect figure-8 overpass');
+    assert.ok(profile.elevAt(profile.overIdx * G.ds) >= 0.55, 'suzuka bridge peak must elevate >= 0.55');
+    assert.equal(profile.elevAt(((profile.overIdx + Math.floor(G.N / 2)) % G.N) * G.ds), 0, 'suzuka far from bridge must be flat');
+  } else {
+    assert.equal(profile.elevAt(0), 0, `${id} non-suzuka track must have 0 bridge elevation`);
+  }
+  if (tr.bank > 0) {
+    let maxBankI = 0;
+    for (let i = 1; i < G.N; i++) if (G.bank[i] > G.bank[maxBankI]) maxBankI = i;
+    const sBank = maxBankI * G.ds;
+    assert.ok(
+      profile.surfaceYAt(sBank, -G.pitSide * G.hw) > profile.surfaceYAt(sBank, G.pitSide * G.hw),
+      `${id} banked turn outside must sit higher than inside`
+    );
+  }
+
+  const clearance = makeTrackClearance(G);
+  const envCache = buildEnvCache(tr.env);
+  const keptBldgs = [];
+  for (const item of envCache) {
+    if (!item.f.outer) continue;
+    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3)) {
+      keptBldgs.push(item.bbox);
+      assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.3, `${id} kept building vertex too close`);
+    }
+    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2)) {
+      assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.2, `${id} kept grandstand vertex too close`);
+    }
+  }
+  const overlapsBldg = (mx, my, pad) => keptBldgs.some(b => mx >= b.minX - pad && mx <= b.maxX + pad && my >= b.minY - pad && my <= b.maxY + pad);
+  const gar = findFallbackGarage(G, clearance, overlapsBldg);
+  if (gar) {
+    assert.ok(clearance.isBoxClear(gar.pose.x, gar.pose.y, gar.pose.a, gar.lenM, gar.depM, 2.2, overlapsBldg), `${id} fallback garage must be clear`);
+  }
+  const gs = findFallbackGrandstand(G, clearance, overlapsBldg);
+  if (gs) {
+    assert.ok(clearance.isBoxClear(gs.pose.x, gs.pose.y, gs.pose.a, gs.lenM, gs.depM, 2.8, overlapsBldg), `${id} fallback grandstand must be clear`);
+  }
+
+  // Pit road merge flush with main track edge and centered on laneD at S/F
+  assert.ok(Math.abs(Math.abs(pitRoadCenterD(G, G.pit.entryStartS)) + G.pit.halfW - G.hw) < 1e-6, `${id} pit entry outer edge must be flush with track`);
+  assert.ok(Math.abs(Math.abs(pitRoadCenterD(G, G.pit.exitEndS)) + G.pit.halfW - G.hw) < 1e-6, `${id} pit exit outer edge must be flush with track`);
+  assert.ok(Math.abs(pitRoadCenterD(G, 0) - G.pit.laneD) < 1e-6, `${id} pit center at S/F must equal laneD`);
+
+  // Clipped OSM barriers must never cross track or pit asphalt
+  for (const item of envCache) {
+    if (item.kind !== 'barrier' || !item.f.line) continue;
+    const runs = clipPolylineByClearance(
+      item.f.line,
+      (x, y) => clearance.asphaltClearance(x, y) > 1.0 && clearance.pitClearance(x, y) > 1.4,
+      1.5,
+      3.0
+    );
+    for (const run of runs) {
+      for (let k = 0; k < run.length - 1; k++) {
+        const [ax, ay] = run[k], [bx, by] = run[k + 1];
+        const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 1.5));
+        for (let s = 0; s <= steps; s++) {
+          const x = ax + (bx - ax) * (s / steps), y = ay + (by - ay) * (s / steps);
+          assert.ok(clearance.asphaltClearance(x, y) > 0.9, `${id} kept barrier crossed track asphalt`);
+          assert.ok(clearance.pitClearance(x, y) > 1.3, `${id} kept barrier crossed pit lane`);
+        }
+      }
+    }
+  }
+
+  // Visual Catmull-Rom track samples: dense spacing, exact node agreement, unit normals
+  const vTrack = buildVisualTrackSamples(G, 2.0);
+  assert.ok(vTrack.ds <= 2.5, `${id} visual track spacing must be <= 2.5m`);
+  for (let i = 0; i < G.N; i++) {
+    const vi = i * vTrack.sub;
+    assert.ok(Math.hypot(vTrack.cx[vi] - G.cx[i], vTrack.cy[vi] - G.cy[i]) < 1e-6, `${id} visual sample must match node ${i}`);
+    assert.ok(Math.abs(Math.hypot(vTrack.nx[vi], vTrack.ny[vi]) - 1) < 1e-6, `${id} visual normal must be unit length`);
+  }
 }
 
-// 5. Dynamic maxZoom across kart, oval, and GP tracks + crisp high-zoom rendering
+// 3b. roundPolylineCorners preserves endpoints and smooths sharp corners without NaNs
 {
-  const makeTestView = (track) => {
-    globalThis.window = { devicePixelRatio: 1 };
-    globalThis.document = {
-      createElement() {
-        const calls = [];
-        const ctx = makeMockCtx(calls);
-        return { width: 0, height: 0, getContext: () => ctx, calls };
-      },
-    };
-    const mainCalls = [];
-    const mainCtx = makeMockCtx(mainCalls);
-    const cv = {
-      width: 0, height: 0,
-      parentElement: { clientWidth: 800, clientHeight: 600 },
-      getContext: () => mainCtx,
-      addEventListener: () => {},
-    };
-    const view = makeView(cv);
-    view.setTrack(track);
-    return { view, mainCalls };
-  };
-
-  const kartTrack = { ...trackWithEnv, id: 'kart-test', type: 'kart', base: 8 };
-  const gpTrack = {
-    ...trackWithEnv, id: 'gp-test', type: 'road', base: 14,
-    pts: [[-600, -360], [600, -360], [720, -240], [720, 240], [600, 360], [-600, 360], [-720, 240], [-720, -240]],
-  };
-  const ovalTrack = { ...trackWithEnv, id: 'oval-test', type: 'oval', base: 14 };
-
-  const kv = makeTestView(kartTrack);
-  const gv = makeTestView(gpTrack);
-  const ov = makeTestView(ovalTrack);
-
-  kv.view.draw({ L: 2.0, W: 1.4, k: 22, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 18, me: true, p: 1, c1: '#e22', c2: '#fff', num: 1, in: {} }] }, 'kart', [], 0.016);
-  gv.view.draw({ L: 5.0, W: 2.0, k: 85, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 60, me: true, p: 1, c1: '#28e', c2: '#fff', num: 2, in: {} }] }, 'gt', [], 0.016);
-  ov.view.draw({ L: 5.0, W: 2.0, k: 90, cars: [{ id: 1, s: 0, d: 0, yaw: 0, v: 70, me: true, p: 1, c1: '#ea2', c2: '#111', num: 3, in: {} }] }, 'stock', [], 0.016);
-
-  const kMax = kv.view.getCam().maxZoom;
-  const gMax = gv.view.getCam().maxZoom;
-  const oMax = ov.view.getCam().maxZoom;
-  assert.ok(kMax >= 18 && kMax <= 120, `kart maxZoom out of [18,120]: ${kMax}`);
-  assert.ok(gMax >= 18 && gMax <= 120, `GP maxZoom out of [18,120]: ${gMax}`);
-  assert.ok(oMax >= 18 && oMax <= 120, `oval maxZoom out of [18,120]: ${oMax}`);
-  assert.ok(gMax > oMax, `expected long GP maxZoom (${gMax}) > short oval maxZoom (${oMax})`);
-
-  // Zoom all the way in to maxZoom on GP track and render with lockup/debris
-  gv.view.setFollow(true);
-  gv.view.zoomBy(200);
-  const gpRace = {
-    L: 5.0, W: 2.0, k: 85,
-    cars: [{ id: 1, s: 10, d: 0, yaw: 0, v: 40, me: true, p: 1, c1: '#28e', c2: '#fff', num: 2, frontSat: 1.05, in: { brk: 0.8 } }],
-  };
-  gv.view.onEvents([{ type: 'contact', a: gpRace.cars[0], b: gpRace.cars[0], sev: 0.6, tier: 'shunt' }], gpRace);
-  for (let i = 0; i < 60; i++) gv.view.draw(gpRace, 'gt', [], 0.016);
-  const camAtMax = gv.view.getCam();
-  assert.ok(Math.abs(camAtMax.zoom - gMax) < 0.05, `expected zoom to reach maxZoom (${gMax}), got ${camAtMax.zoom}`);
+  const raw = [[0, 0], [20, 0], [20, 20]];
+  const rounded = roundPolylineCorners(raw, 6.0, 4);
+  assert.deepEqual(rounded[0], [0, 0], 'roundPolylineCorners must preserve start');
+  assert.deepEqual(rounded[rounded.length - 1], [20, 20], 'roundPolylineCorners must preserve end');
+  assert.ok(rounded.length > raw.length, 'roundPolylineCorners must subdivide sharp corner');
+  for (const [x, y] of rounded) assert.ok(Number.isFinite(x) && Number.isFinite(y), 'rounded coords must be finite');
 }
 
-// Regression: paintEnv must cull off-screen features when passed array viewRect [minX, minY, maxX, maxY]
-{
-  const envCache = buildEnvCache([
-    { kind: 'building', z: 80, outer: [[-500, -500], [-480, -500], [-480, -480], [-500, -480]] },
-    { kind: 'building', z: 80, outer: [[0, 0], [20, 0], [20, 20], [0, 20]] },
-  ]);
+// 4. Tree distance sorting produces finite non-NaN values on >1600-tree circuits (Le Mans, Suzuka)
+for (const id of ['lemans', 'suzuka']) {
+  const G = geo(TRACKS[id]);
+  const clearance = makeTrackClearance(G);
+  const envCache = buildEnvCache(TRACKS[id].env);
+  const trees = envCache.flatMap(x => x.trees || []);
+  assert.ok(trees.length > 1600, `${id} should have >1600 trees`);
+  const sorted = trees.map(t => clearance.approxTrackDist2(t.wx, t.wy)).sort((a, b) => a - b);
+  assert.ok(Number.isFinite(sorted[0]) && Number.isFinite(sorted[sorted.length - 1]), `${id} tree distances must be finite`);
+  assert.ok(sorted[0] <= sorted[1599], `${id} tree sort must be monotonic`);
+}
+
+// 5. 2D preview & overview dot helpers draw cleanly across all car kinds
+for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
   const calls = [];
   const ctx = makeMockCtx(calls);
-  paintEnv(ctx, envCache, themeFor({ id: 'monza', type: 'road' }), {}, 1, 0, 0, 2, [-10, -10, 30, 30]);
-  const fills = calls.filter(c => c.op === 'fill');
-  assert.equal(fills.length, 2, `expected 1 culled and 1 drawn building (2 fills with shadow), got ${fills.length}`);
+  drawCar(ctx, kind, 80, '#e3261b', '#f3f3f1', 7);
+  drawCarDot(ctx, 40, 40, 6, '#e3261b', '#f3f3f1', 7, true, false);
+  assert.ok(calls.length > 5, `${kind} should emit drawing commands`);
+}
+
+// 6. computeShadowFrustum keeps snapped center within 1 texel across pans & zoom tiers
+{
+  const sLen = Math.hypot(0.65, 0.82, 0.76);
+  const sunDir = { x: 0.65 / sLen, y: 0.82 / sLen, z: 0.76 / sLen };
+  const elev = (52 * Math.PI) / 180;
+  for (const [tx, tz] of [[0, 0], [65, 65], [-70, 55]]) {
+    for (const hw of [6, 18, 42, 90]) {
+      const sh = computeShadowFrustum(tx, tz, hw, hw * 0.65, sunDir, elev, 0, 2048);
+      assert.ok([18, 36, 72, 136].includes(sh.extent), 'extent must belong to discrete tiers');
+      assert.ok(Math.hypot(sh.snapX - tx, sh.snapY, sh.snapZ - tz) <= sh.texelSize * 1.05, 'snapped shadow center must stay within 1 texel of target');
+      assert.ok(sh.normalBias <= 0.022 && sh.normalBias >= 0.006, 'normalBias must stay bounded');
+      assert.ok(sh.radius >= 1.4 && sh.radius <= 3.2, 'shadow radius must stay bounded');
+    }
+  }
+  const sh1 = computeShadowFrustum(10, -20, 20, 14, sunDir, elev, 36, 2048);
+  assert.equal(sh1.extent, 36, 'hysteresis should keep current tier on small zoom changes');
+}
+
+// 7. Regression checks for js/render.js camera, fog, shadow frustum, and dot-assist
+{
+  const renderSrc = fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8');
+  assert.ok(renderSrc.includes("camMode !== 'ground' && carScreenPx < 5.5"), 'ground mode must disable useDotAssist');
+  assert.ok(renderSrc.includes('const horizonFog = new THREE.Fog('), 'horizonFog must be defined');
+  assert.ok(renderSrc.includes('scene.fog = horizonFog;'), 'ground mode must restore horizonFog');
+  assert.ok(renderSrc.includes('scene.fog = null;'), 'iso mode must disable scene.fog');
+  assert.ok(renderSrc.includes('horizonFog.color.setHex('), 'horizonFog color must update on track load');
+  assert.ok(renderSrc.includes('updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);'), 'ground mode must push shadow frustum 20 units ahead with halfW=36, halfH=36');
+  assert.ok(renderSrc.includes('new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500)'), 'ortho camera near/far must be 10..500');
+  const projCalls = renderSrc.match(/^\s*camera\.updateProjectionMatrix\(\)/gm) || [];
+  assert.equal(projCalls.length, 1, 'camera.updateProjectionMatrix() must not be duplicated');
+  assert.ok(renderSrc.includes("if (camMode === 'top') {"), 'top-down 2D camera mode must be handled');
+  assert.ok(renderSrc.includes('camera.up.set(0, 0, -1);'), 'top-down 2D mode must set camera up vector away from look axis');
+  assert.ok(renderSrc.includes('camera.position.set(targetX, CAM_DIST, targetZ);'), 'top-down 2D mode must place camera directly overhead');
+
+  // Regression checks for pit box clearance, isotropic ribbon UVs, and textured OSM surfaces
+  const modelsSrc = fs.readFileSync(new URL('../js/models3d.js', import.meta.url), 'utf8');
+  assert.ok(modelsSrc.includes('uv[i * 4 + 3] = wSeg * invTile;'), 'flat ribbons must use isotropic meter-based V UVs');
+  assert.ok(modelsSrc.includes('map: createOsmGrassTexture(theme), bumpMap: grassBump'), 'OSM grass polygons must use lazy textured grass + bump');
+  assert.ok(modelsSrc.includes('map: createRoofTexture('), 'OSM building roofs must use procedural roof texture');
+  assert.ok(modelsSrc.includes('map: createGrandstandTexture()'), 'OSM grandstand decks must use terraced seating texture');
+  assert.ok(modelsSrc.includes('unfoldOffsetPolyline(pts, rawYs, closed)'), 'walls and kerbs must unfold offset self-intersections');
+  assert.ok(modelsSrc.includes('function buildMonacoHarbor('), 'Monaco must build Port Hercule quays and yachts');
+  assert.ok(modelsSrc.includes('new THREE.InstancedMesh(hullGeo, matHull, count)'), 'Monaco yachts must use InstancedMesh');
+
+  // unfoldOffsetPolyline removes bowtie loops cleanly while preserving valid sharp hairpins
+  const bowtie = [
+    { x: 0, z: 0 }, { x: 10, z: 0 }, { x: 12, z: 2 }, { x: 8, z: 2 }, { x: 10, z: -2 }, { x: 10, z: -10 },
+  ];
+  const unf = unfoldOffsetPolyline(bowtie, [0, 0, 0, 0, 0, 0], false);
+  assert.ok(unf.pts.length < bowtie.length, `expected bowtie loop trimmed, got ${unf.pts.length} pts`);
+  assert.ok(unf.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.z)), 'unfolded points must be finite');
+  const hairpin = [
+    { x: -2, z: 0 }, { x: -1.5, z: 5 }, { x: -1, z: 10 }, { x: -0.5, z: 15 }, { x: 0, z: 20 },
+    { x: 0.5, z: 15 }, { x: 1, z: 10 }, { x: 1.5, z: 5 }, { x: 2, z: 0 },
+  ];
+  const unfHairpin = unfoldOffsetPolyline(hairpin, hairpin.map(() => 0), false);
+  assert.equal(unfHairpin.pts.length, hairpin.length, 'valid 170-deg hairpin apex must not be deleted');
+  assert.equal(Math.max(...unfHairpin.pts.map(p => p.z)), 20, 'hairpin apex tip must stay at z=20');
+  for (const [id, tr] of Object.entries(TRACKS)) {
+    const G = geo(tr);
+    const boxHalfW = G.pit.halfW * 0.32;
+    const innerEdge = Math.abs(G.pit.boxD - G.pit.laneD) - boxHalfW;
+    assert.ok(innerEdge > 0.085, `${id} pit box inner edge (${innerEdge.toFixed(3)}m) must clear laneD divider line (0.085m)`);
+  }
 }
 
 console.log('render-env-test: all assertions passed');

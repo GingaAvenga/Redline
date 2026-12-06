@@ -1,4 +1,5 @@
 // 2D Rigid-Body + Pacejka Tire Physics & Impulse Collisions
+import { CAR_SHAPES } from './data.js';
 
 export const RHO = 1.225;
 export const GRAV = 9.81;
@@ -12,15 +13,15 @@ export const SURFACE = {
 };
 
 export const VEH = {
-  kart:    { mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.08, B: 11.0, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.44, Crr: 0.015, relaxLen: 0.25 },
-  gp:      { mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.07, B: 13.0, C: 1.65, E:  0.00, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  indy:    { mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.58, E: -0.05, rearGripBias: 1.03, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  stock:   { mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
-  truck:   { mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
-  gt:      { mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  proto:   { mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
-  hyper:   { mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.07, B: 11.5, C: 1.55, E: -0.10, rearGripBias: 1.02, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.26 },
+  kart:    { openWheel: false, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.015, bumpK: 180000, mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
+  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.25 },
+  gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.040, B: 12.5, C: 1.50, E: -0.35, rearGripBias: 1.10, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.28 },
+  indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.28 },
+  stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
+  truck:   { openWheel: false, Ix: 750, Iy: 2150, trackW: 1.62, rideH: 0.130, kSusp: 36000,  cSusp: 3800, kArb: 12000, bumpGap: 0.065, bumpK: 110000, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
+  gt:      { openWheel: false, Ix: 480, Iy: 1550, trackW: 1.58, rideH: 0.070, kSusp: 65000,  cSusp: 4800, kArb: 24000, bumpGap: 0.030, bumpK: 220000, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  proto:   { openWheel: false, Ix: 340, Iy: 1080, trackW: 1.62, rideH: 0.055, kSusp: 90000,  cSusp: 5500, kArb: 34000, bumpGap: 0.022, bumpK: 300000, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
+  hyper:   { openWheel: false, Ix: 380, Iy: 1250, trackW: 1.64, rideH: 0.060, kSusp: 88000,  cSusp: 5400, kArb: 32000, bumpGap: 0.024, bumpK: 290000, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -32,20 +33,22 @@ export function buildSpec(tier) {
   const vmax = tier.vmax / 3.6;
   const FdownMax = 0.5 * RHO * base.ClA * vmax * vmax;
   const P0 = (0.5 * RHO * base.CdA * vmax * vmax + base.Crr * (base.mass * GRAV + FdownMax)) * vmax;
-  return { ...base, lr, lf, vmax, FdownMax, P0 };
+  return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0 };
 }
 
-export function maxCornerSpeed(spec, kappa, bankRad = 0, muScale = 1) {
+export function maxCornerSpeedTrig(spec, kappa, cosB, sinB, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
   const k = Math.abs(kappa);
-  if (k < 1e-6) return spec.vmax;
+  if (k < 1e-6) return maxV;
   const muEff = spec.mu0 * muScale;
-  const cosB = Math.cos(bankRad);
-  const sinB = Math.sin(bankRad);
-  const denom = spec.mass * k * (cosB - muEff * sinB) - 0.5 * RHO * spec.ClA * muEff;
-  if (denom <= 1e-6) return spec.vmax;
+  const denom = spec.mass * k * (cosB - muEff * sinB) - 0.5 * RHO * spec.ClA * downforceScale * muEff;
+  if (denom <= 1e-6) return maxV;
   const num = spec.mass * GRAV * (muEff * cosB + sinB);
   if (num <= 0) return 0;
-  return Math.min(spec.vmax, Math.sqrt(num / denom));
+  return Math.min(maxV, Math.sqrt(num / denom));
+}
+
+export function maxCornerSpeed(spec, kappa, bankRad = 0, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
+  return maxCornerSpeedTrig(spec, kappa, Math.cos(bankRad), Math.sin(bankRad), muScale, downforceScale, maxV);
 }
 
 function pacejkaLat(alpha, FyMax, B, C, E) {
@@ -55,7 +58,32 @@ function pacejkaLat(alpha, FyMax, B, C, E) {
   return -FyMax * Math.sin(C * Math.atan(phi));
 }
 
+// Reusable zero-allocation scratch buffers for stepVehicle
+const _lx = new Float64Array(4);
+const _ly = new Float64Array(4);
+const _sat = new Float64Array(4);
+const _fStat = new Float64Array(4);
+const _zCorner = new Float64Array(4);
+const _vzCorner = new Float64Array(4);
+const _arbSign = new Float64Array(4);
+const _fzFallback = new Float64Array(4);
+
 export function stepVehicle(c, spec, h, env = {}) {
+  // Default 6-DOF & damage fields for backwards compatibility
+  if (c.z === undefined) c.z = 0;
+  if (c.vz === undefined) c.vz = 0;
+  if (c.pitch === undefined) c.pitch = 0;
+  if (c.roll === undefined) c.roll = 0;
+  if (c.pitchRate === undefined) c.pitchRate = 0;
+  if (c.rollRate === undefined) c.rollRate = 0;
+  if (c.isAirborne === undefined) c.isAirborne = false;
+  if (c.landImp === undefined) c.landImp = 0;
+  if (c.interlockT === undefined) c.interlockT = 0;
+  if (c.steerBias === undefined) c.steerBias = 0;
+  if (c.latGripPen === undefined) c.latGripPen = 0;
+  if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
+  if (c.puncture === undefined) c.puncture = 0;
+
   const inp = c.in || {};
   const thr = clamp(inp.thr || 0, 0, 1);
   const brk = clamp(inp.brk || 0, 0, 1);
@@ -77,7 +105,13 @@ export function stepVehicle(c, spec, h, env = {}) {
   let vLat = -c.vx * sinT + c.vy * cosT;
   const v = Math.hypot(vLon, vLat);
 
-  const delta = str * spec.maxSteer;
+  // Vertical / airborne state (4-corner suspension integrates z, pitch, roll below)
+  c.landImp = 0;
+  c.bottomImp = 0;
+  c.isAirborne = (c.z || 0) > 0.02;
+  if (c.interlockT > 0) c.interlockT = Math.max(0, c.interlockT - h);
+
+  const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
 
   // Aerodynamics
   const dragScale = env.dragScale ?? 1;
@@ -86,7 +120,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const q = 0.5 * RHO * v * v;
   const Fdrag = q * spec.CdA * dragScale;
   const Fdown = q * spec.ClA * downforceScale;
-  const FdownF = Fdown * spec.aeroBal;
+  const FdownF = Fdown * spec.aeroBal * (1 - clamp(c.frontAeroLoss, 0, 1));
   const FdownR = Fdown * (1 - spec.aeroBal);
 
   // Banking normal & lateral gravity component
@@ -95,102 +129,149 @@ export function stepVehicle(c, spec, h, env = {}) {
   const cosB = Math.cos(bankRad);
   const sinB = Math.sin(bankRad);
 
-  // Normal loads with longitudinal weight transfer from previous step's axLon
+  // 4-wheel normal loads (use 4-corner suspension c.fz when available, else static+transfer fallback)
   const axPrev = c.axLon || 0;
   const dFz = (m * axPrev * spec.hcg) / spec.wb;
   const FzStatic = m * (GRAV * cosB + vLon * vLon * Math.abs(env.kappa || 0) * sinB);
-  const FzF = Math.max(50, FzStatic * spec.wf + FdownF - dFz);
-  const FzR = Math.max(50, FzStatic * (1 - spec.wf) + FdownR + dFz);
+  const fzSumPrev = c.fz ? (c.fz[0] + c.fz[1] + c.fz[2] + c.fz[3]) : 0;
+  let fzW;
+  if (fzSumPrev > 0) {
+    fzW = c.fz;
+  } else {
+    const fzF = Math.max(25, (FzStatic * spec.wf + FdownF - dFz) * 0.5);
+    const fzR = Math.max(25, (FzStatic * (1 - spec.wf) + FdownR + dFz) * 0.5);
+    _fzFallback[0] = fzF;
+    _fzFallback[1] = fzF;
+    _fzFallback[2] = fzR;
+    _fzFallback[3] = fzR;
+    fzW = _fzFallback;
+  }
 
-  // Load-sensitive tire friction
-  const FzNom = (m * GRAV) * 0.5;
-  const muF = spec.mu0 * muSurf * clamp(1 - spec.loadSens * ((FzF - FzNom) / FzNom), 0.65, 1.15);
-  const muR = spec.mu0 * spec.rearGripBias * muSurf * clamp(1 - spec.loadSens * ((FzR - FzNom) / FzNom), 0.65, 1.15);
-
-  // Longitudinal forces (longitudinal-first traction circle)
+  // Longitudinal force request
   let FxReq = 0;
   let braking = false;
-  if (rev && vLon <= 0.5) {
-    // Reverse gear capped at -7 m/s
-    const revMax = -7.0;
-    if (vLon > revMax) {
+  if (rev) {
+    if (vLon > 0.25) {
+      braking = true;
+      FxReq = -Math.max(brk, thr) * m * GRAV * spec.maxBrakeG * 0.65;
+    } else if (vLon > -7.0) {
       FxReq = -thr * m * GRAV * 0.55;
     }
-  } else if (brk > 0.01 && vLon > 0.1) {
+  } else if (brk > 0.01) {
     braking = true;
-    FxReq = -brk * m * GRAV * spec.maxBrakeG;
-  } else if (brk > 0.01 && vLon <= 0.1) {
-    // Hold still under brake
-    FxReq = -vLon * m * 20;
+    FxReq = Math.abs(vLon) > 0.15 ? -Math.sign(vLon) * brk * m * GRAV * spec.maxBrakeG : -vLon * m * 20;
   } else if (thr > 0.01) {
     const vEff = Math.max(v, 3.0);
     const Fpower = (spec.P0 * powerScale) / vEff;
-    const FgripMax = m * GRAV * spec.maxDriveG;
+    const FgripMax = m * GRAV * spec.maxDriveG * clamp(powerScale, 0.75, 1.4);
     FxReq = thr * Math.min(Fpower, FgripMax);
   }
 
-  let FxF = 0;
-  let FxR = 0;
-  if (FxReq >= 0) {
-    FxF = FxReq * spec.driveBias;
-    FxR = FxReq * (1 - spec.driveBias);
-  } else {
-    FxF = FxReq * spec.brakeBias;
-    FxR = FxReq * (1 - spec.brakeBias);
-  }
-
-  const maxFxF = muF * FzF;
-  const maxFxR = muR * FzR;
-  const FxReqF = FxF;
-  const FxReqR = FxR;
-
-  let FyMaxF, FyMaxR;
-  if (Math.abs(FxReqF) > maxFxF) {
-    FxF = Math.sign(FxReqF) * 0.86 * maxFxF;
-    FyMaxF = 0.18 * maxFxF;
-  } else {
-    FyMaxF = Math.sqrt(Math.max(0, maxFxF * maxFxF - FxF * FxF));
-  }
-  if (Math.abs(FxReqR) > maxFxR) {
-    FxR = Math.sign(FxReqR) * 0.86 * maxFxR;
-    FyMaxR = 0.18 * maxFxR;
-  } else {
-    FyMaxR = Math.sqrt(Math.max(0, maxFxR * maxFxR - FxR * FxR));
-  }
-
-  // Wheel-frame front slip angle + tire relaxation
+  if (!c.alpha) c.alpha = [0, 0, 0, 0];
+  if (!c.wheelLock) c.wheelLock = [false, false, false, false];
+  const halfT = spec.trackW * 0.5;
+  _lx[0] = spec.lf; _lx[1] = spec.lf; _lx[2] = -spec.lr; _lx[3] = -spec.lr;
+  _ly[0] = halfT;   _ly[1] = -halfT;  _ly[2] = halfT;    _ly[3] = -halfT;
   const cosD = Math.cos(delta), sinD = Math.sin(delta);
-  const vfLat = vLat + spec.lf * c.omega;
-  const uwF = vLon * cosD + vfLat * sinD;
-  const vwF = -vLon * sinD + vfLat * cosD;
-  const alphaF_ss = Math.atan2(vwF, Math.hypot(uwF, 2.0));
-  const alphaR_ss = Math.atan2(vLat - spec.lr * c.omega, Math.hypot(vLon, 2.0));
-
   const relK = 1 - Math.exp(-Math.hypot(vLon, 1.5) * h / Math.max(0.1, spec.relaxLen || 0.25));
-  const alphaF = (c.alphaF || 0) + (alphaF_ss - (c.alphaF || 0)) * relK;
-  const alphaR = (c.alphaR || 0) + (alphaR_ss - (c.alphaR || 0)) * relK;
-
-  let FyF = pacejkaLat(alphaF, FyMaxF, spec.B, spec.C, spec.E);
-  let FyR = pacejkaLat(alphaR, FyMaxR, spec.B, spec.C, spec.E);
-
-  // Low-speed fade below 1.0 m/s + semi-implicit stability scale below 5.0 m/s
   const fade = v < 1.0 ? v : 1.0;
   const stab = v < 5.0 ? 1 / (1 + 12 * h * (1 - v / 5.0)) : 1;
-  FyF *= fade * stab;
-  FyR *= fade * stab;
+  const latGripScale = Math.max(0.2, 1 - c.latGripPen) * (c.puncture > 0 ? 0.55 : 1);
+  const FzNom4 = m * GRAV * 0.25;
 
-  // Rolling resistance + aero drag
-  const Froll = crrSurf * (FzF + FzR);
-  const FxTotal = FxF * Math.cos(delta) - FyF * Math.sin(delta) + FxR - Fdrag * (v > 0.01 ? vLon / v : 0) - Froll * Math.sign(vLon);
-  const FyTotal = FxF * Math.sin(delta) + FyF * Math.cos(delta) + FyR;
-  const Mz = spec.lf * (FxF * Math.sin(delta) + FyF * Math.cos(delta)) - spec.lr * FyR;
+  let FxTotal = 0, FyTotal = 0, Mz = 0;
+  _sat[0] = 0; _sat[1] = 0; _sat[2] = 0; _sat[3] = 0;
+
+  if (c.isAirborne) {
+    for (let i = 0; i < 4; i++) c.wheelLock[i] = false;
+    FxTotal = -Fdrag * (v > 0.01 ? vLon / v : 0);
+  } else {
+    let sumFzW = 0;
+    for (let i = 0; i < 4; i++) {
+      const dmg = c.cornerDmg?.[i];
+      const fz_i = dmg?.detached ? 0 : Math.max(0, fzW[i]);
+      sumFzW += fz_i;
+      if (dmg?.detached && Math.abs(vLon) > 0.2) {
+        const scrapeF = -0.35 * m * GRAV * 0.25 * Math.sign(vLon);
+        FxTotal += scrapeF;
+        Mz += -_ly[i] * scrapeF;
+        c.bottomImp = Math.max(c.bottomImp, 0.8);
+      }
+      const isFront = i < 2;
+      const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
+      const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
+      const split = braking ? (isFront ? spec.brakeBias * 0.5 : (1 - spec.brakeBias) * 0.5) : (isFront ? spec.driveBias * 0.5 : (1 - spec.driveBias) * 0.5);
+      const FxReq_i = FxReq * split;
+      const maxFx_i = mu_i * fz_i;
+
+      const u_i = vLon - c.omega * _ly[i];
+      const v_i = vLat + c.omega * _lx[i];
+      const uw_i = isFront ? (u_i * cosD + v_i * sinD) : u_i;
+      const vw_i = isFront ? (-u_i * sinD + v_i * cosD) : v_i;
+      const alpha_ss = Math.atan2(vw_i, Math.hypot(uw_i, 2.0)) + (dmg?.toe || 0);
+      c.alpha[i] = c.alpha[i] + (alpha_ss - c.alpha[i]) * relK;
+
+      let Fx_i = 0, Fy_i = 0;
+      if (fz_i <= 0) {
+        c.wheelLock[i] = false;
+        _sat[i] = 0;
+      } else if (braking && Math.abs(FxReq_i) > maxFx_i) {
+        c.wheelLock[i] = true;
+        const speedW = Math.hypot(uw_i, vw_i);
+        const fSlide = 0.86 * maxFx_i;
+        if (speedW > 0.15) {
+          Fx_i = -fSlide * (uw_i / speedW);
+          Fy_i = -fSlide * (vw_i / speedW) * fade * stab * latGripScale;
+        } else {
+          Fx_i = -uw_i * m * 5;
+          Fy_i = -vw_i * m * 5;
+        }
+        _sat[i] = maxFx_i > 0 ? Math.abs(FxReq_i) / maxFx_i : 1;
+      } else if (!braking && Math.abs(FxReq_i) > maxFx_i) {
+        c.wheelLock[i] = false;
+        Fx_i = Math.sign(FxReq_i) * 0.86 * maxFx_i;
+        const over = clamp((Math.abs(FxReq_i) / maxFx_i - 1) / 0.35, 0, 1);
+        const FyMax_i = (0.45 - 0.27 * over) * maxFx_i;
+        Fy_i = pacejkaLat(c.alpha[i], FyMax_i, spec.B, spec.C, spec.E) * fade * stab * latGripScale;
+        _sat[i] = maxFx_i > 0 ? Math.hypot(FxReq_i, Fy_i) / maxFx_i : 1;
+      } else {
+        c.wheelLock[i] = false;
+        Fx_i = FxReq_i;
+        const FyMax_i = Math.sqrt(Math.max(0, maxFx_i * maxFx_i - Fx_i * Fx_i));
+        Fy_i = pacejkaLat(c.alpha[i], FyMax_i, spec.B, spec.C, spec.E) * fade * stab * latGripScale;
+        _sat[i] = maxFx_i > 0 ? Math.hypot(FxReq_i, Fy_i) / maxFx_i : (Math.abs(FxReq_i) > 1 ? 1 : 0);
+      }
+      const FxW_i = isFront ? (Fx_i * cosD - Fy_i * sinD) : Fx_i;
+      const FyW_i = isFront ? (Fx_i * sinD + Fy_i * cosD) : Fy_i;
+      FxTotal += FxW_i;
+      FyTotal += FyW_i;
+      Mz += _lx[i] * FyW_i - _ly[i] * FxW_i;
+    }
+
+    const Froll = crrSurf * sumFzW;
+    FxTotal -= Fdrag * (v > 0.01 ? vLon / v : 0) + Froll * Math.sign(vLon);
+
+    if (c.puncture > 0 && v > 0.5) {
+      const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture) * Math.min(1, v / 5);
+      FyTotal += wobble;
+      Mz += wobble * spec.lf * 0.4;
+    }
+    if (c.interlockT > 0) {
+      FxTotal -= 12 * m * Math.sign(vLon);
+    }
+  }
+  const alphaF = 0.5 * (c.alpha[0] + c.alpha[1]);
+  const alphaR = 0.5 * (c.alpha[2] + c.alpha[3]);
+  const FxReqF = FxReq * spec.brakeBias, FxReqR = FxReq * (1 - spec.brakeBias);
+  const maxFxF = Math.max(1, _sat[0] > 0 ? Math.abs(FxReqF * 0.5) / _sat[0] : 1);
+  const maxFxR = Math.max(1, _sat[2] > 0 ? Math.abs(FxReqR * 0.5) / _sat[2] : 1);
 
   let axLon = FxTotal / m;
   let ayLat = FyTotal / m;
   let alphaYaw = Mz / Iz;
 
   // Banking lateral gravity in world frame projected to body frame
-  if (bankRad !== 0 && env.trackNx !== undefined && env.trackNy !== undefined) {
+  if (!c.isAirborne && bankRad !== 0 && env.trackNx !== undefined && env.trackNy !== undefined) {
     const gBank = GRAV * sinB * bankSign;
     const gx = gBank * env.trackNx;
     const gy = gBank * env.trackNy;
@@ -198,13 +279,96 @@ export function stepVehicle(c, spec, h, env = {}) {
     ayLat += -gx * sinT + gy * cosT;
   }
 
-  vLon += axLon * h;
-  vLat += ayLat * h;
+  const FzNormal = spec.mass * (GRAV * cosB + vLon * vLon * Math.abs(env.kappa || 0) * sinB);
+  let vx = c.vx + (axLon * cosT - ayLat * sinT) * h;
+  let vy = c.vy + (axLon * sinT + ayLat * cosT) * h;
   c.omega += alphaYaw * h;
 
+  // 4-corner suspension & 6-DOF pitch / roll / heave integration (4 substeps)
+  if (!c.fz) c.fz = [0, 0, 0, 0];
+  if (!c.comp) c.comp = [0, 0, 0, 0];
+  const fStatF = spec.mass * GRAV * spec.wf * 0.5;
+  const fStatR = spec.mass * GRAV * (1 - spec.wf) * 0.5;
+  _fStat[0] = fStatF; _fStat[1] = fStatF; _fStat[2] = fStatR; _fStat[3] = fStatR;
+  const kerbOff = env.surface === 'kerb' ? 0.015 * Math.sin((c.x + c.y) * 3.5) : 0;
+  const hs = h * 0.25;
+  for (let sub = 0; sub < 4; sub++) {
+    const sinP = Math.sin(c.pitch);
+    const sinR = Math.sin(c.roll);
+    for (let i = 0; i < 4; i++) {
+      _zCorner[i] = spec.rideH + c.z + _lx[i] * sinP + _ly[i] * sinR - kerbOff;
+      _vzCorner[i] = (c.vz || 0) + _lx[i] * c.pitchRate + _ly[i] * c.rollRate;
+    }
+    const arbF = (_zCorner[0] - _zCorner[1]) * spec.kArb;
+    const arbR = (_zCorner[2] - _zCorner[3]) * spec.kArb;
+    _arbSign[0] = -arbF; _arbSign[1] = arbF; _arbSign[2] = -arbR; _arbSign[3] = arbR;
+    let sumFz = 0, sumPitchM = 0, sumRollM = 0;
+    let maxFloorPen = 0;
+    for (let i = 0; i < 4; i++) {
+      const comp = Math.max(0, spec.rideH - _zCorner[i]);
+      c.comp[i] = comp;
+      let fz = 0;
+      if (c.cornerDmg?.[i]?.detached) {
+        c.bottomImp = Math.max(c.bottomImp, 0.8);
+      } else if (_zCorner[i] <= spec.rideH) {
+        const bumpEx = Math.max(0, comp - spec.bumpGap);
+        const fBump = bumpEx * spec.bumpK * (1 + bumpEx * 20);
+        fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
+      }
+      if (_zCorner[i] <= 0) {
+        const pen = -_zCorner[i];
+        if (pen > maxFloorPen) maxFloorPen = pen;
+        fz += pen * spec.bumpK * 4 + Math.max(0, -_vzCorner[i]) * spec.cSusp * 2;
+        if (-_vzCorner[i] > 0.35) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
+      }
+      c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
+      sumFz += fz;
+      // Positive fz at front (_lx > 0) pitches nose UP (+pitch); at left (_ly > 0) rolls right-side DOWN (+roll)
+      sumPitchM += fz * _lx[i];
+      sumRollM += fz * _ly[i];
+    }
+    // Inertial weight transfer moments: braking (axLon < 0) pitches nose DOWN (-pitch); left turn (ayLat > 0) rolls right (+roll)
+    const pitchTransfer = spec.mass * axLon * spec.hcg;
+    const rollTransfer = spec.mass * ayLat * spec.hcg;
+    const az = (sumFz - FzNormal - Fdown) / spec.mass;
+    const pitchAcc = (sumPitchM + pitchTransfer) / spec.Iy;
+    const rollAcc = (sumRollM + rollTransfer) / spec.Ix;
+    const prevZ = c.z;
+    c.vz = (c.vz || 0) + az * hs;
+    c.z += c.vz * hs;
+    if (prevZ > 0 && c.z <= 0) {
+      const impactV = Math.max(0, -c.vz);
+      c.z = 0;
+      if (impactV > 0.4) {
+        c.landImp = Math.max(c.landImp, impactV);
+        if (impactV > 1.5) c.bottomImp = Math.max(c.bottomImp, impactV);
+        c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
+        c.vz = impactV > 1.8 ? impactV * 0.22 : c.vz * 0.5;
+      }
+    }
+    if (maxFloorPen > 0 && c.vz < 0) {
+      c.z += maxFloorPen * 0.5;
+      c.vz = Math.max(0, c.vz * -0.18);
+    }
+    c.pitchRate = (c.pitchRate + pitchAcc * hs) * Math.exp(-0.4 * hs);
+    c.rollRate = (c.rollRate + rollAcc * hs) * Math.exp(-0.4 * hs);
+    const maxTilt = c.out || c.isAirborne ? 1.35 : 0.85;
+    c.pitch = clamp(c.pitch + c.pitchRate * hs, -maxTilt, maxTilt);
+    c.roll = clamp(c.roll + c.rollRate * hs, -maxTilt, maxTilt);
+  }
+  c.isAirborne = c.z > 0.02;
+  c.ayLat = ayLat;
+
+  c.theta += c.omega * h;
+  const cosT2 = Math.cos(c.theta);
+  const sinT2 = Math.sin(c.theta);
+  vLon = vx * cosT2 + vy * sinT2;
+  vLat = -vx * sinT2 + vy * cosT2;
+  const vNow = Math.hypot(vLon, vLat);
+
   // Gentle zero-speed damping ONLY below 0.8 m/s
-  if (v < 0.8) {
-    const damp = Math.exp(-8 * (1 - v / 0.8) * h);
+  if (vNow < 0.8) {
+    const damp = Math.exp(-8 * (1 - vNow / 0.8) * h);
     vLat *= damp;
     c.omega *= damp;
     if (brk > 0.01 && thr < 0.01 && Math.abs(vLon) < 0.5) {
@@ -220,9 +384,6 @@ export function stepVehicle(c, spec, h, env = {}) {
     vLon = Math.max(env.speedLimit, vLon - 25.0 * h);
   }
 
-  c.theta += c.omega * h;
-  const cosT2 = Math.cos(c.theta);
-  const sinT2 = Math.sin(c.theta);
   c.vx = vLon * cosT2 - vLat * sinT2;
   c.vy = vLon * sinT2 + vLat * cosT2;
   c.x += c.vx * h;
@@ -234,9 +395,9 @@ export function stepVehicle(c, spec, h, env = {}) {
   c.axLon = axLon;
   c.alphaF = alphaF;
   c.alphaR = alphaR;
-  c.beta = Math.atan2(vLat, Math.max(Math.abs(vLon), 0.5));
-  c.frontSat = Math.hypot(FxReqF, FyF) / Math.max(1, maxFxF);
-  c.rearSat = Math.hypot(FxReqR, FyR) / Math.max(1, maxFxR);
+  c.beta = vNow > 0.5 ? Math.atan2(vLat, vLon) : 0;
+  c.frontSat = Math.max(_sat[0], _sat[1]);
+  c.rearSat = Math.max(_sat[2], _sat[3]);
   c.braking = braking;
 }
 
@@ -260,68 +421,137 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB) {
-  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
-  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+  const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
+  const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
   _axX[1] = -sinA; _axY[1] = cosA;
   _axX[2] = cosB;  _axY[2] = sinB;
   _axX[3] = -sinB; _axY[3] = cosB;
 
-  fillOBBCorners(a, halfL, halfW, _cAx, _cAy);
-  fillOBBCorners(b, halfL, halfW, _cBx, _cBy);
+  const lxA = cosA * aHL, lyA = sinA * aHL, wxA = -sinA * aHW, wyA = cosA * aHW;
+  _cAx[0] = ax + lxA + wxA; _cAy[0] = ay + lyA + wyA;
+  _cAx[1] = ax + lxA - wxA; _cAy[1] = ay + lyA - wyA;
+  _cAx[2] = ax - lxA - wxA; _cAy[2] = ay - lyA - wyA;
+  _cAx[3] = ax - lxA + wxA; _cAy[3] = ay - lyA + wyA;
+
+  const lxB = cosB * bHL, lyB = sinB * bHL, wxB = -sinB * bHW, wyB = cosB * bHW;
+  _cBx[0] = bx + lxB + wxB; _cBy[0] = by + lyB + wyB;
+  _cBx[1] = bx + lxB - wxB; _cBy[1] = by + lyB - wyB;
+  _cBx[2] = bx - lxB - wxB; _cBy[2] = by - lyB - wyB;
+  _cBx[3] = bx - lxB + wxB; _cBy[3] = by - lyB + wyB;
 
   let minPen = Infinity;
   let nx = 0, ny = 0;
+  let bestAxis = 0;
 
   for (let k = 0; k < 4; k++) {
-    const ax = _axX[k], ay = _axY[k];
+    const u = _axX[k], v = _axY[k];
     let minA = Infinity, maxA = -Infinity;
     let minB = Infinity, maxB = -Infinity;
     for (let i = 0; i < 4; i++) {
-      const pA = _cAx[i] * ax + _cAy[i] * ay;
+      const pA = _cAx[i] * u + _cAy[i] * v;
       if (pA < minA) minA = pA;
       if (pA > maxA) maxA = pA;
-      const pB = _cBx[i] * ax + _cBy[i] * ay;
+      const pB = _cBx[i] * u + _cBy[i] * v;
       if (pB < minB) minB = pB;
       if (pB > maxB) maxB = pB;
     }
     const pen = (maxA < maxB ? maxA : maxB) - (minA > minB ? minA : minB);
-    if (pen <= 0) {
-      return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0 };
-    }
+    if (pen <= 0) return null;
     if (pen < minPen) {
       minPen = pen;
-      nx = ax;
-      ny = ay;
+      nx = u;
+      ny = v;
+      bestAxis = k;
     }
   }
 
-  // Ensure normal points from A to B
-  if ((b.x - a.x) * nx + (b.y - a.y) * ny < 0) {
+  if ((bx - ax) * nx + (by - ay) * ny < 0) {
     nx = -nx;
     ny = -ny;
   }
 
-  // Contact point: deepest corner of B into A
-  let px = (a.x + b.x) * 0.5;
-  let py = (a.y + b.y) * 0.5;
-  let bestProj = Infinity;
-  for (let i = 0; i < 4; i++) {
-    const proj = (_cBx[i] - a.x) * nx + (_cBy[i] - a.y) * ny;
-    if (proj < bestProj) {
-      bestProj = proj;
-      px = _cBx[i];
-      py = _cBy[i];
-    }
+  // Reference face (on box owning bestAxis) and incident face (on other box)
+  const refIsA = bestAxis < 2;
+  const rnx = refIsA ? nx : -nx;
+  const rny = refIsA ? ny : -ny;
+  const rtx = -rny, rty = rnx;
+  const refExtent = bestAxis === 0 ? aHL : bestAxis === 1 ? aHW : bestAxis === 2 ? bHL : bHW;
+  const refSide = bestAxis === 0 ? aHW : bestAxis === 1 ? aHL : bestAxis === 2 ? bHW : bHL;
+  const rcx = refIsA ? ax : bx;
+  const rcy = refIsA ? ay : by;
+  const rfx = rcx + rnx * refExtent;
+  const rfy = rcy + rny * refExtent;
+
+  const incX = refIsA ? _cBx : _cAx;
+  const incY = refIsA ? _cBy : _cAy;
+  const iCos = refIsA ? cosB : cosA;
+  const iSin = refIsA ? sinB : sinA;
+  // Find incident edge whose outward normal is most opposite to (rnx, rny)
+  const dot0 = iCos * rnx + iSin * rny;
+  const dot1 = -iSin * rnx + iCos * rny;
+  let i0, i1;
+  if (Math.abs(dot0) >= Math.abs(dot1)) {
+    if (dot0 < 0) { i0 = 0; i1 = 1; } else { i0 = 2; i1 = 3; }
+  } else {
+    if (dot1 < 0) { i0 = 3; i1 = 0; } else { i0 = 1; i1 = 2; }
   }
 
-  // Positional split
+  let x1 = incX[i0], y1 = incY[i0];
+  let x2 = incX[i1], y2 = incY[i1];
+  // Clip segment (x1,y1)-(x2,y2) against side planes ±refSide along (rtx, rty)
+  const refC = rfx * rtx + rfy * rty;
+  const minS = refC - refSide;
+  const maxS = refC + refSide;
+  let s1 = x1 * rtx + y1 * rty;
+  let s2 = x2 * rtx + y2 * rty;
+  if (s1 < minS && s2 >= minS) {
+    const t = (minS - s1) / (s2 - s1);
+    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; s1 = minS;
+  } else if (s2 < minS && s1 >= minS) {
+    const t = (minS - s2) / (s1 - s2);
+    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; s2 = minS;
+  }
+  if (s1 > maxS && s2 <= maxS) {
+    const t = (maxS - s1) / (s2 - s1);
+    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t;
+  } else if (s2 > maxS && s1 <= maxS) {
+    const t = (maxS - s2) / (s1 - s2);
+    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t;
+  }
+
+  const points = [];
+  const p1 = (rfx - x1) * rnx + (rfy - y1) * rny;
+  if (p1 >= -1e-4) points.push({ x: x1, y: y1, pen: Math.max(0, p1), jnAcc: 0, jtAcc: 0 });
+  const p2 = (rfx - x2) * rnx + (rfy - y2) * rny;
+  if (p2 >= -1e-4 && (points.length === 0 || Math.hypot(x2 - x1, y2 - y1) > 1e-4)) {
+    points.push({ x: x2, y: y2, pen: Math.max(0, p2), jnAcc: 0, jtAcc: 0 });
+  }
+  if (points.length === 0) {
+    let bestP = Infinity, bxP = (ax + bx) * 0.5, byP = (ay + by) * 0.5;
+    for (let i = 0; i < 4; i++) {
+      const proj = (_cBx[i] - ax) * nx + (_cBy[i] - ay) * ny;
+      if (proj < bestP) { bestP = proj; bxP = _cBx[i]; byP = _cBy[i]; }
+    }
+    points.push({ x: bxP, y: byP, pen: minPen, jnAcc: 0, jtAcc: 0 });
+  }
+
+  let px = 0, py = 0;
+  for (let i = 0; i < points.length; i++) { px += points[i].x; py += points[i].y; }
+  px /= points.length;
+  py /= points.length;
+
+  return { pen: minPen, nx, ny, px, py, points };
+}
+
+function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35) {
+  const { pen, nx, ny, px, py } = col;
   const invMassA = 1 / massA;
   const invMassB = 1 / massB;
   const invMassSum = invMassA + invMassB;
   const slop = 0.005;
-  const corr = Math.max(0, minPen - slop) * 0.8 / invMassSum;
+  const corr = Math.max(0, pen - slop) * 0.8 / invMassSum;
   a.x -= nx * corr * invMassA;
   a.y -= ny * corr * invMassA;
   b.x += nx * corr * invMassB;
@@ -329,7 +559,6 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
 
   const rAx = px - a.x, rAy = py - a.y;
   const rBx = px - b.x, rBy = py - b.y;
-
   const vAx = a.vx - a.omega * rAy;
   const vAy = a.vy + a.omega * rAx;
   const vBx = b.vx - b.omega * rBy;
@@ -340,11 +569,8 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   const relVn = rvx * nx + rvy * ny;
 
   if (relVn > 0) {
-    return { hit: true, pen: minPen, nx, ny, px, py, relVn, jn: 0, jt: 0, impNorm: 0 };
+    return { hit: true, pen, nx, ny, px, py, relVn, jn: 0, jt: 0, impNorm: 0 };
   }
-
-  const e = 0.18;
-  const muBody = 0.35;
 
   const rACrossN = rAx * ny - rAy * nx;
   const rBCrossN = rBx * ny - rBy * nx;
@@ -356,7 +582,7 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   const rACrossT = rAx * ty - rAy * tx;
   const rBCrossT = rBx * ty - rBy * tx;
   const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
-  const jt = clamp(-relVt / denomT, -muBody * jn, muBody * jn);
+  const jt = clamp(-relVt / denomT, -mu * jn, mu * jn);
 
   const jx = jn * nx + jt * tx;
   const jy = jn * ny + jt * ty;
@@ -369,18 +595,210 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   b.vy += jy * invMassB;
   b.omega += (rBx * jy - rBy * jx) / IzB;
 
-  return {
-    hit: true,
-    pen: minPen,
-    nx,
-    ny,
-    px,
-    py,
-    relVn,
-    jn,
-    jt,
-    impNorm: Math.hypot(jx, jy),
-  };
+  return { hit: true, pen, nx, ny, px, py, relVn, jn, jt, impNorm: Math.hypot(jx, jy) };
+}
+
+export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
+  if (!opts.openWheel) {
+    const col = satOBB(a.x, a.y, a.theta, halfL, halfW, b.x, b.y, b.theta, halfL, halfW);
+    if (!col) return null;
+    return {
+      a, b, massA, IzA, massB, IzB,
+      nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+      e: 0.18, mu: 0.35, contactKind: 'chassis', wa: null, wb: null,
+    };
+  }
+
+  const shapes = CAR_SHAPES[opts.carKind] || CAR_SHAPES.gp;
+  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
+  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+
+  // 1. Wheel-vs-wheel pairs first
+  for (let i = 0; i < shapes.length; i++) {
+    const wa = shapes[i];
+    if (wa.kind !== 'wheel') continue;
+    const wax = a.x + cosA * (wa.lx * halfL) - sinA * (wa.ly * halfW);
+    const way = a.y + sinA * (wa.lx * halfL) + cosA * (wa.ly * halfW);
+    for (let j = 0; j < shapes.length; j++) {
+      const wb = shapes[j];
+      if (wb.kind !== 'wheel') continue;
+      const wbx = b.x + cosB * (wb.lx * halfL) - sinB * (wb.ly * halfW);
+      const wby = b.y + sinB * (wb.lx * halfL) + cosB * (wb.ly * halfW);
+      const col = satOBB(wax, way, a.theta, wa.hl * halfL, wa.hw * halfW, wbx, wby, b.theta, wb.hl * halfL, wb.hw * halfW);
+      if (!col) continue;
+      const isFrontRear = (wa.front && !wb.front) || (!wa.front && wb.front);
+      return {
+        a, b, massA, IzA, massB, IzB,
+        nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+        e: 0.18, mu: isFrontRear ? 0.55 : 1.15,
+        contactKind: isFrontRear ? 'wheelCandidate' : 'wheelRub',
+        wa, wb,
+      };
+    }
+  }
+
+  // 2. Chassis/wing vs wheel, then chassis/wing vs chassis/wing
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < shapes.length; i++) {
+      const sa = shapes[i];
+      if (sa.kind === 'wheel' && pass === 1) continue;
+      const sax = a.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
+      const say = a.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
+      for (let j = 0; j < shapes.length; j++) {
+        const sb = shapes[j];
+        if (pass === 0 && (sa.kind === 'wheel') === (sb.kind === 'wheel')) continue;
+        if (pass === 1 && sb.kind === 'wheel') continue;
+        const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
+        const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
+        const col = satOBB(sax, say, a.theta, sa.hl * halfL, sa.hw * halfW, sbx, sby, b.theta, sb.hl * halfL, sb.hw * halfW);
+        if (!col) continue;
+        return {
+          a, b, massA, IzA, massB, IzB,
+          nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
+          e: 0.18, mu: pass === 0 ? 0.65 : 0.35,
+          contactKind: 'chassis', wa: null, wb: null,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function solveContactConstraints(contacts, iterations = 4) {
+  const results = [];
+  if (!contacts || contacts.length === 0) return results;
+
+  for (let k = 0; k < contacts.length; k++) {
+    const c = contacts[k];
+    c.dx0 = c.b.x - c.a.x;
+    c.dy0 = c.b.y - c.a.y;
+    const rAx = c.px - c.a.x, rAy = c.py - c.a.y;
+    const rBx = c.px - c.b.x, rBy = c.py - c.b.y;
+    const vAx = c.a.vx - c.a.omega * rAy, vAy = c.a.vy + c.a.omega * rAx;
+    const vBx = c.b.vx - c.b.omega * rBy, vBy = c.b.vy + c.b.omega * rBx;
+    c.relVn0 = (vBx - vAx) * c.nx + (vBy - vAy) * c.ny;
+    for (let i = 0; i < c.points.length; i++) {
+      c.points[i].jnAcc = 0;
+      c.points[i].jtAcc = 0;
+    }
+  }
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let k = 0; k < contacts.length; k++) {
+      const c = contacts[k];
+      const { a, b, massA, IzA, massB, IzB, nx, ny, e, mu, points } = c;
+      const invMassA = 1 / massA, invMassB = 1 / massB, invMassSum = invMassA + invMassB;
+      const tx = -ny, ty = nx;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const rAx = pt.x - a.x, rAy = pt.y - a.y;
+        const rBx = pt.x - b.x, rBy = pt.y - b.y;
+        const rvx = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vn = rvx * nx + rvy * ny;
+        const rACrossN = rAx * ny - rAy * nx;
+        const rBCrossN = rBx * ny - rBy * nx;
+        const denomN = invMassSum + (rACrossN * rACrossN) / IzA + (rBCrossN * rBCrossN) / IzB;
+        const rest = (iter === 0 && vn < -1.0) ? -e * vn : 0;
+        let dJn = (-vn + rest) / denomN;
+        const oldJn = pt.jnAcc;
+        pt.jnAcc = Math.max(0, oldJn + dJn);
+        dJn = pt.jnAcc - oldJn;
+
+        const jnx = dJn * nx, jny = dJn * ny;
+        a.vx -= jnx * invMassA; a.vy -= jny * invMassA; a.omega -= (rAx * jny - rAy * jnx) / IzA;
+        b.vx += jnx * invMassB; b.vy += jny * invMassB; b.omega += (rBx * jny - rBy * jnx) / IzB;
+
+        const rvx2 = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy2 = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vt = rvx2 * tx + rvy2 * ty;
+        const rACrossT = rAx * ty - rAy * tx;
+        const rBCrossT = rBx * ty - rBy * tx;
+        const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
+        let dJt = -vt / denomT;
+        const maxT = mu * pt.jnAcc;
+        const oldJt = pt.jtAcc;
+        pt.jtAcc = clamp(oldJt + dJt, -maxT, maxT);
+        dJt = pt.jtAcc - oldJt;
+
+        const jtx = dJt * tx, jty = dJt * ty;
+        a.vx -= jtx * invMassA; a.vy -= jty * invMassA; a.omega -= (rAx * jty - rAy * jtx) / IzA;
+        b.vx += jtx * invMassB; b.vy += jty * invMassB; b.omega += (rBx * jty - rBy * jtx) / IzB;
+      }
+    }
+    for (let k = 0; k < contacts.length; k++) {
+      const c = contacts[k];
+      const { a, b, massA, massB, nx, ny, pen, dx0, dy0 } = c;
+      const curPen = pen - (((b.x - a.x) - dx0) * nx + ((b.y - a.y) - dy0) * ny);
+      if (curPen <= 0.005) continue;
+      const invMassA = 1 / massA, invMassB = 1 / massB;
+      const corr = (curPen - 0.005) * 0.65 / (invMassA + invMassB);
+      a.x -= nx * corr * invMassA; a.y -= ny * corr * invMassA;
+      b.x += nx * corr * invMassB; b.y += ny * corr * invMassB;
+    }
+  }
+
+  for (let k = 0; k < contacts.length; k++) {
+    const c = contacts[k];
+    const { a, b, pen, nx, ny, px, py, relVn0, points, wa, wb } = c;
+    let totalJn = 0, totalJt = 0;
+    for (let i = 0; i < points.length; i++) {
+      totalJn += points[i].jnAcc;
+      totalJt += points[i].jtAcc;
+    }
+    let contactKind = c.contactKind;
+    let leading = null, trailing = null, launched = null, closingV = 0;
+
+    if (contactKind === 'wheelCandidate') {
+      leading = wb.front ? a : b;
+      trailing = wb.front ? b : a;
+      const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
+      const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
+      closingV = Math.max(-relVn0, lonClosing);
+      if (closingV > 0.6) {
+        contactKind = 'wheelInterlock';
+        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
+        if (a.interlockT <= 0 && b.interlockT <= 0) {
+          leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
+          trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
+        }
+        a.interlockT = 0.065;
+        b.interlockT = 0.065;
+        if ((trailing.z || 0) < 0.25 && closingV > 0.6) {
+          const climbDv = clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35);
+          trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
+          trailing.z = Math.max(trailing.z || 0, 0.025);
+          trailing.isAirborne = true;
+          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(climbDv * 0.55, 0, 1.4);
+          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(climbDv * 0.4, 0, 1.1);
+          launched = trailing;
+        }
+      } else {
+        contactKind = 'wheelRub';
+      }
+    }
+    if (contactKind === 'wheelRub' && totalJn > 0) {
+      const rubSign = wa.right ? 1 : -1;
+      a.omega += rubSign * 0.25;
+      b.omega -= rubSign * 0.25;
+    }
+
+    results.push({
+      hit: true, a, b, pen, nx, ny, px, py,
+      relVn: relVn0, jn: totalJn, jt: totalJt, impNorm: Math.hypot(totalJn, totalJt),
+      contactKind, leading, trailing, launched, closingV,
+    });
+  }
+  return results;
+}
+
+export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
+  const c = collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts);
+  if (!c) {
+    return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
+  }
+  return solveContactConstraints([c], 4)[0];
 }
 
 export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {
@@ -397,17 +815,63 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const nLen = Math.hypot(nxRaw, nyRaw) || 1;
   const nx = nxRaw / nLen, ny = nyRaw / nLen;
   const pitSide = G.pitSide || 1;
-  const pitOuter = G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW + 1.5 : wallDist + 16;
   const basePos = G.wallPos ? G.wallPos[i] + (G.wallPos[j] - G.wallPos[i]) * f : wallDist;
   const baseNeg = G.wallNeg ? G.wallNeg[i] + (G.wallNeg[j] - G.wallNeg[i]) * f : wallDist;
 
   fillOBBCorners(c, halfL, halfW, _cAx, _cAy);
   let maxPen = 0;
   let hitX = 0, hitY = 0;
-  let hitSign = 0;
+  let hitWnx = 0, hitWny = 0;
+  let hitPitWall = false;
 
-  const limitPos = (pitActive && pitSide > 0) ? Math.max(basePos, pitOuter) : basePos;
-  const limitNeg = (pitActive && pitSide < 0) ? Math.max(baseNeg, pitOuter) : baseNeg;
+  let limitPos = basePos;
+  let limitNeg = baseNeg;
+  let checkPitWall = false;
+  let onPitSide = false;
+  let wallAbs = 0;
+  let sRel = 0;
+  const pitWallHalfT = 0.35;
+  const trackTx = ny, trackTy = -nx;
+
+  const hasFullPit = !!(
+    G.pit &&
+    G.hw !== undefined &&
+    G.pit.entryStartS !== undefined &&
+    G.pit.limitStartS !== undefined &&
+    G.pit.limitEndS !== undefined &&
+    G.pit.exitEndS !== undefined
+  );
+
+  if (hasFullPit) {
+    sRel = ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
+    const pitOuter = Math.abs(G.pit.laneD) + G.pit.halfW + 0.8;
+    const dCg = (c.x - cx) * nx + (c.y - cy) * ny;
+    onPitSide = (dCg * pitSide) >= wallAbs;
+
+    const inChute = (sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) ||
+                    (sRel > G.pit.limitEndS && sRel <= G.pit.exitEndS);
+    const inWallSpan = sRel >= G.pit.limitStartS - halfL && sRel <= G.pit.limitEndS + halfL;
+
+    if (inChute) {
+      if (pitSide > 0) limitPos = Math.max(basePos, pitOuter);
+      else limitNeg = Math.max(baseNeg, pitOuter);
+    } else if (sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) {
+      if (onPitSide || pitActive) {
+        if (pitSide > 0) limitPos = Math.max(basePos, pitOuter);
+        else limitNeg = Math.max(baseNeg, pitOuter);
+      } else {
+        if (pitSide > 0) limitPos = Infinity;
+        else limitNeg = Infinity;
+      }
+    }
+    if (inWallSpan) checkPitWall = true;
+  } else {
+    const pitOuter = G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW + 1.5 : wallDist + 16;
+    if (pitActive && pitSide > 0) limitPos = Math.max(basePos, pitOuter);
+    if (pitActive && pitSide < 0) limitNeg = Math.max(baseNeg, pitOuter);
+  }
+
   for (let k = 0; k < 4; k++) {
     const px = _cAx[k], py = _cAy[k];
     const d = (px - cx) * nx + (py - cy) * ny;
@@ -416,14 +880,39 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
       if (pen > maxPen) {
         maxPen = pen;
         hitX = px; hitY = py;
-        hitSign = 1;
+        hitWnx = -nx; hitWny = -ny;
+        hitPitWall = false;
       }
     } else if (d < -limitNeg) {
       const pen = -limitNeg - d;
       if (pen > maxPen) {
         maxPen = pen;
         hitX = px; hitY = py;
-        hitSign = -1;
+        hitWnx = nx; hitWny = ny;
+        hitPitWall = false;
+      }
+    }
+    if (checkPitWall) {
+      const sCorner = sRel + (px - cx) * trackTx + (py - cy) * trackTy;
+      if (sCorner >= G.pit.limitStartS && sCorner <= G.pit.limitEndS) {
+        let pen = !onPitSide
+          ? d * pitSide - (wallAbs - pitWallHalfT)
+          : (wallAbs + pitWallHalfT) - d * pitSide;
+        let wnx = (!onPitSide ? -pitSide : pitSide) * nx;
+        let wny = (!onPitSide ? -pitSide : pitSide) * ny;
+        if (sRel < G.pit.limitStartS && sCorner - G.pit.limitStartS < pen) {
+          pen = sCorner - G.pit.limitStartS;
+          wnx = -trackTx; wny = -trackTy;
+        } else if (sRel > G.pit.limitEndS && G.pit.limitEndS - sCorner < pen) {
+          pen = G.pit.limitEndS - sCorner;
+          wnx = trackTx; wny = trackTy;
+        }
+        if (pen > maxPen) {
+          maxPen = pen;
+          hitX = px; hitY = py;
+          hitWnx = wnx; hitWny = wny;
+          hitPitWall = true;
+        }
       }
     }
   }
@@ -432,8 +921,8 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     return { hit: false, imp: 0, jn: 0, px: 0, py: 0, pen: 0 };
   }
 
-  const wnx = -hitSign * nx;
-  const wny = -hitSign * ny;
+  const wnx = hitWnx;
+  const wny = hitWny;
 
   c.x += wnx * maxPen;
   c.y += wny * maxPen;
@@ -448,8 +937,14 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     return { hit: true, imp: 0, jn: 0, px: hitX, py: hitY, pen: maxPen };
   }
 
-  const e = 0.22;
-  const muWall = 0.30;
+  const BARRIER = {
+    tire:  { e: 0.05, mu: 0.68 },
+    armco: { e: 0.10, mu: 0.52 },
+    safer: { e: 0.12, mu: 0.45 },
+    concrete: { e: 0.10, mu: 0.50 },
+  };
+  const bKind = hitPitWall ? 'concrete' : (G.kind === 'street' ? 'armco' : G.kind === 'oval' ? 'safer' : 'tire');
+  const { e, mu: muWall } = BARRIER[bKind];
   const rCrossN = rx * wny - ry * wnx;
   const denomN = 1 / mass + (rCrossN * rCrossN) / Iz;
   const jn = -(1 + e) * vn / denomN;
@@ -463,9 +958,23 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const jx = jn * wnx + jt * tx;
   const jy = jn * wny + jt * ty;
 
+  const vnCgPre = c.vx * wnx + c.vy * wny;
   c.vx += jx / mass;
   c.vy += jy / mass;
   c.omega += (rx * jy - ry * jx) / Iz;
+
+  // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
+  if (vnCgPre < -2.5) {
+    const vnCgPost = c.vx * wnx + c.vy * wny;
+    const targetVn = e * Math.abs(vnCgPre);
+    const dv = targetVn - vnCgPost;
+    c.vx += dv * wnx;
+    c.vy += dv * wny;
+    const vtCg = c.vx * tx + c.vy * ty;
+    const scrub = Math.min(Math.abs(vtCg) * 0.5, muWall * Math.abs(vnCgPre) * 0.65);
+    c.vx -= Math.sign(vtCg) * scrub * tx;
+    c.vy -= Math.sign(vtCg) * scrub * ty;
+  }
 
   const imp = Math.hypot(jx, jy);
   return {

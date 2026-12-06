@@ -3,7 +3,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import * as osmData from '../js/osm-data.js';
 
-const MODULES = ['data', 'osm-data', 'tracks', 'geometry', 'physics', 'flavor', 'skills', 'economy', 'season', 'sim', 'render-env', 'render-art', 'render', 'main'];
+const MODULES = [
+  'data', 'osm-data', 'tracks', 'geometry', 'physics', 'flavor', 'skills',
+  'economy', 'season', 'sim', 'director', 'render-env', 'render-art',
+  'track3d-math', 'models3d', 'render', 'main',
+];
 const modId = s => s.replace(/-/g, '_');
 
 function bundleModule(name) {
@@ -14,6 +18,9 @@ function bundleModule(name) {
   }
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
   const exports = [];
+
+  // Strip external three import (provided by outer module wrapper)
+  src = src.replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '');
 
   // Rewrite relative imports from './foo.js' -> const { ... } = __m.foo;
   src = src.replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm, (_, names, mod) => {
@@ -52,12 +59,22 @@ const body = [
   ...MODULES.map(bundleModule),
   '})();',
 ].join('\n');
-new Function(body);
-const preMain = `${body.split('__m.main =')[0]}return __m;\n})();`;
-const loaded = await new Function(`return ${preMain}`)();
-assert.deepStrictEqual(loaded.osm_data.OSM_TRACKS, osmData.OSM_TRACKS);
-const bundled = `<script>\n${body}\n</script>`;
 
+new Function('THREE', body);
+const preMain = `${body.split('__m.main =')[0]}return __m;\n})();`;
+const loaded = await new Function('THREE', `return ${preMain}`)({});
+assert.deepStrictEqual(loaded.osm_data.OSM_TRACKS, osmData.OSM_TRACKS);
+// Verify every import in main resolves to an exported symbol in the bundled modules
+const mainPart = body.slice(body.indexOf('__m.main ='));
+for (const [, names, mod] of mainPart.matchAll(/const\s+\{([^}]+)\}\s*=\s*__m\.(\w+);/g)) {
+  assert.ok(loaded[mod], `main imports missing module '${mod}' — add it to MODULES in tools/build-html.mjs`);
+  for (const raw of names.split(',')) {
+    const sym = raw.trim().split(/\s+as\s+/)[0].trim();
+    if (sym) assert.ok(sym in loaded[mod], `main imports missing symbol '${sym}' from module '${mod}'`);
+  }
+}
+
+const bundled = `<script type="module">\nimport * as THREE from 'three';\n${body}\n</script>`;
 const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
 writeFileSync(new URL('../redline-standalone.html', import.meta.url), out, 'utf8');
 const bytes = Buffer.byteLength(out, 'utf8');

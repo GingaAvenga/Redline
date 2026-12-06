@@ -6,10 +6,10 @@ const pct = x => (x >= 1 ? '+' : '') + ((x - 1) * 100).toFixed(1) + '%';
 
 // apply(stats, level) mutates stats; txt(level) describes the effect at that level
 export const NODE = {
-  power:   { max: 6, c: 10, apply: (s, l) => { s.pace *= 1.01 ** l; },    txt: l => 'Pace ' + pct(1.01 ** l) },
-  grip:    { max: 6, c: 12, apply: (s, l) => { s.grip *= 1.012 ** l; },   txt: l => 'Corner speed ' + pct(1.012 ** l) },
-  top:     { max: 5, c: 14, apply: (s, l) => { s.top *= 1.011 ** l; },    txt: l => 'Straight speed ' + pct(1.011 ** l) },
-  aa:      { max: 5, c: 18, apply: (s, l) => { s.top *= 1.0095 ** l; },   txt: l => 'Straight Mode speed ' + pct(1.0095 ** l) },
+  power:   { max: 6, c: 10, apply: (s, l) => { s.pace *= 1.006 ** l; },     txt: l => 'Pace ' + pct(1.006 ** l) },
+  grip:    { max: 6, c: 12, apply: (s, l) => { s.grip *= 1.007 ** l; },     txt: l => 'Corner speed ' + pct(1.007 ** l) },
+  top:     { max: 5, c: 14, apply: (s, l) => { s.top *= 1.0065 ** l; },     txt: l => 'Straight speed ' + pct(1.0065 ** l) },
+  aa:      { max: 5, c: 18, apply: (s, l) => { s.top *= 1.006 ** l; },      txt: l => 'Straight Mode speed ' + pct(1.006 ** l) },
   ers:     { max: 5, c: 18, apply: (s, l) => { s.ers = 1 + .18 * l; },     txt: l => 'Battery ×' + (1 + .18 * l).toFixed(2) },
   drs:     { max: 4, c: 16, apply: (s, l) => { s.drs = .035 * (1 + .15 * l); }, txt: l => 'DRS gain +' + (3.5 * (1 + .15 * l)).toFixed(1) + '%' },
   om:      { max: 5, c: 20, apply: (s, l) => { s.om = .035 * (1 + .14 * l); },  txt: l => 'Overtake Mode +' + (3.5 * (1 + .14 * l)).toFixed(1) + '%' },
@@ -19,12 +19,12 @@ export const NODE = {
   tc:      { max: 4, c: 16, apply: (s, l) => { s.safe *= .9 ** l; s.grip *= 1.005 ** l; }, txt: l => 'Spin risk ×' + (.9 ** l).toFixed(2) },
   abs:     { max: 4, c: 16, apply: (s, l) => { s.safe *= .925 ** l; s.grip *= 1.006 ** l; }, txt: l => 'Braking ' + pct(1.006 ** l) },
   craft:   { max: 6, c: 10, apply: (s, l) => { s.safe *= .87 ** l; s.craft = .4 + .1 * l; }, txt: l => 'Incident risk ×' + (.87 ** l).toFixed(2) },
-  consist: { max: 5, c: 12, apply: (s, l) => { s.pace *= 1.003 ** l; s.noise *= .82 ** l; }, txt: l => 'Lap-to-lap spread ×' + (.82 ** l).toFixed(2) },
+  consist: { max: 5, c: 12, apply: (s, l) => { s.pace *= 1.002 ** l; s.noise *= .82 ** l; }, txt: l => 'Lap-to-lap spread ×' + (.82 ** l).toFixed(2) },
   tyre:    { max: 5, c: 12, apply: (s, l) => { s.wear *= .916 ** l; },    txt: l => 'Tire wear ×' + (.916 ** l).toFixed(2) },
   launch:  { max: 4, c: 10, apply: (s, l) => { s.launch *= 1.05 ** l; },   txt: l => 'Acceleration ' + pct(1.05 ** l) },
   crew:    { max: 6, c: 12, apply: (s, l) => { s.stop = Math.max(1.6, 6 * .8 ** l); }, txt: l => 'Stop ' + Math.max(1.6, 6 * .8 ** l).toFixed(1) + 's' },
   spons:   { max: 6, c: 15, apply: (s, l) => { s.prize *= 1 + .42 * l; }, txt: l => 'Prize ×' + (1 + .42 * l).toFixed(2) },
-  eng:     { max: 5, c: 20, apply: (s, l) => { s.pace *= 1.004 ** l; s.rel *= .8 ** l; }, txt: l => 'Breakdown risk ×' + (.8 ** l).toFixed(2) },
+  eng:     { max: 5, c: 20, apply: (s, l) => { s.pace *= 1.0025 ** l; s.rel *= .8 ** l; }, txt: l => 'Breakdown risk ×' + (.8 ** l).toFixed(2) },
   twotire: { max: 1, c: 60, apply: (s, l) => { s.twoTire = l > 0; },       txt: l => 'Two-tire stops ' + (l ? 'On' : 'Off') },
   fuel:    { max: 5, c: 18, apply: (s, l) => { s.fuel *= 1 + .13 * l; },  txt: l => 'Stint length ×' + (1 + .13 * l).toFixed(2) },
 };
@@ -72,7 +72,7 @@ const BASE = () => ({ pace: 1, grip: 1, top: 1, wear: 1, safe: 1, craft: .5, lau
 
 // The rookie team starts well off the pace of an established field.
 export function playerStats(tier, lv = {}) {
-  const s = BASE(); s.pace = .885; s.craft = .4; s.stop = 6; s.rel = .08;
+  const s = BASE(); s.pace = .955; s.craft = .4; s.stop = 6; s.rel = .08;
   for (const n of treeFor(tier.id)) n.apply(s, lv[n.key] || 0);
   return s;
 }
@@ -80,7 +80,8 @@ export function playerStats(tier, lv = {}) {
 // so every upgrade moves you past a car or so rather than flipping you from last to first.
 export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
   const s = BASE(), q = rank / 9;
-  s.pace = (1.06 - .155 * q + (rng() - .5) * .01) * (tier.field || 1); // field: per-series strength, calibrated (tools/calibrate-field.mjs) s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
+  s.pace = (1.032 - 0.065 * q + (rng() - 0.5) * 0.008) * (tier.field || 1);
+  s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
   s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .008; s.rel = .04 + rng() * .05;
   s.twoTire = true;
   return s;

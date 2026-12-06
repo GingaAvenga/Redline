@@ -65,7 +65,7 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .seg{display:inline-flex;border:1px solid #3a3f48;border-radius:9px;overflow:hidden}
 .seg .btn{border:0;border-radius:0}.seg .btn+.btn{border-left:1px solid #3a3f48}
 .btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #3a3f48;background:#262a31;color:var(--ink);font:600 15px "Titillium Web",sans-serif;cursor:pointer}
-.btn:hover:not(:disabled){background:#2f343c}
+.btn:hover:not(:disabled):not([aria-pressed=true]){background:#2f343c}
 .btn[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 .btn:disabled{opacity:.42;cursor:not-allowed}
 :focus-visible{outline:2px solid #fff;outline-offset:2px}
@@ -190,7 +190,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       <div class="fig" id="fig">
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
-        <div class="tvcap" id="tvcap" hidden></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
+        <div class="tvcap" id="tvcap" hidden></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><div class="seg" role="group" aria-label="Camera projection"><button class="btn" data-cam="iso" aria-pressed="true" title="3D isometric view (V)">3D</button><button class="btn" data-cam="top" aria-pressed="false" title="2D top-down view (V)">2D</button></div><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>
@@ -242,7 +242,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
             </div>
           </div>
         </details>
-        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV camera · Space start</p>
+        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV · V 3D/2D · Space start</p>
       </div>
     </section>
     <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>
@@ -270,5 +270,6 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 <footer><span>Prototype v0.6.1 · circuit data <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> · progress saves in this browser and keeps racing your current series and circuit (at half rate) while you're away, up to 8 hours.</span><button class="btn" id="reset">Reset progress</button></footer>
 <div id="dev" class="dev" hidden><b>Dev</b><button class="btn" data-dev="cash">+ cash</button><button class="btn" data-dev="fame">+ fame</button><button class="btn" data-dev="x1">1×</button><button class="btn" data-dev="x4">4×</button><button class="btn" data-dev="x16">16×</button><span id="devspeed"></span></div>
 <div id="toasts" aria-live="polite"></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 <script type="module" src="js/main.js"></script>
 </body></html>

@@ -239,7 +239,7 @@ assert.ok(sawClear, 'dispatched recovery truck should clear wreck');
     const R = newRace(tier, t, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(tier, st, 'Balanced', rng), mode: 'normal', ballast: 1 }, ai, rng);
     grid(R, rng);
     R.state = 'racing';
-    for (let k = 0; k < 24000 && R.state === 'racing'; k++) {
+    for (let k = 0; k < 30000 && R.state === 'racing'; k++) { // 40-lap low-bank ovals (Iowa) finish near ~26.5k steps
       step(R, .05, rng);
       for (const c of R.cars) {
         assert.ok(Number.isFinite(c.p) && Number.isFinite(c.d) && Number.isFinite(c.v) && Number.isFinite(c.yaw), `${id} non-finite car state`);
