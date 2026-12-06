@@ -46,7 +46,7 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, landInstabT: 0, interlockT: 0, interlockDrag: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, interlockT: 0,
     steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false } };
 }
@@ -78,7 +78,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const base = lapTime(tier, track), k = tier.vmax / 3.6, rateScale = Math.min(1, track.base / base);
   const veh = buildSpec(tier);
-  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!(veh.openWheel || dim.openWheel), dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh,
     telemetry: opts.telemetry ? createTelemetry(tier.car) : null,
     wall: track.type === 'street' ? G.hw * 1.16 : track.type === 'oval' ? G.hw * 1.12 : track.type === 'kart' ? G.hw * 2.4 : G.hw * 2.8, trucks: [],
@@ -238,8 +238,9 @@ function sub(R, h, rng, ev) {
     }
     stepCar(R, c, pace, act, h, rng, ev);
   }
-  resolve(R, R.cars.filter(onTrack), rng, ev);
-  if (R.telemetry) recordTelemetry(R, R.cars.filter(onTrack), ev);
+  const onTrk = R.cars.filter(onTrack);
+  resolve(R, onTrk, rng, ev);
+  if (R.telemetry) recordTelemetry(R, onTrk);
 }
 
 export function createTelemetry(carClass) {
@@ -266,11 +267,11 @@ export function createTelemetry(carClass) {
   };
 }
 
-function recordTelemetry(R, act, ev) {
+function recordTelemetry(R, act) {
   const T = R.telemetry;
   if (!T || T.logged) return;
   for (const c of act) {
-    if (c.pitState !== 'none') continue;
+    if (c.out || c.pitState !== 'none') continue;
     const slipDeg = Math.abs((c.beta || 0) * 180 / Math.PI);
     T.samples++;
     T.slipSumDeg += slipDeg;
@@ -281,9 +282,7 @@ function recordTelemetry(R, act, ev) {
       if ((c.frontSat || 0) > 1.0 || (c.rearSat || 0) > 1.0) T.satSamples++;
     }
     if ((c.z || 0) > T.maxZ) T.maxZ = c.z;
-  }
-  for (const e of ev) {
-    if (e.type === 'landing' && e.imp > 0.4) T.airborneEvents++;
+    if (c.landImp > 0.4) T.airborneEvents++;
   }
   if (R.t >= 30 && !T.logged) {
     T.logged = true;

@@ -183,7 +183,12 @@ test('12. Airborne zeroes traction and landing triggers bounce/instability', () 
   for (let i = 0; i < 150 && (c.isAirborne || c.z > 0); i++) stepVehicle(c, spec, 0.01);
   assert(c.isAirborne === false && c.z === 0, 'should land at z=0');
   assert(c.landImp > 1.8 && c.vz > 0, `expected damped bounce on hard landing, landImp=${c.landImp}, vz=${c.vz}`);
-  assert(c.landInstabT > 0, 'expected landing instability timer');
+  assert(Math.abs(c.omega) > 0, 'expected landing yaw instability');
+  const soft = makeCar({ vx: 20, z: 0.005, vz: -1.0 });
+  stepVehicle(soft, spec, 0.01);
+  assert(soft.landImp > 0.4, `expected landImp on touchdown, got ${soft.landImp}`);
+  stepVehicle(soft, spec, 0.01);
+  assert(soft.landImp === 0, `expected landImp to reset on next substep, got ${soft.landImp}`);
 });
 
 test('13. Open-wheel side-by-side wheel rub', () => {
@@ -192,6 +197,10 @@ test('13. Open-wheel side-by-side wheel rub', () => {
   const res = resolveCarCarCollision(a, b, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
   assert(res.hit === true && res.contactKind === 'wheelRub', `expected wheelRub, got ${res.contactKind}`);
   assert(res.launched === null, 'wheelRub should not launch');
+  const sA = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 1 });
+  const sB = makeCar({ x: 0, y: 1.68, theta: 0, vx: 30, vy: -1 });
+  const sep = resolveCarCarCollision(sA, sB, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert(sep.jn === 0 && sA.omega === 0 && sB.omega === 0, 'separating wheel overlap should not add yaw');
 });
 
 test('14. Open-wheel front-to-rear interlock and launch', () => {
@@ -213,6 +222,9 @@ test('15. Damage modifiers: steerBias, latGripPen, frontAeroLoss, puncture', () 
 
   const punct = makeCar({ vx: 40, puncture: 1, in: { thr: 0.5, brk: 0, str: 0.5 } });
   const healthy = makeCar({ vx: 40, in: { thr: 0.5, brk: 0, str: 0.5 } });
+  const stopped = makeCar({ vx: 0, vy: 0, puncture: 1, in: { thr: 0, brk: 0, str: 0 } });
+  stepVehicle(stopped, spec, 0.02);
+  assert(stopped.v < 1e-6, `stopped punctured car should not drift, v=${stopped.v}`);
   stepVehicle(punct, spec, 0.02);
   stepVehicle(healthy, spec, 0.02);
   assert(Math.abs(punct.ayLat) < Math.abs(healthy.ayLat), 'puncture should reduce lateral grip');

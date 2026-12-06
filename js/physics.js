@@ -65,9 +65,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.rollRate === undefined) c.rollRate = 0;
   if (c.isAirborne === undefined) c.isAirborne = false;
   if (c.landImp === undefined) c.landImp = 0;
-  if (c.landInstabT === undefined) c.landInstabT = 0;
   if (c.interlockT === undefined) c.interlockT = 0;
-  if (c.interlockDrag === undefined) c.interlockDrag = 0;
   if (c.steerBias === undefined) c.steerBias = 0;
   if (c.latGripPen === undefined) c.latGripPen = 0;
   if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
@@ -95,6 +93,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const v = Math.hypot(vLon, vLat);
 
   // Vertical / airborne integration
+  c.landImp = 0;
   c.isAirborne = (c.z || 0) > 0.02;
   if (c.isAirborne || (c.z || 0) > 0 || (c.vz || 0) > 0) {
     c.vz -= GRAV * h;
@@ -108,15 +107,12 @@ export function stepVehicle(c, spec, h, env = {}) {
         c.pitchRate += Math.min(2.5, impactV * 0.45);
         c.rollRate += (vLat >= 0 ? 1 : -1) * Math.min(1.8, impactV * 0.25);
         c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
-        c.landInstabT = Math.min(0.45, 0.15 + impactV * 0.04);
         c.landImp = impactV;
       } else {
         c.vz = 0;
-        c.landImp = 0;
       }
     }
   }
-  if (c.landInstabT > 0) c.landInstabT = Math.max(0, c.landInstabT - h);
   if (c.interlockT > 0) c.interlockT = Math.max(0, c.interlockT - h);
 
   const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
@@ -238,14 +234,13 @@ export function stepVehicle(c, spec, h, env = {}) {
     FyTotal = FxF * Math.sin(delta) + FyF * Math.cos(delta) + FyR;
     Mz = spec.lf * (FxF * Math.sin(delta) + FyF * Math.cos(delta)) - spec.lr * FyR;
 
-    if (c.puncture > 0) {
-      const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture);
+    if (c.puncture > 0 && v > 0.5) {
+      const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture) * Math.min(1, v / 5);
       FyTotal += wobble;
       Mz += wobble * spec.lf * 0.4;
     }
     if (c.interlockT > 0) {
-      const dragF = (c.interlockDrag || 12) * m * Math.sign(vLon);
-      FxTotal -= dragF;
+      FxTotal -= 12 * m * Math.sign(vLon);
     }
   }
 
@@ -518,9 +513,11 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
       }
 
       // Side-by-side wheel rub
-      const rubSign = wa.right ? 1 : -1;
-      a.omega += rubSign * 0.25;
-      b.omega -= rubSign * 0.25;
+      if (res.jn > 0) {
+        const rubSign = wa.right ? 1 : -1;
+        a.omega += rubSign * 0.25;
+        b.omega -= rubSign * 0.25;
+      }
       return { ...res, contactKind: 'wheelRub', launched: null };
     }
   }

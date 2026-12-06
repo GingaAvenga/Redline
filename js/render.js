@@ -826,6 +826,7 @@ export function makeView(cv) {
           sh.userData.shared = true;
           const shadowBaseScale = Math.max(0.18, carL * 0.92);
           sh.scale.setScalar(shadowBaseScale);
+          sh.rotation.order = 'YXZ';
           scene.add(sh);
           mesh.rotation.order = 'YXZ';
           scene.add(mesh);

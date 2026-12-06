@@ -114,7 +114,7 @@ function syncPlayer() {
 function setupRace() {
   if (tv) tv = createDirector();
   const t = tier(), tr = track(), st = stats(), pol = policyOf(t.id);
-  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN(), telemetry: telemetryEnabled() }, aiField(), Math.random);
+  R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: telemetryEnabled() });
   grid(R, Math.random);
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
   phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
@@ -650,9 +650,9 @@ window.__redlineDebug = {
     const tel = opts.telemetry !== undefined ? !!opts.telemetry : true;
     window.REDLINE_TELEMETRY = tel;
     const st = stats(), pol = policyOf(t.id);
-    R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN(), telemetry: tel }, aiField(), Math.random);
+    R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: tel });
     grid(R, Math.random);
-    phase = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
+    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
     if (opts.speed) speed = opts.speed;
     view.setTrack(tr); view.resetFx(); view.setFollow(true); showOv(null); hud();
     return R;

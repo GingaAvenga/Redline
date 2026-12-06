@@ -2,7 +2,7 @@
 // Everything here is data so new series and teams can be added without touching game logic.
 
 // Car footprint: real length lm in meters, width w as a fraction of length. Shared by physics and drawing.
-export const CAR = { kart: { lm: 2.0, w: .62, openWheel: false }, formula: { lm: 4.8, w: .42, openWheel: true }, gp: { lm: 5.5, w: .4, openWheel: true }, indy: { lm: 5.1, w: .42, openWheel: true }, gt: { lm: 4.6, w: .47, openWheel: false }, proto: { lm: 4.75, w: .46, openWheel: false }, hyper: { lm: 5.0, w: .47, openWheel: false }, stock: { lm: 4.9, w: .46, openWheel: false }, truck: { lm: 5.2, w: .47, openWheel: false } };
+export const CAR = { kart: { lm: 2.0, w: .62 }, formula: { lm: 4.8, w: .42 }, gp: { lm: 5.5, w: .4 }, indy: { lm: 5.1, w: .42 }, gt: { lm: 4.6, w: .47 }, proto: { lm: 4.75, w: .46 }, hyper: { lm: 5.0, w: .47 }, stock: { lm: 4.9, w: .46 }, truck: { lm: 5.2, w: .47 } };
 
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
