@@ -135,7 +135,7 @@ export function makeView(cv) {
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
   let trackObj = null, trackGroup = null;
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
-  let scMesh = null, scBeacon = null, truckMeshes = [];
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
@@ -358,7 +358,8 @@ export function makeView(cv) {
       if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
     }
     carMeshes.clear();
-    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; }
+    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; }
+    if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
     for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
     truckMeshes = [];
   }
@@ -667,8 +668,8 @@ export function makeView(cv) {
     hg.strokeRect((camMX - vwM / 2) * mk + mox, (camMY - vhM / 2) * mk + moy, vwM * mk, vhM * mk);
 
     // Safety car dot
-    if (R.sc > 0 && R.scLead) {
-      const sq = pose(G, R.scLead.s + R.L * 2.2, R.scLead.d);
+    if (R.sc > 0 && (R.scCar || R.scLead)) {
+      const sq = R.scCar ? { x: R.scCar.x, y: R.scCar.y } : pose(G, R.scLead.s + R.L * 2.2, R.scLead.d);
       hg.fillStyle = '#f5c518';
       ell(hg, sq.x * mk + mox, sq.y * mk + moy, 2.5, 2.5);
       hg.fill();
@@ -918,21 +919,44 @@ export function makeView(cv) {
       }
 
       // Safety car
-      if (R.sc > 0 && R.scLead) {
+      if (R.sc > 0 && (R.scCar || R.scLead)) {
         if (!scMesh) {
           const sb = buildSafetyCarMesh(carL * 1.05);
           scMesh = sb.group || sb;
           scBeacon = sb.beacon || null;
+          scFrontWheels = sb.frontWheels || [];
+          scBrakeLights = sb.brakeLights || null;
+          scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
+          scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          scShadow.userData.shared = true;
+          scShadowBaseScale = Math.max(0.18, carL * 1.05 * 0.92);
+          scShadow.scale.setScalar(scShadowBaseScale);
+          scShadow.rotation.order = 'YXZ';
+          scene.add(scShadow);
         }
-        const sq = pose(G, R.scLead.s + R.L * 2.2, R.scLead.d);
-        const sw = toWorld(sq.x, sq.y, R.scLead.s + R.L * 2.2, R.scLead.d);
-        scMesh.position.set(sw.x, sw.y, sw.z);
-        scMesh.rotation.y = -sq.a;
-        scMesh.visible = true;
+        const sc = R.scCar;
+        const sq = sc ? { x: sc.x, y: sc.y, a: sc.theta, s: sc.s, d: sc.d } : { ...pose(G, R.scLead.s + R.L * 2.2, R.scLead.d), s: R.scLead.s + R.L * 2.2, d: R.scLead.d };
+        const sw = toWorld(sq.x, sq.y, sq.s, sq.d);
+        const eA = elevAt(sq.s + R.L * 0.5), eB = elevAt(sq.s - R.L * 0.5);
+        const scPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (sc ? sc.pitch || 0 : 0);
+        const scRoll = G.pitSide * bankAt(sq.s) - (sc ? sc.roll || 0 : 0);
+        const scZ = sc ? (sc.z || 0) * scale : 0;
+        scMesh.position.set(sw.x, sw.y + scZ, sw.z);
+        scMesh.rotation.set(scRoll, -sq.a, scPitch);
+        scMesh.visible = !useDotAssist;
+        if (scShadow) {
+          scShadow.visible = !useDotAssist;
+          scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.014, sw.z + SUN.dy * scZ * 0.65);
+          scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
+        }
+        const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
+        for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
         if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (Math.floor(fxT * 8) % 2) ? 3.5 : 0.4;
-      } else if (scMesh) {
-        scMesh.visible = false;
+      } else {
+        if (scMesh) scMesh.visible = false;
+        if (scShadow) scShadow.visible = false;
       }
 
       // Recovery trucks

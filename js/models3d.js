@@ -329,7 +329,7 @@ export function buildCarMesh(kind, L, c1, c2) {
 }
 
 export function buildSafetyCarMesh(L) {
-  const { group, frontWheels } = buildCarMesh('gt', L, 0xf1f5f9, 0x0f172a);
+  const { group, frontWheels, brakeLights } = buildCarMesh('gt', L, 0xf1f5f9, 0x0f172a);
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xffaa00,
     emissive: 0xff8c00,
@@ -340,7 +340,7 @@ export function buildSafetyCarMesh(L) {
   const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.09, L * 0.06, W * 0.5), beaconMat));
   beacon.position.set(-L * 0.04, L * 0.132 * 2.38, 0);
   group.add(beacon);
-  return { group, beacon, frontWheels };
+  return { group, beacon, frontWheels, brakeLights };
 }
 
 export function buildTruckMesh(L) {

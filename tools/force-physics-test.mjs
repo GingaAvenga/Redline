@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { newRace, grid, step } from '../js/sim.js';
+import { newRace, grid, step, deploySafetyCar } from '../js/sim.js';
 import { stepVehicle, resolveCarCarCollision, buildSpec } from '../js/physics.js';
 import { geo, pose } from '../js/geometry.js';
 
@@ -305,4 +305,34 @@ const baseSt = {
   assert.ok(sawBrk, 'Expected boxed-in car to apply predictive braking');
   assert.equal(sawShunt, false, 'Expected no high-severity shunt when boxed in');
   console.log('11. Boxed-in predictive braking safety: PASS');
+}
+
+// 12. Physical safety car + single-file train on Suzuka
+{
+  const tier = TIERS.find(t => t.id === 'gp');
+  const track = TRACKS.suzuka;
+  const rng = mulberry32(1212);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = Array.from({ length: 7 }, (_, i) => ({ name: 'A' + i, num: i + 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }));
+  const R = newRace(tier, track, p, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  for (let i = 0; i < 60; i++) step(R, 0.05, rng);
+  deploySafetyCar(R);
+  assert.ok(R.sc > 0 && R.scCar, 'Expected physical safety car to deploy');
+  let sawPitchOrRoll = false;
+  for (let i = 0; i < 360; i++) {
+    step(R, 0.05, rng);
+    if (R.scCar && (Math.abs(R.scCar.pitch) > 0.001 || Math.abs(R.scCar.roll) > 0.001)) sawPitchOrRoll = true;
+  }
+  assert.ok(R.scCar && Number.isFinite(R.scCar.x) && Number.isFinite(R.scCar.v) && R.scCar.v > 5, 'Safety car should drive cleanly');
+  assert.ok(sawPitchOrRoll, 'Safety car should have live 6-DOF pitch/roll');
+  const train = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p);
+  for (let i = 1; i < train.length; i++) {
+    const gap = (train[i - 1].p - train[i].p) * R.G.L;
+    if (gap < R.L * 3.0) {
+      assert.ok(gap > R.L * 1.1, `Expected single-file longitudinal spacing, got gap=${gap.toFixed(2)} at pos ${i}`);
+    }
+  }
+  console.log('12. Physical safety car + single-file train on Suzuka: PASS');
 }

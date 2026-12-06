@@ -1,7 +1,7 @@
 // Game shell: economy, saving, race lifecycle and UI. Simulation lives in sim.js, drawing in render.js.
 import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
-import { newRace, grid, step, standings, raceLaps, lapTime, isExciting } from './sim.js';
+import { newRace, grid, step, standings, raceLaps, lapTime, isExciting, deploySafetyCar } from './sim.js';
 import { makeView, drawCar } from './render.js';
 import { geo } from './geometry.js';
 import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
@@ -694,6 +694,7 @@ function updateTelHud() {
     const tId = tierParam && TIER[tierParam] ? tierParam : S.tier;
     const trId = trackParam && TRACKS[trackParam] ? trackParam : undefined;
     window.__redlineDebug.startTestRace(tId, trId, { telemetry: telemetryEnabled(), speed: speedParam });
+    if (qp.get('sc') === '1' && R) deploySafetyCar(R);
     if (qp.get('tv') === '1') setTv(true);
     else if (qp.get('follow') === '1' || qp.get('tv') !== '1') view.setFollow(true);
   }
