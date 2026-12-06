@@ -465,7 +465,13 @@ export function makeView(cv) {
     const span = Math.max(1, x1 - x0, y1 - y0);
     scale = WORLD_SPAN / span;
 
-    if (trackGroup) { scene.remove(trackGroup); disposeObject(trackGroup); trackGroup = null; trackObj = null; }
+    if (trackGroup) {
+      scene.remove(trackGroup);
+      disposeObject(trackGroup);
+      if (trackObj && trackObj.dispose) trackObj.dispose();
+      trackGroup = null;
+      trackObj = null;
+    }
     pitTeamKey = '';
     clearCars();
     resetFx();
@@ -1238,6 +1244,19 @@ export function makeView(cv) {
       }
     }
 
+    if (trackObj && trackObj.setOccluderView) {
+      const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
+      let fx = targetX, fy = 0, fz = targetZ;
+      if (focusCar && G) {
+        const wq = carWorldPose(focusCar);
+        const fw = toWorld(wq.x, wq.y, focusCar.s, focusCar.d);
+        fx = fw.x; fy = fw.y; fz = fw.z;
+      }
+      const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)
+        ? Math.min(Math.max(16 * scale, halfH * 0.36), 42 * scale)
+        : 0;
+      trackObj.setOccluderView(camMode, camOffset, fx, fy, fz, focusR);
+    }
     renderer.render(scene, activeCamera);
 
     // 2D HUD Overlay
