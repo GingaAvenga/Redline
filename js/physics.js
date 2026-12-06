@@ -893,9 +893,11 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     if (checkPitWall) {
       const sCorner = sRel + (px - cx) * trackTx + (py - cy) * trackTy;
       if (sCorner >= G.pit.limitStartS && sCorner <= G.pit.limitEndS) {
-        const pen = !onPitSide
+        let pen = !onPitSide
           ? d * pitSide - (wallAbs - pitWallHalfT)
           : (wallAbs + pitWallHalfT) - d * pitSide;
+        if (sRel < G.pit.limitStartS) pen = Math.min(pen, sCorner - G.pit.limitStartS);
+        else if (sRel > G.pit.limitEndS) pen = Math.min(pen, G.pit.limitEndS - sCorner);
         if (pen > maxPen) {
           maxPen = pen;
           hitX = px; hitY = py;
