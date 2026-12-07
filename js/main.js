@@ -792,6 +792,18 @@ function updateTelHud() {
       view.setTarget(c.id);
       view.setFollow(true);
     }
+    if (qp.get('dmg') === '1' && R && R.cars[0]) {
+      const c0 = R.cars[0];
+      c0.frontAeroLoss = 0.24;
+      c0.damage = 0.14;
+      if (R.cars[1]) {
+        R.cars[1].frontAeroLoss = 0.42;
+        R.cars[1].damage = 0.18;
+      }
+      setTv(false);
+      view.setTarget(c0.id);
+      view.setFollow(true);
+    }
     if (qp.get('spills') === '1' && R && R.cars.length) {
       const s0 = R.cars[0].s;
       addSpill(R, s0 + 18, 0, 'gravel', 0.95, 3.4);

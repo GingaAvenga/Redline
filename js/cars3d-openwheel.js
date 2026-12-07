@@ -250,19 +250,23 @@ function registerDefaultOpenWheelParts() {
         0.06,
         m.isGP ? L * 0.006 : 0
       );
-      wingPivot.add(setShadow(new THREE.Mesh(mainGeo, m.isIndy ? mat1 : mat2)));
+      const mainMesh = setShadow(new THREE.Mesh(mainGeo, m.isIndy ? mat1 : mat2));
+      wingPivot.add(mainMesh);
 
       // Upper flaps (2 on GP, 1 on Formula/Indy)
+      const frontFlaps = [];
       const f0Geo = buildWingBladeGeo(wingSpan * 0.96, L * 0.034, L * 0.024, L * 0.004, L * 0.020, 0.07, 0.18, m.isGP ? L * 0.005 : 0);
       const f0 = setShadow(new THREE.Mesh(f0Geo, mat1));
       f0.position.set(-L * 0.024, L * 0.010, 0);
       wingPivot.add(f0);
+      frontFlaps.push(f0);
 
       if (m.isGP) {
         const f1Geo = buildWingBladeGeo(wingSpan * 0.92, L * 0.024, L * 0.018, L * 0.0038, L * 0.014, 0.07, 0.30, L * 0.004);
         const f1 = setShadow(new THREE.Mesh(f1Geo, mats.carbon));
         f1.position.set(-L * 0.040, L * 0.020, 0);
         wingPivot.add(f1);
+        frontFlaps.push(f1);
       }
 
       // Thin nose-to-wing mounting pylons
@@ -288,8 +292,19 @@ function registerDefaultOpenWheelParts() {
         endplates.push(ep);
       }
 
+      // Snapped carbon stub & bent pylon exposed when front wing sustains heavy damage
+      const brokenWingStub = new THREE.Group();
+      brokenWingStub.position.set(L * 0.472, L * 0.024, 0);
+      addBox(brokenWingStub, L * 0.042, L * 0.014, W * 0.20, mats.carbon, -L * 0.010, L * 0.006, W * 0.04, 0.14, 0.18, -0.22);
+      addBox(brokenWingStub, L * 0.026, L * 0.020, L * 0.006, mats.carbon, -L * 0.016, L * 0.014, -W * 0.032, 0.25, -0.20, 0.30);
+      brokenWingStub.visible = false;
+      g.add(brokenWingStub);
+
       g.userData.frontWingPivot = wingPivot;
+      g.userData.frontMainplane = mainMesh;
+      g.userData.frontFlaps = frontFlaps;
       g.userData.frontEndplates = endplates;
+      g.userData.brokenWingStub = brokenWingStub;
       return g;
     });
 
@@ -603,7 +618,10 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     frontWheels: [],
     drsFlapPivot: null,
     frontWingPivot: null,
+    frontMainplane: null,
+    frontFlaps: [],
     frontEndplates: [],
+    brokenWingStub: null,
     steeringWheelPivot: null,
     cornerLinks: null,
     rainLightMesh: null,
@@ -621,7 +639,10 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
     const fwSlot = slots.frontWing.children[0];
     refs.frontWingPivot = fwSlot?.userData?.frontWingPivot || null;
+    refs.frontMainplane = fwSlot?.userData?.frontMainplane || null;
+    refs.frontFlaps = fwSlot?.userData?.frontFlaps || [];
     refs.frontEndplates = fwSlot?.userData?.frontEndplates || [];
+    refs.brokenWingStub = fwSlot?.userData?.brokenWingStub || null;
 
     const ckSlot = slots.cockpit.children[0];
     refs.steeringWheelPivot = ckSlot?.userData?.steeringWheelPivot || null;
@@ -705,6 +726,33 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     group.add(m);
     return m;
   });
+
+  // Body wear-and-tear scuff/carbon/soot overlays (driven by damage, frontAeroLoss, cornerDmg, fire)
+  const baseColor1 = { r: mat1.color.r, g: mat1.color.g, b: mat1.color.b };
+  const baseRough1 = mat1.roughness ?? 0.25;
+  const makeWearMat = (hex) => new THREE.MeshStandardMaterial({
+    color: hex, roughness: 0.92, metalness: 0.08,
+    transparent: true, opacity: 0, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+  });
+  const noseWearMat = makeWearMat(0x1b1d22);
+  const sideWearMat = makeWearMat(0x202226);
+  const sootWearMat = makeWearMat(0x101114);
+  const wearPatches = {
+    nose: new THREE.Mesh(new THREE.BoxGeometry(L * 0.14, L * 0.022, W * 0.085), noseWearMat),
+    sideL: new THREE.Mesh(new THREE.BoxGeometry(L * 0.22, L * 0.036, W * 0.030), sideWearMat),
+    sideR: new THREE.Mesh(new THREE.BoxGeometry(L * 0.22, L * 0.036, W * 0.030), sideWearMat),
+    soot: new THREE.Mesh(new THREE.BoxGeometry(L * 0.26, L * 0.032, W * 0.145), sootWearMat),
+  };
+  wearPatches.nose.position.set(L * 0.43, L * 0.050, 0);
+  wearPatches.nose.rotation.z = -0.24;
+  wearPatches.sideL.position.set(-L * 0.01, L * 0.088, W * 0.295);
+  wearPatches.sideR.position.set(-L * 0.01, L * 0.088, -W * 0.295);
+  wearPatches.soot.position.set(-L * 0.24, L * 0.118, 0);
+  for (const p of Object.values(wearPatches)) {
+    p.visible = false;
+    group.add(p);
+  }
 
   let drsAngle = 0;
   let rainFlashPhase = 0;
@@ -822,28 +870,73 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
       refs.drsFlapPivot.rotation.z = drsAngle;
     }
 
-    // 4. Visual front & rear wing damage
+    // 4. Visual front & rear wing damage + body wear-and-tear
     const frontLoss = state?.frontAeroLoss || 0;
     const rearLoss = state?.rearAeroLoss || 0;
     const totalDmg = state?.damage || 0;
-    slots.frontWing.visible = !(frontLoss > 0.35);
+    const fire = state?.fire || 0;
+    slots.frontWing.visible = true;
     slots.rearWing.visible = !(rearLoss > 0.35 || totalDmg > 0.78);
 
-    if (refs.frontWingPivot && slots.frontWing.visible) {
-      if (frontLoss <= 0.04) {
+    if (refs.frontWingPivot) {
+      const f0 = refs.frontFlaps[0];
+      const f1 = refs.frontFlaps[1];
+      const ep0 = refs.frontEndplates[0];
+      const ep1 = refs.frontEndplates[1];
+      if (frontLoss <= 0.05) {
+        refs.frontWingPivot.visible = true;
+        refs.frontWingPivot.position.y = L * 0.025;
         refs.frontWingPivot.rotation.set(0, 0, 0);
-        if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = true;
-        if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = true;
+        if (refs.frontMainplane) refs.frontMainplane.visible = true;
+        if (f0) { f0.visible = true; f0.rotation.set(0, 0, 0); }
+        if (f1) { f1.visible = true; f1.rotation.set(0, 0, 0); }
+        if (ep0) ep0.visible = true;
+        if (ep1) ep1.visible = true;
+        if (refs.brokenWingStub) refs.brokenWingStub.visible = false;
+      } else if (frontLoss <= 0.16) {
+        refs.frontWingPivot.visible = true;
+        refs.frontWingPivot.position.y = L * 0.021;
+        refs.frontWingPivot.rotation.set(0.16, 0.09, -0.14);
+        if (refs.frontMainplane) refs.frontMainplane.visible = true;
+        if (f0) { f0.visible = true; f0.rotation.set(0.10, 0.06, -0.12); }
+        if (f1) f1.visible = false;
+        if (ep0) ep0.visible = false;
+        if (ep1) ep1.visible = true;
+        if (refs.brokenWingStub) refs.brokenWingStub.visible = false;
       } else if (frontLoss <= 0.30) {
-        refs.frontWingPivot.rotation.set(0.08, 0.04, -0.05);
-        if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = frontLoss < 0.18;
-        if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = true;
+        refs.frontWingPivot.visible = true;
+        refs.frontWingPivot.position.y = L * 0.015;
+        refs.frontWingPivot.rotation.set(0.28, 0.16, -0.24);
+        if (refs.frontMainplane) refs.frontMainplane.visible = true;
+        if (f0) f0.visible = false;
+        if (f1) f1.visible = false;
+        if (ep0) ep0.visible = false;
+        if (ep1) ep1.visible = false;
+        if (refs.brokenWingStub) refs.brokenWingStub.visible = true;
       } else {
-        refs.frontWingPivot.rotation.set(0.14, 0.07, -0.10);
-        if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = false;
-        if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = frontLoss < 0.42;
+        refs.frontWingPivot.visible = false;
+        if (refs.brokenWingStub) refs.brokenWingStub.visible = true;
       }
     }
+
+    // Body wear-and-tear: nose scrapes, sidepod scuffs, soot grime, and paint dulling
+    const cornerGripLoss = cornerDmg ? Math.max(0, 1 - Math.min(...cornerDmg.map(cd => cd?.grip ?? 1))) : 0;
+    const noseWear = Math.min(1, frontLoss * 2.2 + totalDmg * 3.5);
+    wearPatches.nose.visible = noseWear > 0.10;
+    noseWearMat.opacity = Math.min(0.86, noseWear * 0.9);
+    const sideWear = Math.min(1, totalDmg * 5.0 + cornerGripLoss * 1.4);
+    wearPatches.sideL.visible = sideWear > 0.14;
+    wearPatches.sideR.visible = sideWear > 0.14;
+    sideWearMat.opacity = Math.min(0.78, sideWear * 0.85);
+    const sootWear = Math.min(1, fire * 1.1 + Math.max(0, totalDmg - 0.06) * 5.5);
+    wearPatches.soot.visible = sootWear > 0.10;
+    sootWearMat.opacity = Math.min(0.82, sootWear * 0.85);
+    const dull = Math.min(1, totalDmg * 4.2 + frontLoss * 0.45 + fire * 0.65);
+    const dark = dull * 0.24;
+    mat1.color.r = baseColor1.r * (1 - dark) + 0.08 * dark;
+    mat1.color.g = baseColor1.g * (1 - dark) + 0.08 * dark;
+    mat1.color.b = baseColor1.b * (1 - dark) + 0.09 * dark;
+    mat1.roughness = baseRough1 + dull * 0.42;
   }
 
   // Initial pose so suspension struts are immediately aimed even before first frame
@@ -858,6 +951,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     frontWheels: refs.frontWheels,
     wheels: refs.wheels.map(w => w.uprightGroup),
     slots,
+    wearPatches,
     camAnchors,
     setPart,
     setNumber,

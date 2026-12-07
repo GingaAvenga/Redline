@@ -347,15 +347,28 @@ assert.ok(trk.group && trk.beacon);
   assert.ok(rainMesh.material.emissiveIntensity > idleIntensity, 'open-wheel rainLight brightens when braking');
 }
 
-// 5. Verify modular damage visuals: wing breaks & tethered wheel axles
+// 5. Verify modular damage visuals: progressive front wing breaks, body wear, & tethered wheel axles
 {
   const ow = buildCarMesh('gp', 5.2, '#0055aa', '#ffffff');
+  const fw = ow.slots.frontWing.children[0].userData;
   assert.equal(ow.slots.frontWing.visible, true);
-  assert.equal(ow.slots.rearWing.visible, true);
+  assert.equal(fw.frontWingPivot.visible, true);
+  assert.equal(fw.brokenWingStub.visible, false);
+  assert.equal(ow.wearPatches.nose.visible, false);
+  // Moderate front damage: missing right endplate, skewed wing, visible nose scuff
+  ow.updateRig({ v: 30, frontAeroLoss: 0.12, damage: 0.08 }, 0.016, 1, 5.2);
+  assert.equal(fw.frontWingPivot.visible, true);
+  assert.equal(fw.frontEndplates[0].visible, false, 'right endplate detached at moderate frontAeroLoss');
+  assert.ok(Math.abs(fw.frontWingPivot.rotation.x) > 0.1, 'front wing tilts noticeably at moderate damage');
+  assert.equal(ow.wearPatches.nose.visible, true, 'nose wear scuff visible on front damage');
+  assert.equal(ow.wearPatches.sideL.visible, true, 'sidepod wear scuff visible on body damage');
+  // Heavy front damage: mainplane detached, ragged carbon stub exposed, rear wing detached
   ow.updateRig({
     v: 30,
     frontAeroLoss: 0.45,
     rearAeroLoss: 0.40,
+    damage: 0.16,
+    fire: 0.5,
     cornerDmg: [
       { detached: true, tethered: true },
       { detached: true, tethered: false },
@@ -363,11 +376,23 @@ assert.ok(trk.group && trk.beacon);
       null,
     ],
   }, 0.016, 1, 5.2);
-  assert.equal(ow.slots.frontWing.visible, false, 'front wing hidden when frontAeroLoss > 0.35');
+  assert.equal(fw.frontWingPivot.visible, false, 'front wing mainplane hidden when frontAeroLoss > 0.30');
+  assert.equal(fw.brokenWingStub.visible, true, 'snapped carbon stub exposed when front wing detaches');
   assert.equal(ow.slots.rearWing.visible, false, 'rear wing hidden when rearAeroLoss > 0.35');
+  assert.equal(ow.wearPatches.soot.visible, true, 'soot wear visible when damaged/smoking');
   assert.equal(ow.wheels[0].visible, true, 'tethered detached wheel remains visible');
   assert.ok(ow.wheels[0].rotation.z !== 0, 'tethered detached wheel is tilted');
   assert.equal(ow.wheels[1].visible, false, 'untethered detached wheel is hidden');
+
+  // Closed-wheel GT front bumper skew/detach & wear overlays
+  const gt = buildCarMesh('gt', 4.6, '#cc2222', '#ffffff');
+  assert.equal(gt.frontBumperPivot.visible, true);
+  assert.equal(gt.wearPatches.nose.visible, false);
+  gt.updateRig({ v: 25, frontAeroLoss: 0.22, damage: 0.10 }, 0.016, 1, 4.6);
+  assert.ok(Math.abs(gt.frontBumperPivot.rotation.x) > 0.15, 'GT front splitter skews on front damage');
+  assert.equal(gt.wearPatches.nose.visible, true, 'GT nose scuff visible');
+  gt.updateRig({ v: 25, frontAeroLoss: 0.40, damage: 0.14 }, 0.016, 1, 4.6);
+  assert.equal(gt.frontBumperPivot.visible, false, 'GT front splitter detaches at heavy front damage');
 }
 
 // 6. Verify part-shaped debris geometries

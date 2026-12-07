@@ -49,7 +49,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       if (e.type === 'contact' && (e.sev || 0) > 0.35) { type = 'crash'; carId = e.b?.id ?? e.a?.id ?? 0; label = `Contact: #${e.a?.num ?? ''} & #${e.b?.num ?? ''}`; }
       else if (e.type === 'wall' && (e.imp || 0) > 0.35) { type = 'crash'; carId = e.c?.id ?? 0; label = `Wall hit: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
       else if (e.type === 'rollImpact') { type = 'crash'; carId = e.c?.id ?? 0; label = `Rollover: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
-      else if (e.type === 'interlock') { type = 'crash'; carId = e.c?.id ?? 0; label = `Wheel launch: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'interlock' && e.launched) { const lc = e.c || e.launched; type = 'crash'; carId = lc?.id ?? 0; label = `Wheel launch: #${lc?.num ?? ''} ${lc?.name ?? ''}`; }
       else if (e.type === 'partBreak') { type = 'crash'; carId = e.c?.id ?? 0; label = `Part break (${e.part}): #${e.c?.num ?? ''}`; }
       else if (e.type === 'dnf') { type = 'crash'; carId = e.c?.id ?? 0; label = `DNF (${e.why}): #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
       else if (e.type === 'sc') { type = 'sc'; carId = 0; label = 'Safety Car deployed'; }

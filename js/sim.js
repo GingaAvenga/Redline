@@ -356,8 +356,9 @@ function stepRetired(R, c, h, ev) {
     c.yaw = wrapA(c.theta - proj.heading); c.yawV = c.omega;
     const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false);
     if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
+      applyFrontImpactDamage(R, c, wRes.px, wRes.py, wRes.imp, ev);
       const imp = Math.min(1, wRes.imp / (R.veh.mass * 12));
-      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
+      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy });
     }
     if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
   }
@@ -643,13 +644,14 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   }
   if (Math.abs(c.omega) > 4.5 || c.recState === 'OUT_OF_CONTROL' || (Math.abs(c.beta) > 0.60 && c.v > 6)) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
+    applyFrontImpactDamage(R, c, wRes.px, wRes.py, wRes.imp, ev);
     const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));
     c.damage = Math.min(0.2, c.damage + imp * 0.08);
     // Big hits usually end the race; tougher cars (stock, GT) shrug off more of them.
     const fatal = imp > 0.65 && rng() < clamp((imp - 0.65) / 0.35, 0, 1) ** 2 / R.dur;
     if (fatal && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
     if (fatal && !c.out) retire(R, c, 'Crash', rng, ev);
-    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire });
+    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy });
   }
 
   // 3. Project (x, y) back to track coordinates
@@ -711,6 +713,27 @@ function stepCar(R, c, pace, act, h, rng, ev) {
 }
 
 // Decide where on the track to be: racing line, a passing lane, or making room.
+
+// Apply front-wing / nosecone aero damage when an impact strikes the front of a car.
+function applyFrontImpactDamage(R, c, px, py, impNorm, ev) {
+  if (!Number.isFinite(px) || !Number.isFinite(py) || impNorm < R.veh.mass * 1.8) return;
+  const dx = px - c.x, dy = py - c.y;
+  const lx = dx * Math.cos(c.theta) + dy * Math.sin(c.theta);
+  if (lx <= R.L * 0.12) return;
+  const frontScale = clamp((lx - R.L * 0.12) / (R.L * 0.38), 0.35, 1.0);
+  const gain = clamp((impNorm / (R.veh.mass * 10)) * 0.32 * frontScale / (R.dur || 1), 0.04, 0.36);
+  const prev = c.frontAeroLoss || 0;
+  c.frontAeroLoss = clamp(prev + gain, 0, 0.5);
+  const delta = c.frontAeroLoss - prev;
+  if (delta > 0.04) {
+    const part = c.frontAeroLoss > 0.28 ? 'frontWing' : 'endplate';
+    ev.push({ type: 'partBreak', part, cornerIdx: -1, s: c.s, d: c.d, px, py, imp: delta, c });
+    if (prev < 0.08 || delta > 0.10) {
+      if (R.telemetry) R.telemetry.damageEvents.aeroLoss++;
+      ev.push({ type: 'aeroLoss', c, s: c.s, d: c.d, px, py });
+    }
+  }
+}
 
 function resolve(R, act, rng, ev) {
   const G = R.G;
@@ -784,11 +807,12 @@ function resolve(R, act, rng, ev) {
       if (Math.abs(x.omega) > 4.5 || x.recState === 'OUT_OF_CONTROL' || (Math.abs(x.beta) > 0.60 && x.v > 6)) x.spinT = Math.max(x.spinT, 0.5);
       if (Math.abs(y.omega) > 4.5 || y.recState === 'OUT_OF_CONTROL' || (Math.abs(y.beta) > 0.60 && y.v > 6)) y.spinT = Math.max(y.spinT, 0.5);
 
+      const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy };
       if (res.contactKind === 'wheelRub') {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.wheelRubCount++;
-          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
+          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, ...cPt });
           if (res.jn < mass * 2.8 && rng() < 0.35) {
             const victim = rng() < 0.5 ? x : y;
             victim.steerBias = clamp((victim.steerBias || 0) + (rng() < 0.5 ? 1 : -1) * (0.04 + rng() * 0.05), -0.14, 0.14);
@@ -796,16 +820,16 @@ function resolve(R, act, rng, ev) {
             if (T) T.damageEvents.bentSusp++;
           }
         }
-      } else if (res.contactKind === 'wheelInterlock') {
+      } else if (res.contactKind === 'wheelInterlock' && res.launched) {
         if (x.interlockCool <= 0 && y.interlockCool <= 0) {
           x.interlockCool = y.interlockCool = 0.45;
           if (T) T.interlockCount++;
-          ev.push({ type: 'interlock', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched || null });
+          ev.push({ type: 'interlock', a: x, b: y, c: res.launched, s: x.s, d: (x.d + y.d) * 0.5, launched: res.launched, ...cPt });
           if (res.jn >= mass * 2.0 && x.cool <= 0 && y.cool <= 0) {
             const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
             const sev = clamp(res.jn / (mass * 10), 0.25, 1);
             x.cool = y.cool = 6;
-            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
           }
           const victim = res.trailing || y;
           if (res.jn >= mass * 4.5) {
@@ -820,17 +844,21 @@ function resolve(R, act, rng, ev) {
             const prevFront = victim.frontAeroLoss || 0;
             victim.frontAeroLoss = clamp(prevFront + 0.18 + rng() * 0.15, 0, 0.5);
             if (victim.frontAeroLoss > prevFront + 0.05) {
-              ev.push({ type: 'partBreak', part: 'frontWing', cornerIdx: -1, s: victim.s, d: victim.d, imp: victim.frontAeroLoss - prevFront, c: victim });
+              ev.push({ type: 'partBreak', part: 'frontWing', cornerIdx: -1, s: victim.s, d: victim.d, px: res.px, py: res.py, imp: victim.frontAeroLoss - prevFront, c: victim });
             }
             if (T) T.damageEvents.aeroLoss++;
-            ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
+            ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d, px: res.px, py: res.py });
           }
         }
       } else if (res.jn < mass * 2.5) {
+        if (res.impNorm >= mass * 1.8) {
+          applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
+          applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
+        }
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.rubCount++;
-          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5 });
+          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, ...cPt });
         }
       } else if (x.cool <= 0 && y.cool <= 0) {
         const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
@@ -838,8 +866,10 @@ function resolve(R, act, rng, ev) {
         const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
         x.damage = Math.min(0.14, x.damage + dmg * 0.7);
         y.damage = Math.min(0.14, y.damage + dmg);
+        applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
+        applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
         x.cool = y.cool = 6;
-        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact' });
+        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
         if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
           retire(R, y, 'Crash', rng, ev);
         } else if (sev > 0.5) {

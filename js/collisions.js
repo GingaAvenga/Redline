@@ -371,23 +371,28 @@ export function solveContactConstraints(contacts, iterations = 6) {
       const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
       const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
       closingV = Math.max(-relVn0, lonClosing);
-      if (closingV > 0.35) {
-        contactKind = 'wheelInterlock';
-        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
-        if (a.interlockT <= 0 && b.interlockT <= 0) {
-          leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
-          trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
-        }
-        a.interlockT = 0.065;
-        b.interlockT = 0.065;
-        if ((trailing.z || 0) < 0.25 && closingV > 0.6) {
-          const climbDv = clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35);
+      if (closingV > 1.5) {
+        const climbDv = (trailing.z || 0) < 0.25
+          ? clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35)
+          : 0;
+        const canLaunch = climbDv > 0.28 || ((trailing.z || 0) > 0.025 && climbDv > 0.04);
+        if (canLaunch) {
+          contactKind = 'wheelInterlock';
+          const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
+          if (a.interlockT <= 0 && b.interlockT <= 0) {
+            leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
+            trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
+          }
+          a.interlockT = 0.065;
+          b.interlockT = 0.065;
           trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
-          trailing.z = Math.max(trailing.z || 0, climbDv > 0.25 ? 0.025 : 0.005);
-          if (climbDv > 0.25) trailing.isAirborne = true;
+          trailing.z = Math.max(trailing.z || 0, 0.035);
+          trailing.isAirborne = true;
           trailing.pitchRate = (trailing.pitchRate || 0) + clamp(climbDv * 0.55, 0, 1.4);
           trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(climbDv * 0.4, 0, 1.1);
           launched = trailing;
+        } else {
+          contactKind = 'wheelRub';
         }
       } else {
         contactKind = 'wheelRub';
@@ -600,6 +605,8 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     jn: imp,
     px: hitX,
     py: hitY,
+    nx: wnx,
+    ny: wny,
     pen: maxPen,
   };
 }

@@ -27,7 +27,7 @@ export function createFxSystem(scene, view) {
     rubber: getDebrisGeometry('rubber'),
   };
   const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
-  const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.42);
+  const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
   const sparkGlowTex = (() => {
     if (typeof document === 'undefined') return null;
     const c = document.createElement('canvas');
@@ -168,23 +168,23 @@ export function createFxSystem(scene, view) {
         map: sparkGlowTex,
         color: col,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.45,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
       glow = new THREE.Sprite(gMat);
-      glow.scale.set(3.4, 3.4, 1);
+      glow.scale.set(1.8, 1.8, 1);
       mesh.add(glow);
     }
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.03, rMeters * scale * (isSpark ? 0.85 : 1.9));
+    const sz = Math.max(0.025, rMeters * scale * (isSpark ? 0.6 : 1.9));
     mesh.position.set(w.x, w.y + sz * 0.5, w.z);
     mesh.scale.setScalar(sz);
-    if (isSpark) mesh.lookAt(w.x + vx * scale, w.y + 0.25, w.z + vy * scale);
+    if (isSpark) mesh.lookAt(w.x + vx * scale, w.y + 0.18, w.z + vy * scale);
     fxGroup.add(mesh);
     parts.push({
       mesh, glow, groundY: w.y + 0.05,
-      vx: vx * scale, vy: isFire ? 2.8 : isSpark ? 2.4 : 1.15, vz: vy * scale,
+      vx: vx * scale, vy: isFire ? 2.8 : isSpark ? 1.5 : 1.15, vz: vy * scale,
       s: sz, t: 0, life, kind,
     });
   }
@@ -251,6 +251,28 @@ export function createFxSystem(scene, view) {
     });
   }
 
+  function emitContactSparks(wx, wy, s, nx, ny, rvx, rvy, count, spMin, spSpan, rMeters, col, life) {
+    const hasN = Number.isFinite(nx) && Number.isFinite(ny) && Math.hypot(nx, ny) > 0.1;
+    let dirX = 0, dirY = 0;
+    if (hasN) {
+      const tx = -ny, ty = nx;
+      const vt = Number.isFinite(rvx) && Number.isFinite(rvy) ? (rvx * tx + rvy * ty) : 0;
+      const tSign = Math.abs(vt) > 0.25 ? Math.sign(vt) : (Math.random() < 0.5 ? 1 : -1);
+      dirX = tx * tSign * 0.85 + nx * 0.28;
+      dirY = ty * tSign * 0.85 + ny * 0.28;
+    } else if (Number.isFinite(rvx) && Number.isFinite(rvy) && Math.hypot(rvx, rvy) > 0.5) {
+      dirX = rvx; dirY = rvy;
+    }
+    const baseAng = (dirX || dirY) ? Math.atan2(dirY, dirX) : Math.random() * 6.28;
+    for (let i = 0; i < count; i++) {
+      const a = baseAng + (Math.random() - 0.5) * 0.82;
+      const sp = spMin + Math.random() * spSpan;
+      const jx = (Math.random() - 0.5) * 0.14;
+      const jy = (Math.random() - 0.5) * 0.14;
+      emit(wx + jx, wy + jy, s, Math.cos(a) * sp, Math.sin(a) * sp, rMeters, col, life * (0.75 + Math.random() * 0.45), 'spark');
+    }
+  }
+
   function onEvents(evs, R) {
     const G = view.getG();
     if (!G || !R) return;
@@ -282,34 +304,25 @@ export function createFxSystem(scene, view) {
           }
         }
       } else if (e.type === 'rub') {
-        const q = pose(G, e.s, e.d);
-        for (let i = 0; i < 6; i++) {
-          const a = Math.random() * 6.28, sp = u * (2.5 + Math.random() * 4);
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffd24d, 0.24, 'spark');
-        }
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, 3, u * 1.4, u * 2.2, carW * 0.055, 0xffd24d, 0.16);
       } else if (e.type === 'contact') {
-        const q = pose(G, e.b.s, e.b.d), mine = e.a.me || e.b.me, sh = e.tier === 'shunt';
-        if (e.sev > 0.35) spawnRing(q.x, q.y, e.b.s, R.L * (1.6 + e.sev * (sh ? 1.1 : 0.7)), mine ? 0xff4f4f : 0xffd24d, 0.35);
-        for (let i = 0; i < (sh ? 14 : 10); i++) {
-          const a = Math.random() * 6.28, sp = u * (3.5 + Math.random() * 6);
-          emit(q.x, q.y, e.b.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.09, 0xffd24d, 0.32, 'spark');
-        }
-        for (let i = 0; i < (sh ? 7 : 4); i++) {
-          const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2);
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.b.s, e.b.d);
+        const mine = e.a.me || e.b.me, sh = e.tier === 'shunt';
+        emitContactSparks(q.x, q.y, e.b.s, e.nx, e.ny, e.rvx, e.rvy, sh ? 6 : 4, u * 1.8, u * 3.0, carW * 0.06, 0xffd24d, sh ? 0.22 : 0.18);
+        for (let i = 0; i < (sh ? 5 : 3); i++) {
+          const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.6);
           const dk = i % 3 === 0 ? 'rubber' : i % 2 ? 'body' : 'carbon';
           const col = dk === 'rubber' ? '#141414' : dk === 'carbon' ? '#1a1d22' : e.b.c1;
           spawnDebris(q.x, q.y, e.b.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
         }
         if (mine) { shake = Math.max(shake, sh ? 9 : 6); flashT = sh ? 0.3 : 0.2; } else if (e.sev > 0.6) shake = Math.max(shake, sh ? 5 : 3);
       } else if (e.type === 'wall') {
-        const q = pose(G, e.s, e.d);
-        spawnRing(q.x, q.y, e.s, R.L * (e.fire > 0.4 ? 2.8 : 2.0), e.fire > 0.4 ? 0xff551a : 0xffae33, 0.38);
-        for (let i = 0; i < 16; i++) {
-          const a = Math.random() * 6.28, sp = u * (4 + Math.random() * 7);
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.1, 0xffae33, 0.35, 'spark');
-        }
-        for (let i = 0; i < 7; i++) {
-          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8);
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        const nSp = e.imp > 0.5 ? 7 : 4;
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, nSp, u * 2.0, u * 3.4, carW * 0.065, 0xffae33, 0.20);
+        for (let i = 0; i < (e.imp > 0.5 ? 5 : 3); i++) {
+          const a = Math.random() * 6.28, sp = u * (1.4 + Math.random() * 3.0);
           const dk = i % 3 === 0 ? 'carbon' : i % 4 === 1 ? 'rubber' : 'body';
           const col = dk === 'rubber' ? '#141414' : dk === 'carbon' ? '#1a1d22' : (i % 2 ? e.c.c1 : e.c.c2);
           spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
@@ -326,41 +339,34 @@ export function createFxSystem(scene, view) {
       } else if (e.type === 'landing') {
         const q = pose(G, e.s, e.d);
         const imp = Math.min(2.5, (e.imp || 1) * 0.35);
-        const nSparks = e.bottom ? 16 : 10;
+        const nSparks = e.bottom ? 8 : 5;
         for (let i = 0; i < nSparks; i++) {
-          const a = Math.random() * 6.28, sp = u * (2.2 + Math.random() * 4.0) * imp;
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, e.bottom ? 0xffe066 : 0xffd24d, 0.28, 'spark');
+          const a = Math.random() * 6.28, sp = u * (1.6 + Math.random() * 2.8) * imp;
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.06, e.bottom ? 0xffe066 : 0xffd24d, 0.20, 'spark');
         }
         for (let i = 0; i < 6; i++) {
           const a = Math.random() * 6.28, sp = u * (0.8 + Math.random() * 1.8) * imp;
           emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * (0.28 + Math.random() * 0.16), 0xd8d2c5, 0.65, 'smoke');
         }
       } else if (e.type === 'aeroLoss') {
-        const q = pose(G, e.s, e.d);
-        for (let i = 0; i < 8; i++) {
-          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 4.2);
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.6 + Math.random() * 3.4);
           spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'carbon', '#1a1d22', carW);
         }
       } else if (e.type === 'interlock') {
-        const q = pose(G, e.s, e.d);
-        if (e.launched) spawnRing(q.x, q.y, e.s, R.L * 2.2, 0xff7043, 0.38);
-        for (let i = 0; i < 12; i++) {
-          const a = Math.random() * 6.28, sp = u * (3.2 + Math.random() * 5.5);
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.09, 0xffd24d, 0.30, 'spark');
-        }
-        for (let i = 0; i < 6; i++) {
-          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.8);
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, 6, u * 1.8, u * 3.2, carW * 0.06, 0xffd24d, 0.22);
+        for (let i = 0; i < 5; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.5 + Math.random() * 3.2);
           const dk = i % 2 === 0 ? 'rubber' : 'carbon';
           spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'rubber' ? '#141414' : '#1a1d22', carW);
         }
       } else if (e.type === 'wheelRub') {
-        const q = pose(G, e.s, e.d);
-        for (let i = 0; i < 6; i++) {
-          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.6);
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.075, 0xffe066, 0.22, 'spark');
-        }
-        for (let i = 0; i < 3; i++) {
-          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.18, 0x26282c, 0.42, 'smoke');
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, 3, u * 1.2, u * 2.2, carW * 0.055, 0xffe066, 0.15);
+        for (let i = 0; i < 2; i++) {
+          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'smoke');
         }
       } else if (e.type === 'spill' || e.type === 'spillKick') {
         const isGrv = e.kind === 'gravel';
@@ -400,12 +406,9 @@ export function createFxSystem(scene, view) {
           spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'carbon' ? '#1a1d22' : (e.c?.c1 || '#d03030'), carW);
         }
       } else if (e.type === 'partBreak') {
-        const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : (e.c ? carWorldPose(e.c) : pose(G, e.s, e.d));
         const kind = e.part || e.kind || 'carbon';
-        for (let i = 0; i < 8; i++) {
-          const a = Math.random() * 6.28, sp = u * (2.6 + Math.random() * 4.5);
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.07, 0xffd24d, 0.25, 'spark');
-        }
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.c?.vx, e.c?.vy, 4, u * 1.5, u * 2.6, carW * 0.055, 0xffd24d, 0.18);
         const nDeb = kind === 'wheel' ? 1 : 3;
         for (let i = 0; i < nDeb; i++) {
           const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.8);

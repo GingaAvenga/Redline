@@ -837,6 +837,7 @@ export function makeView(cv) {
             frontAeroLoss: c.frontAeroLoss || 0,
             rearAeroLoss: c.rearAeroLoss || 0,
             damage: c.damage || 0,
+            fire: c.fire || 0,
             braking: !!(c.braking && c.pitT <= 0 && !c.out),
           }, dt, scale, R.L || 4.8);
         } else {

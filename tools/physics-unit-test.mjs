@@ -1042,4 +1042,43 @@ test('54. Tow cable constraint: zero force when slack, momentum-conserving pull 
   assert(yawRes.taut && Math.abs(car.omega) > 0.01, `off-center tow pull must induce yaw torque, got omega=${car.omega}`);
 });
 
+test('55. Minor wheel touches do not false-launch; front impacts damage frontAeroLoss; contact events carry edge (px, py)', () => {
+  // (a) Minor wheel touch (closingV = 1.0 > old 0.6 threshold) must NOT launch or set isAirborne
+  const lead = makeCar({ x: 3.55, y: 1.68, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, isAirborne: false });
+  const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 21.0, vy: 0, z: 0, vz: 0, isAirborne: false });
+  const minor = resolveCarCarCollision(lead, trail, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert.equal(minor.hit, true, 'minor wheel touch should register hit');
+  assert.equal(minor.contactKind, 'wheelRub', `minor wheel touch should classify as wheelRub, got ${minor.contactKind}`);
+  assert.equal(minor.launched, null, 'minor wheel touch must not set launched');
+  assert.equal(trail.isAirborne, false, 'minor wheel touch must not set isAirborne');
+  assert.equal(trail.z, 0, 'minor wheel touch must not lift car z');
+
+  // (b) Front-end car-to-car impact updates frontAeroLoss and emits edge contact coordinates (px, py)
+  const rng = () => 0.5;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const a = R.cars[0], b = R.cars[1];
+  const sBase = 200;
+  const pA = pose(R.G, sBase, 0);
+  const pB = pose(R.G, sBase + R.L * 0.92, 0);
+  a.s = sBase; a.p = sBase / R.G.L; a.d = 0; a.x = pA.x; a.y = pA.y; a.theta = pA.a;
+  a.vx = Math.cos(pA.a) * 35; a.vy = Math.sin(pA.a) * 35; a.v = 35;
+  a._syncP = a.p; a._syncD = a.d; a._syncV = a.v;
+  b.s = sBase + R.L * 0.92; b.p = b.s / R.G.L; b.d = 0; b.x = pB.x; b.y = pB.y; b.theta = pB.a;
+  b.vx = Math.cos(pB.a) * 10; b.vy = Math.sin(pB.a) * 10; b.v = 10;
+  b._syncP = b.p; b._syncD = b.d; b._syncV = b.v;
+  const evs = step(R, 0.02, rng);
+  const hitEv = evs.find(e => e.type === 'contact' || e.type === 'rub');
+  assert(hitEv, 'head-to-tail collision must emit contact/rub event');
+  assert(Number.isFinite(hitEv.px) && Number.isFinite(hitEv.py), 'contact event must carry world contact (px, py)');
+  assert(Number.isFinite(hitEv.nx) && Number.isFinite(hitEv.ny), 'contact event must carry contact normal (nx, ny)');
+  const distFromCenterA = Math.hypot(hitEv.px - a.x, hitEv.py - a.y);
+  assert(distFromCenterA > R.L * 0.25, `contact point should be near car front edge, got dist=${distFromCenterA.toFixed(2)}m`);
+  assert((a.frontAeroLoss || 0) > 0.04, `rear-ending car must incur frontAeroLoss, got ${a.frontAeroLoss}`);
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

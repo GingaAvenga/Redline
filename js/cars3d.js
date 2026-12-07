@@ -342,6 +342,38 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     }
   }
 
+  // Front splitter / bumper assembly (skews or detaches under frontAeroLoss)
+  const frontBumperPivot = new THREE.Group();
+  frontBumperPivot.position.set(L * 0.475, rF * 0.56, 0);
+  addBox(frontBumperPivot, L * 0.075, L * 0.032, W * 0.90, mats.carbon, 0, 0, 0);
+  group.add(frontBumperPivot);
+
+  // Body wear-and-tear scuff/soot overlays
+  const baseColor1 = { r: mat1.color.r, g: mat1.color.g, b: mat1.color.b };
+  const baseRough1 = mat1.roughness ?? 0.25;
+  const makeWearMat = (hex) => new THREE.MeshStandardMaterial({
+    color: hex, roughness: 0.92, metalness: 0.08,
+    transparent: true, opacity: 0, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+  });
+  const noseWearMat = makeWearMat(0x1b1d22);
+  const sideWearMat = makeWearMat(0x202226);
+  const sootWearMat = makeWearMat(0x101114);
+  const wearPatches = {
+    nose: new THREE.Mesh(new THREE.BoxGeometry(L * 0.14, L * 0.075, W * 0.62), noseWearMat),
+    sideL: new THREE.Mesh(new THREE.BoxGeometry(L * 0.42, L * 0.065, W * 0.04), sideWearMat),
+    sideR: new THREE.Mesh(new THREE.BoxGeometry(L * 0.42, L * 0.065, W * 0.04), sideWearMat),
+    soot: new THREE.Mesh(new THREE.BoxGeometry(L * 0.34, L * 0.030, W * 0.56), sootWearMat),
+  };
+  wearPatches.nose.position.set(L * 0.43, rF * 0.96, 0);
+  wearPatches.sideL.position.set(0, rF * 0.98, W * 0.465);
+  wearPatches.sideR.position.set(0, rF * 0.98, -W * 0.465);
+  wearPatches.soot.position.set(-L * 0.18, rF * 1.48, 0);
+  for (const p of Object.values(wearPatches)) {
+    p.visible = false;
+    group.add(p);
+  }
+
   function updateRig(state, dt = 0.016, _scale = 1, carLMeters = 4.6) {
     const steer = state?.steer || 0;
     const steerRad = -steer * 0.42;
@@ -349,6 +381,9 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
+    const frontLoss = state?.frontAeroLoss || 0;
+    const totalDmg = state?.damage || 0;
+    const fire = state?.fire || 0;
     for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
     for (let i = 0; i < wheels.length; i++) {
       const wa = wheels[i];
@@ -363,6 +398,40 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
     }
+    // Progressive front splitter/bumper damage
+    if (frontLoss <= 0.05) {
+      frontBumperPivot.visible = true;
+      frontBumperPivot.position.y = rF * 0.56;
+      frontBumperPivot.rotation.set(0, 0, 0);
+    } else if (frontLoss <= 0.18) {
+      frontBumperPivot.visible = true;
+      frontBumperPivot.position.y = rF * 0.50;
+      frontBumperPivot.rotation.set(0.12, 0.08, -0.10);
+    } else if (frontLoss <= 0.32) {
+      frontBumperPivot.visible = true;
+      frontBumperPivot.position.y = rF * 0.42;
+      frontBumperPivot.rotation.set(0.24, 0.16, -0.20);
+    } else {
+      frontBumperPivot.visible = false;
+    }
+    // Body scuffs, soot grime, and paint dulling
+    const cornerGripLoss = cornerDmg ? Math.max(0, 1 - Math.min(...cornerDmg.map(cd => cd?.grip ?? 1))) : 0;
+    const noseWear = Math.min(1, frontLoss * 2.2 + totalDmg * 3.5);
+    wearPatches.nose.visible = noseWear > 0.10;
+    noseWearMat.opacity = Math.min(0.84, noseWear * 0.88);
+    const sideWear = Math.min(1, totalDmg * 5.0 + cornerGripLoss * 1.4);
+    wearPatches.sideL.visible = sideWear > 0.14;
+    wearPatches.sideR.visible = sideWear > 0.14;
+    sideWearMat.opacity = Math.min(0.76, sideWear * 0.82);
+    const sootWear = Math.min(1, fire * 1.1 + Math.max(0, totalDmg - 0.06) * 5.5);
+    wearPatches.soot.visible = sootWear > 0.10;
+    sootWearMat.opacity = Math.min(0.80, sootWear * 0.82);
+    const dull = Math.min(1, totalDmg * 4.2 + frontLoss * 0.45 + fire * 0.65);
+    const dark = dull * 0.24;
+    mat1.color.r = baseColor1.r * (1 - dark) + 0.08 * dark;
+    mat1.color.g = baseColor1.g * (1 - dark) + 0.08 * dark;
+    mat1.color.b = baseColor1.b * (1 - dark) + 0.09 * dark;
+    mat1.roughness = baseRough1 + dull * 0.42;
   }
 
   return {
@@ -373,6 +442,8 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     boostMesh,
     frontWheels,
     wheels: wheels.map(w => w.uprightGroup),
+    frontBumperPivot,
+    wearPatches,
     updateRig,
   };
 }
