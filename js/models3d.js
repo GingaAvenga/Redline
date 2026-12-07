@@ -1361,10 +1361,10 @@ function buildRoadSurface(ctx) {
   trackMesh.renderOrder = 10;
   group.add(trackMesh);
 
-  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.002, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.002, true, 4 * scale);
-  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.002, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.002, true, 4 * scale);
-  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
-  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
+  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.0016, true, 4 * scale);
+  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.0016, true, 4 * scale);
+  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
+  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
 
   // Narrow tarmac verge outside white edge lines so grass does not razor-cut into the track edge
   if (T.type !== 'oval') {
@@ -1663,7 +1663,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
-  const kerbH = Math.max(0.004, 0.068 * scale);
+  const kerbH = Math.max(0.004, (G.type === 'kart' ? 0.024 : 0.055) * scale);
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
   const kerbCenterOffset = G.hw + 0.60;
 
@@ -2686,7 +2686,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
     asphaltMap, asphaltBump, grassBump, getGravelMat,
-    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1 }),
+    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false }),
   };
 
   const { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);

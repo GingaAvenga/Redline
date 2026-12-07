@@ -823,13 +823,13 @@ export function makeView(cv) {
         const hexCol = isGrv ? '#b8a484' : '#6b533b';
         const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
         const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
-        const nPuff = e.type === 'spill' ? 3 : 2;
+        const nPuff = e.type === 'spill' ? 2 : 1;
         for (let i = 0; i < nPuff; i++) {
-          emit(wx, wy, e.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, col, 0.42, 'smoke');
+          emit(wx, wy, e.s, (Math.random() - 0.5) * carW * 0.42, (Math.random() - 0.5) * carW * 0.42, carW * 0.11, col, 0.36, 'smoke');
         }
-        if (Math.random() < (e.type === 'spill' ? 0.8 : 0.45)) {
-          const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.4);
-          spawnDebris(wx, wy, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'rubber', hexCol, carW * 0.55);
+        if (Math.random() < (e.type === 'spill' ? 0.65 : 0.35)) {
+          const a = Math.random() * 6.28, sp = carW * (0.45 + Math.random() * 0.95);
+          spawnDebris(wx, wy, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'rubber', hexCol, carW * 0.40);
         }
       } else if (e.type === 'kerbScrape') {
         const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
@@ -1346,17 +1346,14 @@ export function makeView(cv) {
               emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
             }
             const ws = c.wheelSurf?.[i];
-            if (ws === 'gravel' && Math.random() < 0.45) {
-              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * 0.18, 0xc8b28e, 0.48, 'smoke');
-              if (Math.random() < 0.25) spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * u * 1.6, (Math.random() - 0.5) * u * 1.6, 'rubber', '#b8a484', carW * 0.45);
-            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.35) {
-              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, 0x7d6847, 0.44, 'smoke');
-            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.22) {
-              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.5, (Math.random() - 0.5) * u * 0.5, carW * 0.11, 0x9b8669, 0.34, 'smoke');
+            if (ws === 'gravel' && Math.random() < 0.40) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.12, 0xc8b28e, 0.42, 'smoke');
+              if (Math.random() < 0.22) spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
+            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.30) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.38, (Math.random() - 0.5) * carW * 0.38, carW * 0.10, 0x7d6847, 0.38, 'smoke');
+            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.20) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.28, (Math.random() - 0.5) * carW * 0.28, carW * 0.08, 0x9b8669, 0.30, 'smoke');
             }
-          }
-          if (c.offTrack && chance(24)) {
-            emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
           }
         } else {
           for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);

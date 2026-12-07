@@ -545,7 +545,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   const planTgt = clamp(lineAt(G, c.s) + (c.laneOffTgt || 0), -lim, lim);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
   const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
-  const muBase = muPlan * 0.77 * drvMargin * drvMargin;
+  const muBase = muPlan * 0.81 * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
   let lastKEff = 0;
   const capAt = k => {
@@ -571,7 +571,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   };
   const stepBrake = (vCur, kEff) => {
     const ls = clamp(1 - loadSens * aeroK * vCur * vCur, 0.65, 1.0);
-    const aMax = mu0 * muPlan * ls * 9.81 * (1 + aeroK * vCur * vCur) * 0.72;
+    const aMax = mu0 * muPlan * ls * 9.81 * (1 + aeroK * vCur * vCur) * 0.76;
     const aLat = Math.min(aMax * 0.96, vCur * vCur * kEff);
     const aTire = Math.sqrt(Math.max(0, aMax * aMax - aLat * aLat));
     return Math.max(3.0, (Math.min(aMech, aTire) + dragK * vCur * vCur) * brkMargin);
@@ -583,7 +583,8 @@ function planSpeed(R, c, act, pace, lim, rng) {
   }
   const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff;
   const vc1 = Math.min(vTerm * 1.25, capAt(1));
-  const vCapNow = vc0 + (vc1 - vc0) * frac;
+  const exitBoost = kEff0 > 0.002 && G.cn[(i0 + 3) % G.N] < G.cn[i0] * 0.85 ? 1.035 : 1.0;
+  const vCapNow = (vc0 + (vc1 - vc0) * frac) * exitBoost;
   const aStep0 = stepBrake(vPlan, kEff0);
   vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
   c.vFree = Math.min(vTerm, vPlan);
@@ -1126,6 +1127,32 @@ function wrapDs(ds, L) {
 }
 
 const SPILL_BINS = 8;
+const TRACK_CLEAN_COLS = 6;
+
+function ensureTrackClean(R) {
+  if (R.trackClean) return R.trackClean;
+  const G = R.G;
+  const rows = Math.max(1, Math.ceil(G.N / 4));
+  const arr = new Float32Array(rows * TRACK_CLEAN_COLS);
+  for (let r = 0; r < rows; r++) {
+    const seg = Math.min(G.N - 1, r * 4);
+    const lineD = lineAt(G, seg * G.ds);
+    for (let col = 0; col < TRACK_CLEAN_COLS; col++) {
+      const dCol = ((col + 0.5) / TRACK_CLEAN_COLS * 2 - 1) * G.hw;
+      const dist = Math.abs(dCol - lineD);
+      arr[r * TRACK_CLEAN_COLS + col] = clamp(1 - Math.max(0, dist - 1.4) / Math.max(2.0, G.hw * 0.85), 0, 1);
+    }
+  }
+  R.trackClean = arr;
+  return arr;
+}
+
+function trackCleanIndex(R, seg_i, d_i) {
+  const G = R.G;
+  const row = Math.min(Math.ceil(G.N / 4) - 1, seg_i >> 2);
+  const col = clamp(Math.floor(((d_i / Math.max(1, G.hw)) * 0.5 + 0.5) * TRACK_CLEAN_COLS), 0, TRACK_CLEAN_COLS - 1);
+  return row * TRACK_CLEAN_COLS + col;
+}
 
 export function addSpill(R, s, d, kind, amount, r = 1.8) {
   if (!R || !R.G) return null;
@@ -1254,31 +1281,37 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     let crrAdd = 0.0;
 
     if (surf_i === 'asphalt') {
-      const lineD = lineAt(G, s_i);
-      const offLine = Math.abs(d_i - lineD);
-      muMult = clamp(1.015 - Math.max(0, offLine - 1.5) * 0.012, 0.94, 1.015);
+      const tc = ensureTrackClean(R);
+      const tcIdx = trackCleanIndex(R, seg_i, d_i);
+      const clean = tc[tcIdx];
+      // Uncleared loose dust/sand outside the driven line reduces per-tire grip until swept by traffic
+      muMult = 0.89 + 0.125 * clean;
+      if (clean < 1 && c.v > 3) {
+        tc[tcIdx] = Math.min(1, clean + h * (0.045 + 0.0022 * c.v));
+      }
     }
 
+    const wx_i = c.x + dxW, wy_i = c.y + dyW;
     if (surf_i === 'gravel' || surf_i === 'grass' || surf_i === 'dirt') {
       const pickKind = surf_i === 'gravel' ? 'gravel' : 'dirt';
       c.tireDirt[i] = Math.min(1, c.tireDirt[i] + h * (surf_i === 'gravel' ? 1.15 : 0.70));
       c.tireDirtKind[i] = pickKind;
-      if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 4.2 && c.spillCool <= 0) {
+      if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 3.2 && c.spillCool <= 0) {
         const vLatTrack = c.vx * nx + c.vy * ny;
         if (Math.sign(d_i) * vLatTrack < 1.5 || Math.abs(c.beta || 0) > 0.14) {
-          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.6 - rng() * 2.2);
-          const sp = addSpill(R, s_i, dSpill, pickKind, 0.28 + 0.35 * (c.v / 50), 1.6 + rng() * 0.9);
+          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.35 - rng() * 0.55);
+          const sp = addSpill(R, s_i, dSpill, pickKind, 0.24 + 0.30 * (c.v / 50), 0.70 + rng() * 0.40);
           c.spillCool = 0.22;
-          if (sp) ev.push({ type: 'spill', kind: pickKind, s: sp.s, d: sp.d, wx: sp.wx, wy: sp.wy, c });
+          if (sp) ev.push({ type: 'spill', kind: pickKind, s: s_i, d: dSpill, wx: wx_i, wy: wy_i, c });
         }
       }
     } else if (surf_i === 'asphalt' || surf_i === 'kerb') {
       if (c.tireDirt[i] > 0.02) {
         muMult *= 1 - c.tireDirt[i] * 0.22;
         if (c.tireDirt[i] > 0.35 && c.v > 4 && c.spillCool <= 0) {
-          const sp = addSpill(R, s_i, d_i, c.tireDirtKind[i], 0.22 + c.tireDirt[i] * 0.35, 1.5 + rng() * 0.9);
+          const sp = addSpill(R, s_i, d_i, c.tireDirtKind[i], 0.20 + c.tireDirt[i] * 0.30, 0.65 + rng() * 0.35);
           c.spillCool = 0.18;
-          if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: sp.s, d: sp.d, wx: sp.wx, wy: sp.wy, c });
+          if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
         }
         c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
       }
@@ -1308,7 +1341,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
             q.spill.amount -= h * (0.035 + 0.0016 * c.v);
           }
           if (c.v > 10 && c.spillCool <= 0) {
-            ev.push({ type: 'spillKick', kind: q.spill.kind, s: s_i, d: d_i, wx: q.spill.wx, wy: q.spill.wy, intensity: w });
+            ev.push({ type: 'spillKick', kind: q.spill.kind, s: s_i, d: d_i, wx: wx_i, wy: wy_i, intensity: w });
             c.spillCool = 0.14;
           }
         }
@@ -1474,7 +1507,14 @@ function think(R, c, act, rng, lim) {
   const kerbRHere = !!G.kerbR?.[c.segIdx];
   let wantD = R.sc > 0
     ? baseLine
-    : baseLine + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.30 : 0.12) + c.wanderD * (cnNow > 0.2 ? 0.6 : 0.2);
+    : baseLine + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.22 : 0.04) + c.wanderD * (cnNow > 0.2 ? 0.45 : 0.06);
+  if (R.sc <= 0 && cnNow < 0.15) {
+    wantD = clamp(wantD, -lim * 0.90, lim * 0.90);
+    const spAhead = querySpill(R, c.s + R.L * 3, wantD);
+    if (spAhead && spAhead.density > 0.25) {
+      wantD += (baseLine - wantD) * 0.5;
+    }
+  }
   if (R.sc <= 0 && !R.oval && !R.street) {
     const kerbHug = 0.88 + 0.10 * (c.drv?.aggression ?? 0.55);
     if (kerbLHere && baseLine < -G.hw * 0.32) {
