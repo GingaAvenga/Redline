@@ -603,3 +603,78 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     pen: maxPen,
   };
 }
+
+// Unilateral physical tow-cable constraint between truck rear boom and towed car tow point.
+// Slack (dist <= cableLen): zero force. Taut (dist > cableLen): equal-and-opposite impulse with torque.
+export function solveTowCableConstraint(truck, car, truckSpec, carSpec, opts = {}, h = 0.01) {
+  const boomLocalX = opts.boomLocalX ?? -2.7;
+  const carAttachLocalX = opts.carAttachLocalX ?? 2.2;
+  const cableLen = Math.max(0.3, opts.cableLen ?? 2.5);
+  const stiffness = opts.stiffness ?? 0.38;
+  const maxForce = opts.maxForce ?? 55000;
+
+  const cosT = Math.cos(truck.theta || 0), sinT = Math.sin(truck.theta || 0);
+  const cosC = Math.cos(car.theta || 0), sinC = Math.sin(car.theta || 0);
+  const ax = truck.x + cosT * boomLocalX;
+  const ay = truck.y + sinT * boomLocalX;
+  const bx = car.x + cosC * carAttachLocalX;
+  const by = car.y + sinC * carAttachLocalX;
+
+  const dx = bx - ax, dy = by - ay;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= cableLen || dist < 1e-6) {
+    return { taut: false, stretch: 0, tension: 0, jn: 0, force: 0, dist, ax, ay, bx, by };
+  }
+
+  const nx = dx / dist, ny = dy / dist;
+  const stretch = dist - cableLen;
+  const rAx = ax - truck.x, rAy = ay - truck.y;
+  const rBx = bx - car.x, rBy = by - car.y;
+
+  const vAx = (truck.vx || 0) - (truck.omega || 0) * rAy;
+  const vAy = (truck.vy || 0) + (truck.omega || 0) * rAx;
+  const vBx = (car.vx || 0) - (car.omega || 0) * rBy;
+  const vBy = (car.vy || 0) + (car.omega || 0) * rBx;
+  const relVn = (vBx - vAx) * nx + (vBy - vAy) * ny;
+
+  const invMA = 1 / Math.max(100, truckSpec.mass || 2600);
+  const invMB = 1 / Math.max(80, carSpec.mass || 800);
+  const izA = Math.max(200, truckSpec.Iz || 4200);
+  const izB = Math.max(25, carSpec.Iz || 800);
+  const rACrossN = rAx * ny - rAy * nx;
+  const rBCrossN = rBx * ny - rBy * nx;
+  const effInvM = invMA + invMB + (rACrossN * rACrossN) / izA + (rBCrossN * rBCrossN) / izB;
+
+  const dt = Math.max(0.002, h);
+  const bias = (stiffness / dt) * Math.min(stretch, 1.5);
+  const maxImp = maxForce * dt;
+  const jn = clamp((relVn + bias) / effInvM, 0, maxImp);
+
+  if (jn > 0) {
+    const jx = jn * nx, jy = jn * ny;
+    truck.vx = (truck.vx || 0) + jx * invMA;
+    truck.vy = (truck.vy || 0) + jy * invMA;
+    truck.omega = (truck.omega || 0) + (rAx * jy - rAy * jx) / izA;
+
+    car.vx = (car.vx || 0) - jx * invMB;
+    car.vy = (car.vy || 0) - jy * invMB;
+    car.omega = (car.omega || 0) - (rBx * jy - rBy * jx) / izB;
+
+    truck.v = Math.hypot(truck.vx, truck.vy);
+    car.v = Math.hypot(car.vx, car.vy);
+  }
+
+  const force = jn / dt;
+  return {
+    taut: true,
+    stretch,
+    tension: clamp(force / Math.max(1, maxForce * 0.35), 0, 1),
+    jn,
+    force,
+    dist,
+    ax,
+    ay,
+    bx,
+    by,
+  };
+}

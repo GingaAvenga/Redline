@@ -771,6 +771,27 @@ function updateTelHud() {
     const trId = trackParam && TRACKS[trackParam] ? trackParam : undefined;
     window.__redlineDebug.startTestRace(tId, trId, { telemetry: telemetryEnabled(), speed: speedParam });
     if (qp.get('sc') === '1' && R) deploySafetyCar(R);
+    if (qp.get('tow') === '1' && R && R.cars[1]) {
+      const c = R.cars[1];
+      const G = R.G;
+      const wS = G.pit ? ((G.pit.entryStartS - 140) % G.L + G.L) % G.L : ((c.s + 60) % G.L);
+      const wD = (G.pitSide || 1) * G.hw * 0.65;
+      const si = Math.floor(wS / G.ds) % G.N;
+      c.out = true; c.why = 'Crash'; c.rec = 'wait';
+      c.p = wS / G.L; c.s = wS; c.d = wD; c.segIdx = si;
+      c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0;
+      const p0 = view.at(wS, wD);
+      c.x = G.cx[si] + G.nx[si] * wD;
+      c.y = G.cy[si] + G.ny[si] * wD;
+      c.theta = p0.a;
+      c._syncP = c.p; c._syncD = c.d; c._syncV = 0;
+      if (R.sc <= 0) deploySafetyCar(R);
+      step(R, 0.05, Math.random);
+      if (R.trucks[0]) R.trucks[0].s = ((wS - 24) % G.L + G.L) % G.L;
+      setTv(false);
+      view.setTarget(c.id);
+      view.setFollow(true);
+    }
     if (qp.get('spills') === '1' && R && R.cars.length) {
       const s0 = R.cars[0].s;
       addSpill(R, s0 + 18, 0, 'gravel', 0.95, 3.4);

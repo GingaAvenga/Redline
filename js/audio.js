@@ -26,6 +26,7 @@ export function createAudioEngine() {
   let wsAcc = 0;
 
   const voices = new Map();
+  const truckVoices = new Map();
   const customBanks = new Map();
   let lastDebug = {
     enabled: false,
@@ -154,6 +155,7 @@ export function createAudioEngine() {
           workletReady = true;
           // Upgrade any fallback voices if worklet loaded after voices started
           for (const v of voices.values()) upgradeVoiceToWorklet(v);
+          for (const tv of truckVoices.values()) upgradeVoiceToWorklet(tv);
         } catch {
           workletReady = false;
         } finally {
@@ -463,6 +465,99 @@ export function createAudioEngine() {
     };
   }
 
+  function createTruckVoice(tr) {
+    const prof = ENGINE_PROFILES.tow_diesel;
+    const drivetrain = createDrivetrain('tow_diesel', 32);
+    const dryMix = ctx.createGain();
+    dryMix.gain.value = prof.vol * 0.46;
+
+    // Heavy diesel low-end body shelf
+    const dieselBody = ctx.createBiquadFilter();
+    dieselBody.type = 'lowshelf';
+    dieselBody.frequency.value = 140;
+    dieselBody.gain.value = 5.5;
+    dieselBody.connect(dryMix);
+
+    const src = workletReady
+      ? createWorkletSource(dieselBody, prof)
+      : createFallbackSource(dieselBody, prof);
+
+    // Subtle diesel injection clatter layer (bandpassed noise modulated by RPM/load)
+    const clatterSrc = ctx.createBufferSource();
+    clatterSrc.buffer = noiseBuf;
+    clatterSrc.loop = true;
+    const clatterBp = ctx.createBiquadFilter();
+    clatterBp.type = 'bandpass';
+    clatterBp.frequency.value = 1650;
+    clatterBp.Q.value = 3.0;
+    const clatterGain = ctx.createGain();
+    clatterGain.gain.value = 0.025;
+    clatterSrc.connect(clatterBp);
+    clatterBp.connect(clatterGain);
+    clatterGain.connect(dryMix);
+    clatterSrc.start(0, Math.random() * 1.5);
+
+    const directDelay = ctx.createDelay(3.0);
+    const directLpf = ctx.createBiquadFilter();
+    directLpf.type = 'lowpass';
+    directLpf.frequency.value = 6000;
+    const directGain = ctx.createGain();
+    directGain.gain.value = 0;
+    const directPanner = ctx.createPanner();
+    directPanner.panningModel = 'HRTF';
+    directPanner.distanceModel = 'inverse';
+    directPanner.rolloffFactor = 0;
+
+    dryMix.connect(directDelay);
+    directDelay.connect(directLpf);
+    directLpf.connect(directGain);
+    directGain.connect(directPanner);
+    directPanner.connect(masterGain);
+
+    const revOpen = ctx.createGain();
+    const revForest = ctx.createGain();
+    const revConcrete = ctx.createGain();
+    revOpen.gain.value = 0; revForest.gain.value = 0; revConcrete.gain.value = 0;
+    dryMix.connect(revOpen); dryMix.connect(revForest); dryMix.connect(revConcrete);
+    revOpen.connect(revBuses.open.conv);
+    revForest.connect(revBuses.forest.conv);
+    revConcrete.connect(revBuses.concrete.conv);
+
+    return {
+      id: tr.id,
+      drivetrain,
+      src,
+      engineIn: dieselBody,
+      dieselBody,
+      dryMix,
+      clatterSrc,
+      clatterBp,
+      clatterGain,
+      directDelay,
+      directLpf,
+      directGain,
+      directPanner,
+      revOpen,
+      revForest,
+      revConcrete,
+      curDelay: null,
+      snapT: 0,
+      acoustics: null,
+    };
+  }
+
+  function disposeTruckVoice(tv) {
+    if (!tv) return;
+    disposeSource(tv.src);
+    try {
+      tv.clatterSrc.stop();
+      tv.dieselBody.disconnect();
+      tv.dryMix.disconnect();
+      tv.directPanner.disconnect();
+      tv.revOpen.disconnect(); tv.revForest.disconnect(); tv.revConcrete.disconnect();
+    } catch { }
+  }
+
   function clearVoices() {
     for (const v of voices.values()) {
       disposeSource(v.src);
@@ -477,6 +572,8 @@ export function createAudioEngine() {
       } catch { }
     }
     voices.clear();
+    for (const tv of truckVoices.values()) disposeTruckVoice(tv);
+    truckVoices.clear();
   }
 
   function setTrack(track, G) {
@@ -678,10 +775,11 @@ export function createAudioEngine() {
           }
         }
 
-        // Tire scrub & surface rumble
+        // Tire scrub & surface rumble (keep active even when a retired car is being towed)
         const slip = Math.max(car.frontSat || 0, car.rearSat || 0);
         const lock = Array.isArray(car.wheelLock) && car.wheelLock.some(Boolean) ? 0.5 : 0;
-        const tireAmt = dtState.running && (car.v || 0) > 6 ? clamp((slip - 0.55) * 0.45 + lock * 0.25, 0, 0.35) : 0;
+        const dragScrub = car.rec === 'towed' && (car.v || 0) > 2 ? clamp((car.v / 22) * 0.14, 0, 0.16) : 0;
+        const tireAmt = (car.v || 0) > 2 ? clamp((slip - 0.55) * 0.45 + lock * 0.25 + dragScrub, 0, 0.35) : 0;
         safeSet(v.tireGain.gain, tireAmt, now, 0.04);
         safeSet(v.tireBp.frequency, (900 + slip * 780) * (v.squealDetune || 1), now, 0.05);
 
@@ -691,7 +789,7 @@ export function createAudioEngine() {
         const squealDrive = Math.max(slideDrive, lockDrive);
         const squealSpeed = clamp(((car.v || 0) - 5) / 25, 0, 1);
         const sqWarble = 1 + Math.sin(now * 11.4 + ph * 1.7) * 0.025 + Math.sin(now * 23.1 + ph) * 0.015;
-        const squealAmt = dtState.running && (car.v || 0) > 5 && squealDrive > 0
+        const squealAmt = (car.v || 0) > 5 && squealDrive > 0
           ? Math.pow(squealDrive, 1.35) * squealSpeed * 0.16 * (0.88 + 0.12 * Math.sin(now * 17.2 + ph))
           : 0;
         const squealFreq = (860 + squealDrive * 560 + clamp((car.v || 0) / 80, 0, 1) * 110) * (v.squealDetune || 1) * sqWarble;
@@ -825,6 +923,73 @@ export function createAudioEngine() {
         safeSet(v.revConcrete.gain, ac.reverb.concrete * revScale, now, 0.06);
         safeSet(v.revForest.gain, ac.reverb.forest * revScale, now, 0.06);
         safeSet(v.revOpen.gain, ac.reverb.open * revScale, now, 0.06);
+      }
+    }
+
+    // Spatialized heavy diesel voices for active recovery trucks
+    const activeTrucks = Array.isArray(R.trucks) ? R.trucks : [];
+    const activeTruckIds = new Set();
+    for (let i = 0; i < activeTrucks.length; i++) {
+      const tr = activeTrucks[i];
+      const tid = tr.id ?? i;
+      activeTruckIds.add(tid);
+      let tv = truckVoices.get(tid);
+      if (!tv && audioActive) {
+        tv = createTruckVoice({ ...tr, id: tid });
+        truckVoices.set(tid, tv);
+      }
+      if (!tv) continue;
+      stepDrivetrain(tv.drivetrain, tr, dt);
+      let tac = tv.acoustics;
+      if (solveRays || !tac) {
+        tac = solveCarAcoustics(world, tr, mic, { maxReflections: 0 });
+        tv.acoustics = tac;
+      }
+      if (audioActive && tac) {
+        const now = ctx.currentTime;
+        const dtS = tv.drivetrain;
+        const prof = dtS.prof;
+        if (tv.src.kind === 'worklet') {
+          const prm = tv.src.node.parameters;
+          safeSet(prm.get('rpm'), dtS.rpm, now, 0.03);
+          safeSet(prm.get('load'), dtS.load, now, 0.03);
+          safeSet(prm.get('shiftCut'), dtS.shiftCutT > 0 ? 1 : 0, now, 0.008);
+          safeSet(prm.get('limiter'), 0, now, 0.02);
+          safeSet(prm.get('pop'), 0, now, 0.02);
+          safeSet(prm.get('running'), 1, now, 0.04);
+        } else if (tv.src.kind === 'osc') {
+          safeSet(tv.src.osc1.frequency, Math.max(22, dtS.firingHz), now, 0.03);
+          safeSet(tv.src.osc2.frequency, Math.max(44, dtS.firingHz * 2), now, 0.03);
+          safeSet(tv.src.filter.frequency, prof.exhaustHz * (1 + dtS.load * 1.4), now, 0.03);
+          safeSet(tv.src.gain.gain, 0.16 + dtS.load * 0.24, now, 0.03);
+        }
+        safeSet(tv.clatterGain.gain, 0.018 + dtS.load * 0.042, now, 0.04);
+        safeSet(tv.clatterBp.frequency, 1350 + (dtS.rpm / prof.redlineRpm) * 750, now, 0.05);
+
+        const tz = Math.max(0.6, (tr.z || 0) + 0.8);
+        const liveDist = Math.max(2.5, Math.hypot((tr.x ?? tac.carX) - mic.x, (tr.y ?? tac.carY) - mic.y, tz - mic.z));
+        const targetDelay = Math.min(2.5, liveDist / SPEED_OF_SOUND);
+        if (tv.curDelay === null) {
+          tv.curDelay = targetDelay;
+          tv.directDelay.delayTime.setValueAtTime(targetDelay, now);
+        } else {
+          const maxStep = dt * 0.28;
+          tv.curDelay += clamp(targetDelay - tv.curDelay, -maxStep, maxStep);
+          safeSet(tv.directDelay.delayTime, tv.curDelay, now, 0.02);
+        }
+        safeSet(tv.directLpf.frequency, effSpeed >= 5 ? Math.min(tac.directLpfHz, 650) : tac.directLpfHz, now, 0.08);
+        safeSet(tv.directGain.gain, tac.gain * speedDuck * 1.05, now, 0.04);
+        setPannerPos(tv.directPanner, tr.x ?? tac.carX, tr.y ?? tac.carY, tz, now);
+        const revScale = speedDuck * (tac.gain * 0.65 + 0.06);
+        safeSet(tv.revConcrete.gain, tac.reverb.concrete * revScale, now, 0.06);
+        safeSet(tv.revForest.gain, tac.reverb.forest * revScale, now, 0.06);
+        safeSet(tv.revOpen.gain, tac.reverb.open * revScale, now, 0.06);
+      }
+    }
+    for (const [tid, tv] of truckVoices.entries()) {
+      if (!activeTruckIds.has(tid)) {
+        disposeTruckVoice(tv);
+        truckVoices.delete(tid);
       }
     }
 

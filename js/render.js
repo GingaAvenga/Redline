@@ -440,7 +440,11 @@ export function makeView(cv) {
     carMeshes.clear();
     if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; scUpdateRig = null; }
     if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
-    for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
+    for (const tm of truckMeshes) {
+      scene.remove(tm.mesh); disposeObject(tm.mesh);
+      if (tm.cable) { scene.remove(tm.cable); tm.cable.geometry.dispose(); tm.cable.material.dispose(); }
+      if (tm.hook) { scene.remove(tm.hook); tm.hook.geometry.dispose(); tm.hook.material.dispose(); }
+    }
     truckMeshes = [];
   }
 
@@ -968,13 +972,28 @@ export function makeView(cv) {
         if (scShadow) scShadow.visible = false;
       }
 
-      // Recovery trucks (physically driven, with animated hookup workers & tow cable)
+      // Recovery trucks (physically simulated, with steered wheels, workers & dynamic catenary tow cable)
       const trucks = R.trucks || [];
       while (truckMeshes.length < trucks.length) {
         const tb = buildTruckMesh(carL);
         const tm = tb.group || tb;
+        tm.rotation.order = 'YXZ';
         scene.add(tm);
-        truckMeshes.push({ mesh: tm, beacon: tb.beacon || null, updateTruck: tb.updateTruck || null });
+        const cableSegs = 8;
+        const cablePos = new Float32Array((cableSegs + 1) * 3);
+        const cableGeo = new THREE.BufferGeometry();
+        cableGeo.setAttribute('position', new THREE.BufferAttribute(cablePos, 3));
+        const cableMat = new THREE.LineBasicMaterial({ color: 0xe2e8f0 });
+        const cable = new THREE.Line(cableGeo, cableMat);
+        cable.frustumCulled = false;
+        cable.visible = false;
+        scene.add(cable);
+        const hookGeo = new THREE.SphereGeometry(Math.max(0.03, carL * 0.03), 6, 5);
+        const hookMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.65 });
+        const hook = new THREE.Mesh(hookGeo, hookMat);
+        hook.visible = false;
+        scene.add(hook);
+        truckMeshes.push({ mesh: tm, beacon: tb.beacon || null, updateTruck: tb.updateTruck || null, cable, cablePos, cableSegs, hook });
       }
       for (let i = 0; i < truckMeshes.length; i++) {
         const tm = truckMeshes[i];
@@ -984,14 +1003,55 @@ export function makeView(cv) {
             ? { x: tr.x, y: tr.y, a: tr.theta ?? pose(G, tr.s, tr.d).a }
             : pose(G, tr.s, tr.d);
           const tw = toWorld(tq.x, tq.y, tr.s, tr.d);
+          const eA = elevAt(tr.s + R.L * 0.5), eB = elevAt(tr.s - R.L * 0.5);
+          const trPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (tr.pitch || 0);
+          const trRoll = G.pitSide * bankAt(tr.s) - (tr.roll || 0);
           if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) fxSys.emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'smoke');
           tm.mesh.position.set(tw.x, tw.y + 0.008, tw.z);
-          tm.mesh.rotation.y = -tq.a;
-          tm.mesh.visible = true;
+          tm.mesh.rotation.set(trRoll, -tq.a, trPitch);
+          tm.mesh.visible = !useDotAssist;
           if (tm.updateTruck) tm.updateTruck(tr, fxT);
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
+
+          // Dynamic world-space tow cable (sags when slack, pulls straight under tension)
+          const showCable = !useDotAssist && !!(tr.hooked || tr.state === 'tow');
+          if (showCable) {
+            const tgtCar = R.cars[tr.targetCarId];
+            const bxM = Number.isFinite(tr.boomX) ? tr.boomX : tq.x - Math.cos(tq.a) * (R.L * 0.58);
+            const byM = Number.isFinite(tr.boomY) ? tr.boomY : tq.y - Math.sin(tq.a) * (R.L * 0.58);
+            const axM = Number.isFinite(tr.attachX) ? tr.attachX : (tgtCar ? tgtCar.x + Math.cos(tgtCar.theta || 0) * (R.L * 0.44) : bxM);
+            const ayM = Number.isFinite(tr.attachY) ? tr.attachY : (tgtCar ? tgtCar.y + Math.sin(tgtCar.theta || 0) * (R.L * 0.44) : byM);
+            const bw = toWorld(bxM, byM, tr.s, tr.d);
+            const aw = toWorld(axM, ayM, tgtCar ? tgtCar.s : tr.s, tgtCar ? tgtCar.d : tr.d);
+            const y0 = bw.y + carL * 0.17;
+            const y1 = aw.y + carL * 0.10;
+            const groundMin = Math.min(bw.y, aw.y) + 0.025;
+            const slackM = Math.max(0, (tr.cableLen || 2.2) - (tr.cableDist || 0));
+            const taut = tr.cableTension || 0;
+            const sag = taut > 0.12
+              ? Math.max(0.004, carL * 0.015 * (1 - Math.min(1, taut)))
+              : Math.min(carL * 0.14, (0.04 + slackM * 0.18) * scale);
+            const arr = tm.cablePos;
+            for (let k = 0; k <= tm.cableSegs; k++) {
+              const u = k / tm.cableSegs;
+              const px = bw.x + (aw.x - bw.x) * u;
+              const pz = bw.z + (aw.z - bw.z) * u;
+              const py = Math.max(groundMin, y0 + (y1 - y0) * u - 4 * u * (1 - u) * sag);
+              arr[k * 3] = px; arr[k * 3 + 1] = py; arr[k * 3 + 2] = pz;
+            }
+            tm.cable.geometry.attributes.position.needsUpdate = true;
+            tm.cable.material.color.setHex(taut > 0.25 ? 0xf8fafc : 0x94a3b8);
+            tm.cable.visible = true;
+            tm.hook.position.set(aw.x, y1, aw.z);
+            tm.hook.visible = true;
+          } else {
+            tm.cable.visible = false;
+            tm.hook.visible = false;
+          }
         } else {
           tm.mesh.visible = false;
+          tm.cable.visible = false;
+          tm.hook.visible = false;
         }
       }
   }

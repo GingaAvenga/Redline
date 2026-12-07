@@ -248,4 +248,40 @@ for (const tier of TIERS) {
   assert.ok(oscs >= 1 && bufs >= 2, 'contact clack/thud and interlock snap sources must be created');
 }
 
+// Retired / towed car drivetrain must stay off (running=0, rpm->0) even when towed at > 1.5 m/s
+{
+  const dt = createDrivetrain('f2', 80);
+  dt.rpm = 7500;
+  dt.load = 0.9;
+  dt.pop = 0.8;
+  dt.limiter = 1;
+  const towedCar = { out: true, rec: 'towed', v: 16, vLon: 16, in: { thr: 1, brk: 0, str: 0 } };
+  for (let i = 0; i < 120; i++) {
+    stepDrivetrain(dt, towedCar, 0.05, { gridRev: 0.8 });
+    assert.equal(dt.running, 0, 'retired/towed car must have running === 0 regardless of speed');
+    assert.equal(dt.load, 0, 'retired/towed car must have zero engine load');
+    assert.equal(dt.limiter, 0, 'retired/towed car must never trigger rev limiter');
+    assert.equal(dt.pop, 0, 'retired/towed car must never emit exhaust pops');
+    assert.equal(dt.firingHz, 0, 'retired/towed car must have zero firingHz');
+  }
+  assert.equal(dt.rpm, 0, `retired/towed car RPM must decay to 0, got ${dt.rpm}`);
+}
+
+// Heavy diesel tow truck profile: low-RPM range and towing load strain response
+{
+  const p = ENGINE_PROFILES.tow_diesel;
+  assert.ok(p && p.diesel, 'ENGINE_PROFILES.tow_diesel must exist');
+  assert.ok(p.idleRpm < 1000 && p.redlineRpm <= 3200, 'diesel tow profile must use low RPM range');
+  const dtFree = createDrivetrain('tow_diesel', 32);
+  const dtTowing = createDrivetrain('tow_diesel', 32);
+  for (let i = 0; i < 40; i++) {
+    stepDrivetrain(dtFree, { v: 12, vLon: 12, in: { thr: 0.35, brk: 0 }, towLoad: 0 }, 0.05);
+    stepDrivetrain(dtTowing, { v: 12, vLon: 12, in: { thr: 0.35, brk: 0 }, towLoad: 0.85 }, 0.05);
+  }
+  assert.equal(dtTowing.running, 1, 'active tow truck diesel engine must run');
+  assert.ok(dtTowing.rpm >= p.idleRpm * 0.75 && dtTowing.rpm <= p.redlineRpm * 1.03, 'diesel RPM in range');
+  assert.ok(dtTowing.firingHz < 160, `diesel firingHz should stay low, got ${dtTowing.firingHz}`);
+  assert.ok(dtTowing.load > dtFree.load + 0.2, `towing strain must raise diesel load (${dtTowing.load} vs ${dtFree.load})`);
+}
+
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

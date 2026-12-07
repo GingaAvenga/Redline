@@ -46,6 +46,12 @@ export function buildSpec(tier) {
   return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0, alphaPeak };
 }
 
+export function buildTruckSpec() {
+  const spec = buildSpec({ car: 'truck', vmax: 115 });
+  // Heavy diesel recovery truck: higher mass/inertia, strong low-end torque, steady handling
+  return { ...spec, mass: 2650, Iz: 4400, Ix: 1150, Iy: 3400, maxDriveG: 0.78, maxBrakeG: 1.20, mu0: 1.38 };
+}
+
 export function maxCornerSpeedTrig(spec, kappa, cosB, sinB, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
   const k = Math.abs(kappa);
   if (k < 1e-6) return maxV;

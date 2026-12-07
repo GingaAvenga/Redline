@@ -19,7 +19,13 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       sc: race.sc || 0,
       scPhase: race.scPhase || '',
       scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, str: race.scCar.in?.str || 0 } : null,
-      trucks: (race.trucks || []).map(tr => ({ s: tr.s, d: tr.d, x: tr.x, y: tr.y, theta: tr.theta, state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked })),
+      trucks: (race.trucks || []).map(tr => ({
+        id: tr.id, s: tr.s, d: tr.d, x: tr.x, y: tr.y, theta: tr.theta, pitch: tr.pitch || 0, roll: tr.roll || 0,
+        state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked, targetCarId: tr.targetCarId,
+        boomX: tr.boomX, boomY: tr.boomY, attachX: tr.attachX, attachY: tr.attachY,
+        cableLen: tr.cableLen || 0, cableDist: tr.cableDist || 0, cableTension: tr.cableTension || 0,
+        v: tr.v || 0, towLoad: tr.towLoad || 0, in: { str: tr.in?.str || 0, thr: tr.in?.thr || 0, brk: tr.in?.brk || 0 },
+      })),
       cars: race.cars.map(c => ({
         id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
         theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,

@@ -1,6 +1,6 @@
 // Race simulation: pure logic, no DOM. Orchestrates race lifecycle, vehicle stepping, collisions, and scoring.
 import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt } from './geometry.js';
-import { buildSpec, stepVehicle } from './physics.js';
+import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './collisions.js';
 import { CAR } from './data.js';
 import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
@@ -62,6 +62,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh,
     scCar: null, scSpec: buildSpec({ car: 'gt', vmax: 270 }),
+    truckSpec: buildTruckSpec(), truckSeq: 0,
     telemetry: opts.telemetry ? createTelemetry(tier.car, veh) : null,
     wall: track.type === 'street' ? G.hw * 1.16 : track.type === 'oval' ? G.hw * 1.12 : track.type === 'kart' ? G.hw * 2.4 : G.hw * 2.8, trucks: [],
     draft: track.draft || (track.type === 'oval' ? 1.3 : 1),
@@ -327,6 +328,7 @@ function tickTimers(c, h) {
 
 // A retired car: coasts or slides to rest, then waits for recovery.
 function stepRetired(R, c, h, ev) {
+  if (c.rec === 'towed') return;
   const G = R.G;
   if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
   if (c.v >= 0.05) {

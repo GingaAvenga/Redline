@@ -6,11 +6,11 @@ import { newRace, grid, step, addSpill, querySpill, deploySafetyCar } from '../j
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
-  buildSpec, maxCornerSpeed, stepVehicle,
+  buildSpec, buildTruckSpec, maxCornerSpeed, stepVehicle,
 } from '../js/physics.js';
 import {
   resolveCarCarCollision, resolveCarWallCollision,
-  collectCarContacts, solveContactConstraints,
+  collectCarContacts, solveContactConstraints, solveTowCableConstraint,
 } from '../js/collisions.js';
 
 function makeCar(overrides = {}) {
@@ -1011,6 +1011,35 @@ test('53. Replay start/finish wrap and angle interpolation math', () => {
   assert(Math.abs(sMid - (L - 1)) < 1e-6, `expected sMid=${L - 1}, got ${sMid}`);
   const angMid = (Math.PI - 0.1) + wrapAngDiff(Math.PI - 0.1, -Math.PI + 0.1) * 0.5;
   assert(Math.abs(angMid - Math.PI) < 1e-6, `expected angle wrap across PI, got ${angMid}`);
+});
+
+test('54. Tow cable constraint: zero force when slack, momentum-conserving pull & yaw when taut', () => {
+  const truckSpec = buildTruckSpec();
+  const carSpec = buildSpec(TIER.f4);
+  const truck = makeCar({ x: 6.0, y: 0, theta: 0, vx: 12, vy: 0, v: 12 });
+  const car = makeCar({ x: 0.0, y: 0, theta: 0, vx: 0, vy: 0, v: 0 });
+  // boom at x = 6 - 2.5 = 3.5; car attach at x = 0 + 2.0 = 2.0 -> dist = 1.5 <= cableLen(2.5): slack
+  const slack = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  assert.equal(slack.taut, false, 'slack cable must report taut=false');
+  assert.equal(slack.tension, 0, 'slack cable must apply zero tension');
+  assert.equal(truck.vx, 12, 'slack cable must not alter truck velocity');
+  assert.equal(car.vx, 0, 'slack cable must not alter car velocity');
+
+  // Move truck forward so dist = 3.2 > cableLen(2.5): taut
+  truck.x = 7.7;
+  const p0 = truckSpec.mass * truck.vx + carSpec.mass * car.vx;
+  const taut = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  const p1 = truckSpec.mass * truck.vx + carSpec.mass * car.vx;
+  assert.equal(taut.taut, true, 'stretched cable must report taut=true');
+  assert(taut.tension > 0 && taut.jn > 0, 'taut cable must apply positive tension impulse');
+  assert(car.vx > 0.5, `taut cable must accelerate towed car forward, got vx=${car.vx}`);
+  assert(truck.vx < 12, `taut cable must pull back on truck, got vx=${truck.vx}`);
+  assert(Math.abs(p1 - p0) < 1e-6, `linear momentum must be conserved: p0=${p0}, p1=${p1}`);
+
+  // Off-center lateral angle induces yaw torque on the towed car
+  car.y = 1.5; car.theta = 0; car.omega = 0;
+  const yawRes = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  assert(yawRes.taut && Math.abs(car.omega) > 0.01, `off-center tow pull must induce yaw torque, got omega=${car.omega}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

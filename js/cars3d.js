@@ -429,7 +429,7 @@ export function buildTruckMesh(L) {
   const headLed = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff5d6, emissiveIntensity: 2.0, roughness: 0.2 });
 
   const r = L * 0.14;
-  addStandardWheels(group, L * 0.32, -L * 0.3, W * 0.44, r, r, W * 0.17, W * 0.19, {
+  const wh = addStandardWheels(group, L * 0.32, -L * 0.3, W * 0.44, r, r, W * 0.17, W * 0.19, {
     spokes: 6,
     compound: 'gray',
   });
@@ -461,19 +461,12 @@ export function buildTruckMesh(L) {
   beacon.position.set(L * 0.14, r * 2.65, 0);
   group.add(beacon);
 
-  // Articulated hydraulic wheel-lift tow boom / stinger + crossbar cradle + winch cable
+  // Articulated hydraulic wheel-lift tow boom / stinger + crossbar cradle (dynamic cable rendered in render.js)
   const boomPivot = new THREE.Group();
   boomPivot.position.set(-L * 0.38, r * 1.25, 0);
   addBox(boomPivot, L * 0.34, L * 0.055, W * 0.14, matBoom, -L * 0.14, 0, 0);
   addBox(boomPivot, L * 0.06, L * 0.045, W * 0.62, matCab, -L * 0.32, -L * 0.01, 0);
   group.add(boomPivot);
-
-  const cableMat = makeStdMat(0x1e293b, 0.75, 0.25);
-  const towCable = new THREE.Mesh(new THREE.CylinderGeometry(L * 0.013, L * 0.013, L * 0.68, 6), cableMat);
-  towCable.rotation.z = Math.PI / 2;
-  towCable.position.set(-L * 0.78, r * 0.95, 0);
-  towCable.visible = false;
-  group.add(towCable);
 
   // Two high-vis recovery workers who exit the cab and hook up the tow strap manually
   const workers = [];
@@ -494,8 +487,8 @@ export function buildTruckMesh(L) {
 
   function updateTruck(tr, fxT) {
     if (!tr) return;
-    const hooked = !!(tr.hooked || tr.state === 'tow');
-    towCable.visible = hooked;
+    const steerRad = -(tr.in?.str || 0) * 0.42;
+    for (const fw of wh.frontWheels) fw.rotation.y = steerRad;
     const working = tr.state === 'work';
     const p = tr.crewProg || 0;
     // Hydraulic boom lowers to hitch the car during work, then lifts slightly while towing
@@ -516,6 +509,6 @@ export function buildTruckMesh(L) {
     }
   }
 
-  return { group, beacon, updateTruck };
+  return { group, beacon, frontWheels: wh.frontWheels, wheels: wh.wheels, updateTruck };
 }
 
