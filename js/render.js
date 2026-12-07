@@ -5,6 +5,7 @@ import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { drawCar, drawCarDot } from './render-art.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildTrackScene } from './models3d.js';
+import { getDebrisGeometry } from './cars3d.js';
 import { computeShadowFrustum, evalWheelFx } from './track3d-math.js';
 
 export { drawCar };
@@ -248,17 +249,15 @@ export function makeView(cv) {
   scorchGeo.rotateX(-Math.PI / 2);
   const ringGeo = new THREE.RingGeometry(0.76, 1, 24);
   ringGeo.rotateX(-Math.PI / 2);
-  const debrisGeo = new THREE.BoxGeometry(0.55, 0.14, 0.40);
-  const wheelDebrisGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.36, 12);
-  wheelDebrisGeo.rotateX(Math.PI / 2);
+  const debrisGeo = getDebrisGeometry('carbon');
   const debrisGeos = {
-    wing: new THREE.BoxGeometry(1.1, 0.08, 0.36),
-    endplate: new THREE.BoxGeometry(0.12, 0.55, 0.65),
-    wishbone: new THREE.CylinderGeometry(0.07, 0.07, 1.0, 6),
-    wheel: wheelDebrisGeo,
-    body: new THREE.BoxGeometry(0.75, 0.16, 0.52),
-    carbon: new THREE.BoxGeometry(0.55, 0.08, 0.42),
-    rubber: new THREE.BoxGeometry(0.28, 0.18, 0.28),
+    wing: getDebrisGeometry('wing'),
+    endplate: getDebrisGeometry('endplate'),
+    wishbone: getDebrisGeometry('wishbone'),
+    wheel: getDebrisGeometry('wheel'),
+    body: getDebrisGeometry('body'),
+    carbon: getDebrisGeometry('carbon'),
+    rubber: getDebrisGeometry('rubber'),
   };
   const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
   const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.42);
@@ -1292,6 +1291,9 @@ export function makeView(cv) {
             cornerDmg: c.cornerDmg,
             drsOpen,
             frontAeroLoss: c.frontAeroLoss || 0,
+            rearAeroLoss: c.rearAeroLoss || 0,
+            damage: c.damage || 0,
+            braking: !!(c.braking && c.pitT <= 0 && !c.out),
           }, dt, scale, R.L || 4.8);
         } else {
           const steerRad = -(c.in?.str || 0) * 0.42;
@@ -1363,7 +1365,9 @@ export function makeView(cv) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           for (let wi = 0; wi < entry.wheels.length; wi++) {
             const det = !!c.cornerDmg[wi]?.detached;
-            entry.wheels[wi].visible = !det;
+            if (!entry.updateRig || c.cornerDmg[wi]?.tethered === false) {
+              entry.wheels[wi].visible = !det;
+            }
             if (det && c.v > 3 && chance(45)) {
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
