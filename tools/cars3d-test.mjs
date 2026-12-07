@@ -176,10 +176,12 @@ const {
   buildCarMesh,
   buildSafetyCarMesh,
   buildTruckMesh,
+  buildDebrisGeometry,
+  getDebrisGeometry,
 } = new Function(
   'THREE',
   '__data',
-  `${carsSrc}\nreturn { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildCarMesh, buildSafetyCarMesh, buildTruckMesh };`
+  `${carsSrc}\nreturn { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildDebrisGeometry, getDebrisGeometry };`
 )(
   THREE_MOCK,
   new Function(`${dataSrc}\nreturn { CAR };`)()
@@ -265,8 +267,8 @@ for (const kind of ['formula', 'gp', 'indy']) {
   assert.ok(rig.wheels[1].children[0].rotation.z < w1Before, `${kind} unlocked wheel must spin forward (-Z)`);
   // Front steering applied
   assert.ok(Math.abs(rig.frontWheels[0].rotation.y + 0.5 * 0.42) < 1e-6, `${kind} front wheel must steer`);
-  // Detached RR wheel hidden
-  assert.equal(rig.wheels[3].visible, false, `${kind} detached wheel must be hidden`);
+  // Detached RR wheel (tethered by default)
+  assert.equal(rig.wheels[3].visible, true, `${kind} detached tethered wheel remains visible`);
   // DRS flap opened
   const rw = rig.slots.rearWing.children[0].userData.drsFlapPivot;
   assert.ok(rw.rotation.z < -0.1, `${kind} DRS flap must open when drsOpen=true`);
@@ -324,5 +326,52 @@ const sc = buildSafetyCarMesh(4.8);
 assert.ok(sc.group && sc.beacon && sc.updateRig);
 const trk = buildTruckMesh(5.2);
 assert.ok(trk.group && trk.beacon);
+
+// 4. Verify open-wheel brake lights (single center rain light, no floating twin tail lights)
+{
+  const ow = buildCarMesh('formula', 5.0, '#e10600', '#111111');
+  assert.equal(ow.brakeLights.children.length, 1, 'open-wheel must have single center brake/rain light glow');
+  assert.equal(ow.brakeLights.visible, false, 'open-wheel brakeLights initially hidden');
+  let rainMesh = null;
+  ow.group.traverse(ch => { if (ch.userData?.rainLight) rainMesh = ch; });
+  assert.ok(rainMesh && rainMesh.material, 'open-wheel must have rainLight mesh');
+  const idleIntensity = rainMesh.material.emissiveIntensity;
+  ow.updateRig({ braking: true, v: 40 }, 0.03, 1, 5.0);
+  assert.equal(ow.brakeLights.visible, true, 'open-wheel brakeLights visible when braking');
+  assert.ok(rainMesh.material.emissiveIntensity > idleIntensity, 'open-wheel rainLight brightens when braking');
+}
+
+// 5. Verify modular damage visuals: wing breaks & tethered wheel axles
+{
+  const ow = buildCarMesh('gp', 5.2, '#0055aa', '#ffffff');
+  assert.equal(ow.slots.frontWing.visible, true);
+  assert.equal(ow.slots.rearWing.visible, true);
+  ow.updateRig({
+    v: 30,
+    frontAeroLoss: 0.45,
+    rearAeroLoss: 0.40,
+    cornerDmg: [
+      { detached: true, tethered: true },
+      { detached: true, tethered: false },
+      null,
+      null,
+    ],
+  }, 0.016, 1, 5.2);
+  assert.equal(ow.slots.frontWing.visible, false, 'front wing hidden when frontAeroLoss > 0.35');
+  assert.equal(ow.slots.rearWing.visible, false, 'rear wing hidden when rearAeroLoss > 0.35');
+  assert.equal(ow.wheels[0].visible, true, 'tethered detached wheel remains visible');
+  assert.ok(ow.wheels[0].rotation.z !== 0, 'tethered detached wheel is tilted');
+  assert.equal(ow.wheels[1].visible, false, 'untethered detached wheel is hidden');
+}
+
+// 6. Verify part-shaped debris geometries
+assert.equal(typeof buildDebrisGeometry, 'function', 'buildDebrisGeometry must be exported');
+assert.equal(typeof getDebrisGeometry, 'function', 'getDebrisGeometry must be exported');
+for (const kind of ['wing', 'endplate', 'wishbone', 'wheel', 'body', 'carbon', 'rubber']) {
+  const g1 = getDebrisGeometry(kind);
+  const g2 = buildDebrisGeometry(kind);
+  assert.ok(g1 && g1 === g2, `debris geometry '${kind}' must be cached`);
+  assert.equal(g1.userData?.shared, true, `debris geometry '${kind}' must be marked shared`);
+}
 
 console.log('cars3d-test: all assertions passed');
