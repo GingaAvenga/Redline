@@ -106,8 +106,8 @@ export function buildTruckMesh(L) {
     roughness: 0.25,
   });
 
-  const r = L * 0.098;
-  const wh = addStandardWheels(group, L * 0.32, -L * 0.30, W * 0.44, r, r, W * 0.17, W * 0.19, {
+  const r = L * 0.082;
+  const wh = addStandardWheels(group, L * 0.32, -L * 0.30, W * 0.42, r, r, W * 0.15, W * 0.17, {
     spokes: 6,
     compound: 'gray',
   });

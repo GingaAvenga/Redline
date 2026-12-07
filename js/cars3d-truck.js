@@ -11,6 +11,7 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 export function registerTruckParts() {
@@ -28,14 +29,15 @@ export function registerTruckParts() {
     // Lower main pickup body (sculpted lofted hull from rear tailgate to nose)
     const hullStations = [
       { x: -L * 0.485, pts: makeFacetedRing(bodyBot + L * 0.015, bedTop * 0.96, W * 0.40, W * 0.39, 0, 0.78, 0.015) },
-      { x: -L * 0.36,  pts: makeFacetedRing(bodyBot, bedTop, W * 0.455, W * 0.44, 0, 0.78, 0.018) },
-      { x: -L * 0.16,  pts: makeFacetedRing(bodyBot, bedTop * 1.02, W * 0.465, W * 0.45, 0, 0.78, 0.020) },
-      { x:  L * 0.08,  pts: makeFacetedRing(bodyBot, hoodTop, W * 0.465, W * 0.445, 0, 0.76, 0.025) },
-      { x:  L * 0.26,  pts: makeFacetedRing(bodyBot, hoodTop * 0.96, W * 0.455, W * 0.43, 0, 0.75, 0.028) },
+      { x: -L * 0.305, pts: makeFacetedRing(bodyBot, bedTop, W * 0.355, W * 0.435, 0, 0.78, 0.018) },
+      { x: -L * 0.15,  pts: makeFacetedRing(bodyBot, bedTop * 1.02, W * 0.465, W * 0.45, 0, 0.78, 0.020) },
+      { x:  L * 0.12,  pts: makeFacetedRing(bodyBot, hoodTop, W * 0.465, W * 0.445, 0, 0.76, 0.025) },
+      { x:  L * 0.305, pts: makeFacetedRing(bodyBot, hoodTop * 0.96, W * 0.355, W * 0.425, 0, 0.75, 0.028) },
       { x:  L * 0.41,  pts: makeFacetedRing(bodyBot + L * 0.006, hoodTop * 0.88, W * 0.425, W * 0.395, 0, 0.72, 0.025) },
       { x:  L * 0.485, pts: makeFacetedRing(bodyBot + L * 0.018, hoodTop * 0.78, W * 0.37, W * 0.34, 0, 0.70, 0.020) },
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations), mat1)));
+    addWheelArches(g, m.xF, m.xR, W * 0.465, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
 
     // Muscular hood power bulge
     addBox(g, L * 0.22, L * 0.016, W * 0.26, mat1, L * 0.27, hoodTop * 0.94, 0, 0, 0, -0.055);
@@ -55,8 +57,8 @@ export function registerTruckParts() {
     // Cab roof cap
     addBox(g, L * 0.17, L * 0.012, W * 0.66, mat1, -L * 0.01, cabTopY - L * 0.002, 0);
 
-    // Raked front windshield (mats.glass)
-    addBox(g, L * 0.115, L * 0.008, W * 0.68, mats.glass, L * 0.118, (cabBaseY + cabTopY) * 0.49, 0, 0, 0, -0.66);
+    // Raked front windshield (mats.glass) sitting cleanly proud of cab front slope
+    addBox(g, L * 0.125, L * 0.012, W * 0.68, mats.glass, L * 0.138, (cabBaseY + cabTopY) * 0.50, 0, 0, 0, -0.68);
 
     // Side cab windows (mats.glass)
     for (const sgn of [-1, 1]) {

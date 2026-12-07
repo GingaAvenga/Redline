@@ -11,6 +11,7 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 export function registerHyperParts() {
@@ -34,15 +35,16 @@ export function registerHyperParts() {
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(spineStations), mat1)));
 
     // Sculpted aero-bridge fenders (left & right) with undercut sidepod channels
+    addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
     for (const sgn of [-1, 1]) {
       const fz = sgn * W * 0.345;
       const fenderStations = [
-        { x: -L * 0.45, pts: makeFacetedRing(L * 0.032, L * 0.118, W * 0.115, W * 0.088, fz, 0.70, 0.04) },
-        { x: -L * 0.30, pts: makeFacetedRing(L * 0.035, L * 0.145, W * 0.135, W * 0.105, fz, 0.70, 0.05) },
-        { x: -L * 0.12, pts: makeFacetedRing(L * 0.030, L * 0.112, W * 0.110, W * 0.085, fz * 0.94, 0.72, 0.03) },
-        { x:  L * 0.12, pts: makeFacetedRing(L * 0.028, L * 0.105, W * 0.108, W * 0.082, fz * 0.94, 0.72, 0.03) },
-        { x:  L * 0.30, pts: makeFacetedRing(L * 0.034, L * 0.138, W * 0.132, W * 0.102, fz, 0.70, 0.05) },
-        { x:  L * 0.45, pts: makeFacetedRing(L * 0.030, L * 0.088, W * 0.112, W * 0.082, fz * 0.96, 0.72, 0.03) },
+        { x: -L * 0.45, pts: makeFacetedRing(L * 0.032, L * 0.118, W * 0.105, W * 0.085, fz, 0.70, 0.04) },
+        { x: -L * 0.31, pts: makeFacetedRing(m.rR * 1.25, L * 0.145, W * 0.100, W * 0.095, fz, 0.70, 0.05) },
+        { x: -L * 0.14, pts: makeFacetedRing(L * 0.030, L * 0.112, W * 0.105, W * 0.085, fz * 0.94, 0.72, 0.03) },
+        { x:  L * 0.14, pts: makeFacetedRing(L * 0.028, L * 0.105, W * 0.105, W * 0.082, fz * 0.94, 0.72, 0.03) },
+        { x:  L * 0.31, pts: makeFacetedRing(m.rF * 1.25, L * 0.138, W * 0.100, W * 0.095, fz, 0.70, 0.05) },
+        { x:  L * 0.45, pts: makeFacetedRing(L * 0.030, L * 0.088, W * 0.105, W * 0.082, fz * 0.96, 0.72, 0.03) },
       ];
       g.add(setShadow(new THREE.Mesh(buildLoftedHull(fenderStations), mat1)));
 

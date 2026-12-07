@@ -734,6 +734,29 @@ export function addStandardWheels(group, xF, xR, zOff, rF, rR, wF, wR, opts = {}
   return { wheels, frontWheels };
 }
 
+export function addWheelArches(group, xF, xR, zOuter, rF, rR, archThick, archMat, linerMat) {
+  const corners = [
+    { x: xF, r: rF, sgn:  1 },
+    { x: xF, r: rF, sgn: -1 },
+    { x: xR, r: rR, sgn:  1 },
+    { x: xR, r: rR, sgn: -1 },
+  ];
+  for (const c of corners) {
+    // Dark recessed wheel-well cavity inboard of the tire
+    const wellGeo = new THREE.CylinderGeometry(c.r * 1.10, c.r * 1.10, archThick * 1.1, 18);
+    wellGeo.rotateX(Math.PI / 2);
+    const well = new THREE.Mesh(wellGeo, linerMat);
+    well.position.set(c.x, c.r * 1.02, c.sgn * (zOuter - archThick * 0.85));
+    group.add(well);
+
+    // Clean semicircular fender lip clearing the tire top by +16%
+    const lipGeo = new THREE.TorusGeometry(c.r * 1.16, archThick * 0.28, 8, 18, Math.PI);
+    const lip = setShadow(new THREE.Mesh(lipGeo, archMat));
+    lip.position.set(c.x, c.r * 1.0, c.sgn * zOuter);
+    group.add(lip);
+  }
+}
+
 /* ---------- Brake Lights & Boost Plume ---------- */
 export function addBrakeLights(group, xRear, y, zOff, L) {
   const blGroup = new THREE.Group();

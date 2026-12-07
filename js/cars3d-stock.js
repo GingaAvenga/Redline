@@ -11,6 +11,7 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 function makePlateGeo(len, wid, thick) {
@@ -33,15 +34,16 @@ export function registerStockParts() {
     const stations = [
       { x: -L * 0.485, pts: makeFacetedRing(L * 0.045, L * 0.210, W * 0.435, W * 0.420) },
       { x: -L * 0.420, pts: makeFacetedRing(L * 0.040, L * 0.222, W * 0.468, W * 0.452) },
-      { x: -L * 0.300, pts: makeFacetedRing(L * 0.042, L * 0.228, W * 0.495, W * 0.478, 0, 0.72, 0.01) },
-      { x: -L * 0.140, pts: makeFacetedRing(L * 0.036, L * 0.224, W * 0.476, W * 0.460) },
-      { x:  L * 0.040, pts: makeFacetedRing(L * 0.036, L * 0.220, W * 0.474, W * 0.458) },
-      { x:  L * 0.200, pts: makeFacetedRing(L * 0.040, L * 0.214, W * 0.486, W * 0.468) },
-      { x:  L * 0.300, pts: makeFacetedRing(L * 0.042, L * 0.198, W * 0.492, W * 0.472, 0, 0.72, 0.01) },
-      { x:  L * 0.415, pts: makeFacetedRing(L * 0.046, L * 0.168, W * 0.460, W * 0.432) },
+      { x: -L * 0.300, pts: makeFacetedRing(L * 0.042, L * 0.228, W * 0.355, W * 0.458, 0, 0.72, 0.01) },
+      { x: -L * 0.140, pts: makeFacetedRing(L * 0.036, L * 0.224, W * 0.468, W * 0.452) },
+      { x:  L * 0.040, pts: makeFacetedRing(L * 0.036, L * 0.220, W * 0.468, W * 0.452) },
+      { x:  L * 0.175, pts: makeFacetedRing(L * 0.040, L * 0.214, W * 0.465, W * 0.452) },
+      { x:  L * 0.300, pts: makeFacetedRing(L * 0.042, L * 0.198, W * 0.355, W * 0.452, 0, 0.72, 0.01) },
+      { x:  L * 0.415, pts: makeFacetedRing(L * 0.046, L * 0.168, W * 0.455, W * 0.430) },
       { x:  L * 0.485, pts: makeFacetedRing(L * 0.052, L * 0.132, W * 0.422, W * 0.390) },
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations), mat1)));
+    addWheelArches(g, m.xF, m.xR, W * 0.465, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
 
     // Lower rocker skirts (carbon)
     for (const sgn of [-1, 1]) {

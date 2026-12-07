@@ -11,6 +11,7 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 export function registerGtParts() {
@@ -23,31 +24,19 @@ export function registerGtParts() {
 
     const bodyStations = [
       { x: -L * 0.48, pts: makeFacetedRing(L * 0.042, L * 0.165, W * 0.41, W * 0.36, 0, 0.78, 0.03) },
-      { x: -L * 0.34, pts: makeFacetedRing(L * 0.028, L * 0.180, W * 0.47, W * 0.43, 0, 0.74, 0.04) },
-      { x: -L * 0.12, pts: makeFacetedRing(L * 0.026, L * 0.175, W * 0.45, W * 0.41, 0, 0.74, 0.04) },
+      { x: -L * 0.31, pts: makeFacetedRing(L * 0.032, L * 0.178, W * 0.34, W * 0.42, 0, 0.74, 0.04) },
+      { x: -L * 0.14, pts: makeFacetedRing(L * 0.026, L * 0.175, W * 0.45, W * 0.41, 0, 0.74, 0.04) },
       { x:  L * 0.14, pts: makeFacetedRing(L * 0.026, L * 0.165, W * 0.45, W * 0.41, 0, 0.74, 0.04) },
-      { x:  L * 0.30, pts: makeFacetedRing(L * 0.028, L * 0.155, W * 0.46, W * 0.41, 0, 0.74, 0.04) },
+      { x:  L * 0.31, pts: makeFacetedRing(L * 0.032, L * 0.155, W * 0.34, W * 0.41, 0, 0.74, 0.04) },
       { x:  L * 0.43, pts: makeFacetedRing(L * 0.032, L * 0.118, W * 0.42, W * 0.35, 0, 0.76, 0.03) },
       { x:  L * 0.49, pts: makeFacetedRing(L * 0.036, L * 0.088, W * 0.34, W * 0.27, 0, 0.78, 0.02) },
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations), mat1)));
 
-    // Flared front & rear wheel arch fenders
+    // Clean semicircular wheel arches + dark recessed wheel-well liners
+    addWheelArches(g, m.xF, m.xR, W * 0.46, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
+
     for (const sgn of [-1, 1]) {
-      const fArch = [
-        { x: m.xF - L * 0.11, pts: makeFacetedRing(L * 0.035, L * 0.155, W * 0.04, W * 0.03, sgn * W * 0.43, 0.72, 0.03) },
-        { x: m.xF,            pts: makeFacetedRing(L * 0.055, L * 0.178, W * 0.075, W * 0.060, sgn * W * 0.455, 0.72, 0.05) },
-        { x: m.xF + L * 0.10, pts: makeFacetedRing(L * 0.035, L * 0.140, W * 0.04, W * 0.03, sgn * W * 0.425, 0.72, 0.03) },
-      ];
-      g.add(setShadow(new THREE.Mesh(buildLoftedHull(fArch), mat1)));
-
-      const rArch = [
-        { x: m.xR - L * 0.11, pts: makeFacetedRing(L * 0.040, L * 0.172, W * 0.045, W * 0.035, sgn * W * 0.435, 0.72, 0.03) },
-        { x: m.xR,            pts: makeFacetedRing(L * 0.060, L * 0.192, W * 0.085, W * 0.070, sgn * W * 0.465, 0.72, 0.05) },
-        { x: m.xR + L * 0.11, pts: makeFacetedRing(L * 0.038, L * 0.175, W * 0.045, W * 0.035, sgn * W * 0.440, 0.72, 0.03) },
-      ];
-      g.add(setShadow(new THREE.Mesh(buildLoftedHull(rArch), mat1)));
-
       // Carbon side skirts
       addBox(g, L * 0.42, L * 0.016, W * 0.045, mats.carbon, 0, L * 0.022, sgn * W * 0.465);
 

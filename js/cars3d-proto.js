@@ -11,6 +11,7 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 export function registerProtoParts() {
@@ -34,18 +35,19 @@ export function registerProtoParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(tubStations), mat1)));
 
-    // Prominent twin sculpted front & rear wheel-arch pontoons
-    const zPontoon = W * 0.355;
+    // Prominent twin sculpted front & rear wheel-arch pontoons (raised over wheel wells)
+    const zPontoon = W * 0.345;
+    addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
     for (const sgn of [-1, 1]) {
       const pontoonStations = [
-        { x: -L * 0.45, pts: makeFacetedRing(L * 0.022, L * 0.125, W * 0.088, W * 0.070) },
-        { x: -L * 0.32, pts: makeFacetedRing(L * 0.022, L * 0.168, W * 0.132, W * 0.108, 0, 0.72, 0.03) },
-        { x: -L * 0.18, pts: makeFacetedRing(L * 0.022, L * 0.138, W * 0.128, W * 0.105) },
-        { x:  L * 0.02, pts: makeFacetedRing(L * 0.020, L * 0.124, W * 0.122, W * 0.100) },
-        { x:  L * 0.20, pts: makeFacetedRing(L * 0.020, L * 0.132, W * 0.125, W * 0.102) },
-        { x:  L * 0.32, pts: makeFacetedRing(L * 0.022, L * 0.158, W * 0.130, W * 0.105, 0, 0.72, 0.03) },
-        { x:  L * 0.44, pts: makeFacetedRing(L * 0.024, L * 0.105, W * 0.095, W * 0.072) },
-        { x:  L * 0.49, pts: makeFacetedRing(L * 0.026, L * 0.062, W * 0.058, W * 0.040) },
+        { x: -L * 0.45, pts: makeFacetedRing(L * 0.028, L * 0.125, W * 0.085, W * 0.068) },
+        { x: -L * 0.32, pts: makeFacetedRing(m.rR * 1.25, L * 0.168, W * 0.095, W * 0.095, 0, 0.72, 0.03) },
+        { x: -L * 0.16, pts: makeFacetedRing(L * 0.022, L * 0.138, W * 0.115, W * 0.098) },
+        { x:  L * 0.02, pts: makeFacetedRing(L * 0.020, L * 0.124, W * 0.115, W * 0.095) },
+        { x:  L * 0.16, pts: makeFacetedRing(L * 0.020, L * 0.132, W * 0.115, W * 0.098) },
+        { x:  L * 0.32, pts: makeFacetedRing(m.rF * 1.25, L * 0.158, W * 0.095, W * 0.095, 0, 0.72, 0.03) },
+        { x:  L * 0.44, pts: makeFacetedRing(L * 0.026, L * 0.105, W * 0.088, W * 0.068) },
+        { x:  L * 0.49, pts: makeFacetedRing(L * 0.026, L * 0.062, W * 0.055, W * 0.038) },
       ];
       const pontoon = setShadow(new THREE.Mesh(buildLoftedHull(pontoonStations), mat1));
       pontoon.position.z = sgn * zPontoon;
