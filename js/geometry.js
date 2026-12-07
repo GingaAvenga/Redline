@@ -413,9 +413,11 @@ export function geo(t) {
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
 export const idx = (G, s) => seg(G, s)[0];
-export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (G.line[j] - G.line[i]) * f; }
-export function lineDerivAt(G, s) { const [i, j, f] = seg(G, s); return G.lineD1[i] + (G.lineD1[j] - G.lineD1[i]) * f; }
-export function signedKAt(G, s) { const [i, j, f] = seg(G, s); return G.signedK[i] + (G.signedK[j] - G.signedK[i]) * f; }
+export function lineAt(G, s) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
+  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+}
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };

@@ -49,7 +49,7 @@ function mkCar(o, me, id, st) {
     z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false })), interlockT: 0,
     steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
-    tgtSmooth: 0, vd: 0, vdSmooth: 0, brkOverT: 0, brkOverAmt: 0,
+    tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false },
     inCmd: { thr: 0, brk: 0, str: 0, rev: false } };
@@ -107,7 +107,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   }
   R.kLocal = new Float64Array(G.N);
   R.lockLim = new Float64Array(G.N);
-  R.alphaPeak = R.veh.alphaPeak ?? (pacejkaPeakDeg(R.veh) * Math.PI / 180);
+  R.alphaPeak = R.veh.alphaPeak || 0.14;
   const rawKLoc = new Float64Array(G.N);
   for (let i = 0; i < G.N; i++) {
     const jNext = (i + 1) % G.N, jPrev = (i - 1 + G.N) % G.N;
@@ -143,7 +143,7 @@ export function grid(R, rng) {
   const q = c => c.st.pace * c.form * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + gauss(rng) * .02);
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.gridPos = i + 1;
-    c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.lapStart = 0;
+    c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.vdPrev = 0; c.vdDropSmooth = 0; c.lapStart = 0;
     c.passSide = 0; c.passSideT = 0; c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     const ps = pose(R.G, c.s, c.d);
     c.x = ps.x; c.y = ps.y; c.theta = ps.a; c.vx = 0; c.vy = 0; c.omega = 0; c.segIdx = idx(R.G, c.s);
@@ -191,10 +191,12 @@ function pickPassLane(R, c, act, A, ag, lim, apex, idealD) {
   return bestD !== null ? { d: bestD, side: bestSide } : null;
 }
 
-function lineAtFast(G, s) {
-  const ss = ((s % G.L) + G.L) % G.L;
-  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
-  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+function syncExtTgt(G, c) {
+  c.laneOff = c.laneOffTgt = c.tgt - lineAt(G, c.s);
+  c.laneSlope = 0;
+  c.tgtSmooth = c.tgt;
+  c._lastTgt = c.tgt;
+  c._extTgt = true;
 }
 
 function syncIfTeleported(R, c) {
@@ -210,6 +212,8 @@ function syncIfTeleported(R, c) {
     c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     c.tgtSmooth = c.d;
     c.vdSmooth = 0;
+    c.vdPrev = 0;
+    c.vdDropSmooth = 0;
     c.inCmd.thr = c.in.thr; c.inCmd.brk = c.in.brk; c.inCmd.str = c.in.str; c.inCmd.rev = c.in.rev;
   }
 }
@@ -250,13 +254,7 @@ function sub(R, h, rng, ev) {
     if (c.spinT > 0) c.spinT -= h;
     if (c.intentT > 0) c.intentT = Math.max(0, c.intentT - h);
     if (c.reactT > 0) c.reactT = Math.max(0, c.reactT - h);
-    if (c.tgt !== c._lastTgt) {
-      c.laneOff = c.laneOffTgt = c.tgt - lineAtFast(G, c.s);
-      c.laneSlope = 0;
-      c.tgtSmooth = c.tgt;
-      c._lastTgt = c.tgt;
-      c._extTgt = true;
-    }
+    if (c.tgt !== c._lastTgt) syncExtTgt(G, c);
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     if (c.me && c.policy && !c.done && c.pitState === 'none') c.mode = evalPolicyMode(R, c);
@@ -280,11 +278,7 @@ function sub(R, h, rng, ev) {
       pitLane(R, c, h, rng, ev);
     }
     if (c.tgt !== c._lastTgt) {
-      c.laneOff = c.laneOffTgt = c.tgt - lineAtFast(G, c.s);
-      c.laneSlope = 0;
-      c.tgtSmooth = c.tgt;
-      c._lastTgt = c.tgt;
-      c._extTgt = true;
+      syncExtTgt(G, c);
     } else {
       const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
       const blendDist = urgent ? Math.max(8, c.v * 0.28) : Math.max(20, c.v * 0.75);
@@ -298,7 +292,7 @@ function sub(R, h, rng, ev) {
       } else {
         c.laneOff += stepOff;
       }
-      c.tgt = clamp(lineAtFast(G, c.s) + c.laneOff, -lim, lim);
+      c.tgt = clamp(lineAt(G, c.s) + c.laneOff, -lim, lim);
       c.tgtSmooth = c.tgt;
       c._lastTgt = c.tgt;
     }
@@ -312,21 +306,10 @@ function sub(R, h, rng, ev) {
   if (R.telemetry) recordTelemetry(R, act);
 }
 
-function pacejkaPeakDeg(veh) {
-  if (!veh) return 12;
-  let bestA = 0, bestF = -1;
-  for (let a = 0; a <= 0.6; a += 0.002) {
-    const Ba = veh.B * a;
-    const f = Math.sin(veh.C * Math.atan(Ba - veh.E * (Ba - Math.atan(Ba))));
-    if (f > bestF) { bestF = f; bestA = a; }
-  }
-  return bestA * 180 / Math.PI;
-}
-
 export function createTelemetry(carClass, veh) {
   return {
     carClass: carClass || 'unknown',
-    peakAlphaDeg: +pacejkaPeakDeg(veh).toFixed(2),
+    peakAlphaDeg: +(veh?.alphaPeak ? veh.alphaPeak * 180 / Math.PI : 12).toFixed(2),
     logged: false,
     samples: 0,
     cornerSamples: 0,
@@ -674,8 +657,6 @@ function planSpeed(R, c, act, pace, lim, rng) {
   c.vd = c.vdSmooth;
   return c.vdSmooth;
 }
-
-const K_BETA = 0.65, K_OMEGA = 0.22; // steering damping on slip angle and yaw-rate error
 
 // Continuous path-tracking steering (feed-forward curvature + Stanley cross-track + heading), damped against slides.
 function steer(R, c) {
@@ -1398,6 +1379,7 @@ function resolve(R, act, rng, ev) {
   const touched = new Set();
   const reproject = car => {
     const prevS = car.s;
+    const prevP = car.p;
     const proj = project(G, car.x, car.y, car.segIdx);
     car.segIdx = proj.segIdx;
     car.s = proj.s;
@@ -1406,6 +1388,9 @@ function resolve(R, act, rng, ev) {
     if (deltaS < -G.L * 0.5) deltaS += G.L;
     else if (deltaS > G.L * 0.5) deltaS -= G.L;
     car.p += deltaS / G.L;
+    if (!car.out && !car.done && car !== R.scCar && Math.floor(car.p) > Math.floor(prevP)) {
+      cross(R, car, ev, rng);
+    }
     car.yaw = wrapA(car.theta - proj.heading);
     car.yawV = car.omega;
   };
@@ -1603,7 +1588,7 @@ function stepSafetyCar(R, lead, h) {
   const alpha = wrapA(Math.atan2(tp.y - sc.y, tp.x - sc.x) - sc.theta);
   const ppStr = Math.atan2(2 * spec.wb * Math.sin(alpha), Ld) / spec.maxSteer;
   const omegaRef = sc.v * G.signedK[sc.segIdx];
-  const scAlphaPeak = R.scAlphaPeak || (R.scAlphaPeak = pacejkaPeakDeg(spec) * Math.PI / 180);
+  const scAlphaPeak = spec.alphaPeak || 0.14;
   const betaClamped = clamp(sc.beta || 0, -0.75, 0.75);
   const slideBlend = clamp((Math.abs(betaClamped) - 0.07) / 0.14, 0, 1);
   const kBetaStr = (0.95 / spec.maxSteer) * slideBlend;
@@ -1774,6 +1759,7 @@ function evalPitWant(R, c) {
 function cross(R, c, ev, rng) {
   const L = Math.floor(c.p);
   if (L >= 1) {
+    if (L <= c.laps) return;
     c.sec = 0;
     const lt = R.t - c.lapStart;
     c.lastLap = lt; if (c.best == null || lt < c.best) c.best = lt;

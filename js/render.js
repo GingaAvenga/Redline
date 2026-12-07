@@ -5,7 +5,7 @@ import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { drawCar, drawCarDot } from './render-art.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildTrackScene } from './models3d.js';
-import { computeShadowFrustum } from './track3d-math.js';
+import { computeShadowFrustum, evalWheelFx } from './track3d-math.js';
 
 export { drawCar };
 
@@ -1095,8 +1095,6 @@ export function makeView(cv) {
           const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
           const mass = R.veh ? R.veh.mass : 800;
           const fzNom = mass * 9.81 * 0.25;
-          const pSmokeThresh = mass * 12.0;
-          const pMarkThresh = mass * 18.0;
           const markW = Math.max(0.24, carW * 0.17);
           const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
           for (let i = 0; i < 4; i++) {
@@ -1105,44 +1103,20 @@ export function makeView(cv) {
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
-            if (fz < fzNom * 0.18) {
-              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
-              continue;
-            }
+            const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt);
+            entry.wheelSlipT[i] = fx.slipT;
+            if (!fx.mark && fx.smokeRate <= 0) continue;
             const wx = wq.x + cosA * lx[i] - sinA * ly[i];
             const wy = wq.y + sinA * lx[i] + cosA * ly[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
-            const locked = !!(c.wheelLock && c.wheelLock[i]);
-            const spinning = !!(c.wheelSpin && c.wheelSpin[i]);
-            const slipP = (c.slipPower && c.slipPower[i]) || 0;
-            if (slipP > pSmokeThresh) {
-              entry.wheelSlipT[i] = Math.min(1, entry.wheelSlipT[i] + dt);
-            } else {
-              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
-            }
-            if (locked) {
+            if (fx.mark) {
               addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              if (chance(28 * Math.min(1.4, fz / fzNom))) {
-                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
-              }
-            } else if (spinning && slipP > pSmokeThresh * 0.7) {
-              if (slipP > pSmokeThresh) {
-                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              }
-              const spinInt = Math.min(1, slipP / (mass * 30));
-              if (chance(14 + 22 * spinInt)) {
-                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * spinInt), 0xebedf0, 0.45 + 0.15 * spinInt, 'smoke');
-              }
-            } else if (slipP > pSmokeThresh && entry.wheelSlipT[i] >= 0.06) {
-              if (slipP > pMarkThresh) {
-                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              }
-              const slipInt = Math.min(1, (slipP - pSmokeThresh) / (mass * 35));
-              if (chance(10 + 24 * slipInt)) {
-                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
-              }
+            }
+            if (fx.smokeRate > 0 && chance(fx.smokeRate)) {
+              const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
             }
           }
           if (c.offTrack && chance(24)) {

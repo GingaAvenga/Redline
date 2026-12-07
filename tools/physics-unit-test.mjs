@@ -586,4 +586,24 @@ test('38. No 2cm global airborne cutoff: pitched 2.5cm hop keeps grounded rear t
   assert(c.axLon > 1.0, `expected active drive acceleration from grounded rear wheels, got axLon=${c.axLon}`);
 });
 
+test('39. Soft touchdown populates grounded fz and spring droop keeps flat 2.5cm GT/stock hop grounded', () => {
+  const gpSpec = buildSpec(TIER.gp);
+  for (const [z0, vz0] of [[0.0005, -0.3], [0.0022, -0.25]]) {
+    const soft = makeCar({ vx: 30, z: z0, vz: vz0, in: { thr: 0.5, brk: 0, str: 0.1 } });
+    stepVehicle(soft, gpSpec, 0.01, { surface: 'asphalt' });
+    assert(soft.z <= 0, `soft landing (${z0}, ${vz0}) must reach z<=0, got ${soft.z}`);
+    assert(soft.isAirborne === false, `soft landing (${z0}, ${vz0}) must not stay airborne`);
+    assert(soft.fz.every(f => f > 0), `soft landing (${z0}, ${vz0}) must populate grounded fz, got ${soft.fz}`);
+  }
+  for (const tier of [TIER.gt3, TIER.cup]) {
+    const spec = buildSpec(tier);
+    const hop = makeCar({ vx: 35, z: 0.025, vz: 0, pitch: 0, roll: 0, in: { thr: 0.4, brk: 0, str: 0.2 } });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    assert(hop.fz.every(f => f > 0), `${tier.id} flat 2.5cm hop must keep droop load on all 4 corners, got ${hop.fz}`);
+    assert(hop.isAirborne === false, `${tier.id} flat 2.5cm hop must stay grounded`);
+    assert(Math.abs(hop.ayLat) > 1.0, `${tier.id} flat 2.5cm hop must keep lateral grip, got ayLat=${hop.ayLat}`);
+  }
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

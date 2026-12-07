@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { TRACKS } from '../js/tracks.js';
-import { geo, lineDerivAt, signedKAt } from '../js/geometry.js';
+import { geo } from '../js/geometry.js';
 import { TIER } from '../js/data.js';
 import { playerStats, aiStats } from '../js/skills.js';
 import { newRace } from '../js/sim.js';
@@ -171,7 +171,7 @@ for (const t of Object.values(TRACKS)) {
     `Monza Rettifilo must follow outside-apex-apex-outside line, got [${gMz.line[108].toFixed(1)}, ${gMz.line[116].toFixed(1)}, ${gMz.line[121].toFixed(1)}, ${gMz.line[131].toFixed(1)}]`);
   assert.ok(gMz.line[628] < -4.5 && gMz.line[646] > 4.5 && gMz.line[688] < -1.5,
     `Monza Parabolica must follow outside-apex-outside line, got [${gMz.line[628].toFixed(1)}, ${gMz.line[646].toFixed(1)}, ${gMz.line[688].toFixed(1)}]`);
-  assert.ok(Number.isFinite(lineDerivAt(gMz, 100)) && Number.isFinite(signedKAt(gMz, 100)), 'lineDerivAt and signedKAt must be finite');
+  assert.ok(Number.isFinite(gMz.lineD1[100]) && Number.isFinite(gMz.signedK[100]), 'lineD1 and signedK must be finite');
 }
 
 console.log('geometry-scale-test: all assertions passed');

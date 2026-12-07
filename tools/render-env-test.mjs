@@ -13,6 +13,7 @@ import {
   computeShadowFrustum,
   findFallbackGarage,
   findFallbackGrandstand,
+  evalWheelFx,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
 import { TRACKS } from '../js/tracks.js';
@@ -281,6 +282,33 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
     const innerEdge = Math.abs(G.pit.boxD - G.pit.laneD) - boxHalfW;
     assert.ok(innerEdge > 0.085, `${id} pit box inner edge (${innerEdge.toFixed(3)}m) must clear laneD divider line (0.085m)`);
   }
+  assert.ok(renderSrc.includes('evalWheelFx('), 'renderer must gate tire FX through evalWheelFx');
+  assert.ok(renderSrc.includes('1 - Math.exp(-rate * dt)'), 'renderer must scale FX emission probability by dt');
+}
+
+// 8. Tire smoke & skidmark gating (unloaded wheel suppressed, lock/spin/sustained slip power gated)
+{
+  const mass = 800;
+  const fzNom = mass * 9.81 * 0.25;
+  // Unloaded inside rear wheel must never emit smoke or skidmarks even with high slipPower
+  const unloaded = evalWheelFx(fzNom * 0.12, mass, false, true, mass * 30, 0.2, 0.016);
+  assert.equal(unloaded.mark, false, 'unloaded wheel must not emit skidmark');
+  assert.equal(unloaded.smokeRate, 0, 'unloaded wheel must not emit smoke');
+  // Normal loaded cornering below slipPower threshold emits nothing
+  const normal = evalWheelFx(fzNom * 1.1, mass, false, false, mass * 6, 0, 0.016);
+  assert.equal(normal.mark, false, 'normal cornering must not emit skidmark');
+  assert.equal(normal.smokeRate, 0, 'normal cornering must not emit smoke');
+  // Locked loaded wheel emits mark and smoke immediately
+  const locked = evalWheelFx(fzNom * 1.2, mass, true, false, mass * 25, 0, 0.016);
+  assert.equal(locked.mark, true, 'locked loaded wheel must emit skidmark');
+  assert.ok(locked.smokeRate > 20, `locked loaded wheel must emit smoke, got rate=${locked.smokeRate}`);
+  // Lateral slip spike below 0.06s duration does not emit yet; sustained >= 0.06s does
+  const brief = evalWheelFx(fzNom * 1.1, mass, false, false, mass * 20, 0.02, 0.016);
+  assert.equal(brief.mark, false, 'brief lateral slip (<0.06s) must not emit skidmark');
+  assert.equal(brief.smokeRate, 0, 'brief lateral slip (<0.06s) must not emit smoke');
+  const sustained = evalWheelFx(fzNom * 1.1, mass, false, false, mass * 20, 0.05, 0.016);
+  assert.equal(sustained.mark, true, 'sustained high lateral slip must emit skidmark');
+  assert.ok(sustained.smokeRate > 10, 'sustained high lateral slip must emit smoke');
 }
 
 console.log('render-env-test: all assertions passed');

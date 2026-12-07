@@ -159,8 +159,9 @@ export function stepVehicle(c, spec, h, env = {}) {
     const sinR0 = Math.sin(c.roll || 0);
     const z0 = c.z || 0;
     for (let i = 0; i < 4; i++) {
+      const fBase = i < 2 ? fzF : fzR;
       const zC = spec.rideH + z0 + _lx[i] * sinP0 + _ly[i] * sinR0;
-      _fzFallback[i] = zC > spec.rideH ? 0 : (i < 2 ? fzF : fzR);
+      _fzFallback[i] = zC <= spec.rideH ? fBase : Math.max(0, fBase + (spec.rideH - zC) * spec.kSusp);
     }
     fzW = _fzFallback;
   }
@@ -356,6 +357,9 @@ export function stepVehicle(c, spec, h, env = {}) {
         const bumpEx = Math.max(0, comp - spec.bumpGap);
         const fBump = bumpEx * spec.bumpK * (1 + bumpEx * 20);
         fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
+      } else {
+        const fDroop = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
+        if (fDroop > 0) fz = fDroop;
       }
       if (_zCorner[i] <= 0) {
         const pen = -_zCorner[i];
@@ -377,6 +381,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     const rollAcc = (sumRollM + rollTransfer) / spec.Ix;
     const prevZ = c.z;
     let landed = false;
+    let hardLand = false;
     c.vz = (c.vz || 0) + az * hs;
     c.z += c.vz * hs;
     if (prevZ > 0 && c.z <= 0) {
@@ -384,8 +389,9 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.z = 0;
       landed = true;
       if (impactV > 0.4) {
+        hardLand = true;
         c.landImp = Math.max(c.landImp, impactV);
-        if (impactV > 1.5) c.bottomImp = Math.max(c.bottomImp, impactV);
+        if (impactV > 1.3) c.bottomImp = Math.max(c.bottomImp, impactV);
         c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
         c.vz = impactV > 1.8 ? impactV * 0.22 : c.vz * 0.5;
       }
@@ -399,10 +405,19 @@ export function stepVehicle(c, spec, h, env = {}) {
     const maxTilt = c.out || c.isAirborne || sumFz <= 0 ? 1.35 : 0.85;
     c.pitch = clamp(c.pitch + c.pitchRate * hs, -maxTilt, maxTilt);
     c.roll = clamp(c.roll + c.rollRate * hs, -maxTilt, maxTilt);
-    if (landed) break;
+    if (hardLand || (landed && sub === 3)) {
+      const sinP2 = Math.sin(c.pitch), sinR2 = Math.sin(c.roll);
+      for (let i = 0; i < 4; i++) {
+        if (c.cornerDmg?.[i]?.detached) continue;
+        const zC = spec.rideH + _lx[i] * sinP2 + _ly[i] * sinR2 - kerbOff;
+        const fL = _fStat[i] + (spec.rideH - zC) * spec.kSusp;
+        if (fL > c.fz[i]) c.fz[i] = fL;
+      }
+      if (hardLand) break;
+    }
   }
   c._suspInit = true;
-  c.isAirborne = c.landImp === 0 && (c.fz[0] <= 0 && c.fz[1] <= 0 && c.fz[2] <= 0 && c.fz[3] <= 0);
+  c.isAirborne = c.z > 0 && c.landImp === 0 && (c.fz[0] <= 0 && c.fz[1] <= 0 && c.fz[2] <= 0 && c.fz[3] <= 0);
   c.ayLat = ayLat;
 
   c.theta += c.omega * h;
@@ -882,8 +897,8 @@ export function solveContactConstraints(contacts, iterations = 6) {
         if ((trailing.z || 0) < 0.25 && closingV > 0.6) {
           const climbDv = clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35);
           trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
-          trailing.z = Math.max(trailing.z || 0, 0.025);
-          trailing.isAirborne = true;
+          trailing.z = Math.max(trailing.z || 0, climbDv > 0.25 ? 0.025 : 0.005);
+          if (climbDv > 0.25) trailing.isAirborne = true;
           trailing.pitchRate = (trailing.pitchRate || 0) + clamp(climbDv * 0.55, 0, 1.4);
           trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(climbDv * 0.4, 0, 1.1);
           launched = trailing;

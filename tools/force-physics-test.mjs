@@ -585,3 +585,76 @@ const baseSt = {
   assert.ok(yawDeg < 5, `Expected player aligned with pit box (yaw=${yawDeg.toFixed(1)}deg)`);
   console.log(`19. Slot 0 pit-box pull-in alignment (ds=${ds.toFixed(2)}m, dd=${dd.toFixed(2)}m, yaw=${yawDeg.toFixed(1)}deg): PASS`);
 }
+
+// 20. Finish-line collision bumps score forward wrap and never double-score backward wrap
+{
+  const gtTier = TIERS.find(t => t.id === 'gt3') || TIERS.find(t => t.car === 'gt');
+  const rng = mulberry32(404);
+  const p = { name: 'P', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = [{ name: 'A', num: 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }];
+  const R = newRace(gtTier, TRACKS.monza, p, ai, rng);
+  R.laps = 5;
+  grid(R, rng);
+  R.state = 'racing';
+  const [a, b] = R.cars;
+  // Forward bump across s=0 from p just below 1
+  a.p = 1 - 0.05 / R.G.L; a.d = 0; a.v = 0.01;
+  b.p = a.p - (R.L - 0.6) / R.G.L; b.d = 0; b.v = 45;
+  const evFwd = step(R, 0.01, rng);
+  const fwdLaps = evFwd.filter(e => e.type === 'lap' && e.c === a).length;
+  assert.ok(a.p >= 1, `Expected car A bumped past finish line, got p=${a.p}`);
+  assert.equal(a.laps, 1, `Expected car A laps=1 after finish-line bump, got ${a.laps}`);
+  assert.equal(fwdLaps, 1, `Expected 1 lap event on forward finish-line bump, got ${fwdLaps}`);
+
+  // Backward bump across s=0 then driving forward again must not double-score lap 1
+  a.p = 1 + 0.05 / R.G.L; a.d = 0; a.v = 0.01; a.laps = 1;
+  b.p = a.p + (R.L - 0.6) / R.G.L; b.d = 0; b.v = -40;
+  let extraLaps = 0;
+  for (let i = 0; i < 60; i++) {
+    const ev = step(R, 0.02, rng);
+    extraLaps += ev.filter(e => e.type === 'lap' && e.c === a).length;
+  }
+  assert.equal(a.laps, 1, `Expected no double-scored lap after backward bump across S/F, got laps=${a.laps}`);
+  assert.equal(extraLaps, 0, `Expected 0 extra lap events after backward bump across S/F, got ${extraLaps}`);
+  console.log('20. Finish-line collision bump lap scoring & anti-double-count: PASS');
+}
+
+// 21. F2 Monza flat-out Curva Grande (0 brake stabs) & smooth 2-car Parabolica following
+{
+  const f2Tier = TIERS.find(t => t.id === 'f2');
+  const rng = mulberry32(505);
+  const p = { name: 'Lead', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = [{ name: 'Trail', num: 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt }];
+  const R = newRace(f2Tier, TRACKS.monza, p, ai, rng);
+  R.laps = 5;
+  grid(R, rng);
+  R.state = 'racing';
+  const [lead, trail] = R.cars;
+  // Curva Grande flat-out check (s=1250..1950, before Roggia chicane braking zone)
+  lead.p = 1200 / R.G.L; lead.d = R.G.line[Math.floor(1200 / R.G.ds)]; lead.v = 68;
+  trail.p = 1120 / R.G.L; trail.d = lead.d; trail.v = 68;
+  let curvaBrks = 0;
+  for (let i = 0; i < 220; i++) {
+    step(R, 0.05, rng);
+    if (lead.s >= 1250 && lead.s <= 1950 && lead.in.brk > 0.05) curvaBrks++;
+  }
+  assert.equal(curvaBrks, 0, `Expected 0 brake ticks in F2 Monza Curva Grande, got ${curvaBrks}`);
+
+  // 2-car close following through Parabolica: bounded braking applications & zero post-apex brake stabs
+  lead.p = 4600 / R.G.L; lead.d = -4.5; lead.v = 78;
+  trail.p = 4584 / R.G.L; trail.d = -4.5; trail.v = 79;
+  let trailPostApexBrks = 0, trailBrkStabs = 0, brkActive = false;
+  for (let i = 0; i < 320; i++) {
+    step(R, 0.05, rng);
+    if (!brkActive && trail.in.brk > 0.10) {
+      brkActive = true;
+      if (trail.s >= 4900 && trail.s <= 5450) trailBrkStabs++;
+    } else if (brkActive && trail.in.brk < 0.01) {
+      brkActive = false;
+    }
+    if (trail.s >= 5175 && trail.s <= 5450 && trail.in.brk > 0.08) trailPostApexBrks++;
+  }
+  assert.ok(trailPostApexBrks <= 2, `Expected smooth Parabolica post-apex following (brks <= 2), got ${trailPostApexBrks}`);
+  assert.ok(trailBrkStabs <= 2, `Expected no repeated Parabolica brake stabs (<= 2), got ${trailBrkStabs}`);
+  console.log(`21. F2 Monza Curva Grande (brks=${curvaBrks}) & Parabolica following (postApex=${trailPostApexBrks}, stabs=${trailBrkStabs}): PASS`);
+}
