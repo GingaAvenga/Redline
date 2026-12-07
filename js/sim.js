@@ -4,7 +4,7 @@ import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './collisions.js';
 import { CAR } from './data.js';
 import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
-import { planSpeed, pedals, applyActuators, steerControl, recover, think } from './sim-ai.js';
+import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 
 export { evalPolicyMode, addSpill, querySpill, retire, deploySafetyCar };
 
@@ -49,6 +49,7 @@ function mkCar(o, me, id, st) {
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
     tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
+    adaptV: null, adaptD: null, _adaptBin: -1, _binPeakMiss: 0, _binPeakSat: 0, _binPeakCn: 0, _binLocked: false, _binOff: false, _binTraffic: false, _binTurnSign: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false },
     inCmd: { thr: 0, brk: 0, str: 0, rev: false } };
 }
@@ -102,6 +103,61 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const kTight = kl / 4;
     R.kLocal[i] = kTight > 0.022 ? Math.max(G.ks[i], kTight) : G.ks[i];
   }
+  // Smooth multi-corner kerb corridor profile & geometric chicane-reversal factor (track-agnostic)
+  const kerbLim = G.hw - W * 0.44;
+  const kerbDelta = new Float64Array(G.N);
+  if (!R.oval && !R.street && G.kerbL && G.kerbR) {
+    for (let i = 0; i < G.N; i++) {
+      if (G.kerbL[i] === 1 && G.line[i] < -G.hw * 0.30) {
+        kerbDelta[i] = Math.min(0, -kerbLim - G.line[i]);
+      } else if (G.kerbR[i] === 1 && G.line[i] > G.hw * 0.30) {
+        kerbDelta[i] = Math.max(0, kerbLim - G.line[i]);
+      }
+    }
+    const tmp = new Float64Array(G.N);
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < G.N; i++) {
+        let s = 0;
+        for (let j = -2; j <= 2; j++) s += kerbDelta[(i + j + G.N) % G.N] * gw5[j + 2];
+        tmp[i] = s / 16;
+      }
+      kerbDelta.set(tmp);
+    }
+  }
+  R.corridorLine = new Float64Array(G.N);
+  R.corridorD1 = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) R.corridorLine[i] = G.line[i] + kerbDelta[i];
+  for (let i = 0; i < G.N; i++) {
+    R.corridorD1[i] = (R.corridorLine[(i + 1) % G.N] - R.corridorLine[(i - 1 + G.N) % G.N]) / (2 * G.ds);
+  }
+  R.chicaneFactor = new Float64Array(G.N).fill(1.0);
+  if (!R.oval) {
+    const rawCf = new Float64Array(G.N).fill(1.0);
+    const minSteps = Math.max(2, Math.round(18 / G.ds));
+    const maxSteps = Math.max(minSteps + 2, Math.round(115 / G.ds));
+    for (let i = 0; i < G.N; i++) {
+      const k0 = G.signedK[i];
+      if (Math.abs(k0) < 0.0055) continue;
+      let maxRev = 0;
+      for (let stepK = minSteps; stepK <= maxSteps; stepK++) {
+        const k1 = G.signedK[(i + stepK) % G.N];
+        if (k0 * k1 < 0 && Math.abs(k1) > 0.0055) {
+          const dist = stepK * G.ds;
+          const prox = clamp(1 - (dist - 25) / 95, 0.25, 1.0);
+          const rev = Math.sqrt(Math.abs(k0) * Math.abs(k1)) * prox;
+          if (rev > maxRev) maxRev = rev;
+        }
+      }
+      if (maxRev > 0.0055) {
+        rawCf[i] = clamp(1 - (maxRev - 0.0055) * 6.5, 0.89, 1.0);
+      }
+    }
+    for (let i = 0; i < G.N; i++) {
+      let s = 0;
+      for (let j = -2; j <= 2; j++) s += rawCf[(i + j + G.N) % G.N] * gw5[j + 2];
+      R.chicaneFactor[i] = s / 16;
+    }
+  }
   const pc = mkCar(player, true, 0, player.st);
   Object.assign(pc, { mode: player.mode || 'normal', baseMode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1, policy: player.policy || null });
   R.cars.push(pc);
@@ -112,7 +168,10 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     c.baseMode = c.mode = tier.pits && !feat.fuel ? s.mode : 'normal';
     R.cars.push(c);
   });
-  for (const c of R.cars) { c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (0.014 + c.st.noise * 0.4);
+  for (const c of R.cars) {
+    c.adaptV = new Float32Array(ADAPT_BINS).fill(1.0);
+    c.adaptD = new Float32Array(ADAPT_BINS).fill(0.0);
+    c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (0.014 + c.st.noise * 0.4);
     const day = rng(); if (day < .1) c.form *= .982; else if (day > .93) c.form *= 1.015; } // off weekends and hero weekends
   return R;
 }
@@ -207,6 +266,7 @@ function sub(R, h, rng, ev) {
     c.aiT -= h;
     if (c.aiT <= 0 || c.pitState === 'box') {
       c.aiT = 0.05;
+      updateCornerAdapt(R, c);
       const vd = planSpeed(R, c, act, pace, lim, rng);
       pedals(R, c, vd, pace, rng);
       recover(R, c, act, vd, rng, ev);
@@ -228,8 +288,9 @@ function sub(R, h, rng, ev) {
         c.laneOff += stepOff;
       }
       const kerbLim = G.hw - R.W * 0.42;
-      const loLim = (!R.oval && !R.street && G.kerbL?.[c.segIdx]) ? -kerbLim : -lim;
-      const hiLim = (!R.oval && !R.street && G.kerbR?.[c.segIdx]) ? kerbLim : lim;
+      const corrHere = R.corridorLine ? R.corridorLine[c.segIdx] : 0;
+      const loLim = (!R.oval && !R.street && (G.kerbL?.[c.segIdx] || corrHere < -lim)) ? -kerbLim : -lim;
+      const hiLim = (!R.oval && !R.street && (G.kerbR?.[c.segIdx] || corrHere > lim)) ? kerbLim : lim;
       c.tgt = clamp(lineAt(G, c.s) + c.laneOff, loLim, hiLim);
       c.tgtSmooth = c.tgt;
       c._lastTgt = c.tgt;

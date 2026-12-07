@@ -804,6 +804,23 @@ function updateTelHud() {
       view.setTarget(c0.id);
       view.setFollow(true);
     }
+    const startSRaw = Number(qp.get('startS'));
+    if (Number.isFinite(startSRaw) && startSRaw > 0 && R && R.cars.length) {
+      const G = R.G;
+      R.cars.forEach((c, idxC) => {
+        const s0 = (((startSRaw - idxC * R.L * 3.2) % G.L) + G.L) % G.L;
+        const si = Math.floor(s0 / G.ds) % G.N;
+        const d0 = G.line[si];
+        c.p = s0 / G.L; c.s = s0; c.d = d0; c.segIdx = si;
+        c.x = G.cx[si] + G.nx[si] * d0; c.y = G.cy[si] + G.ny[si] * d0;
+        c.theta = G.ang[si]; c.v = 55;
+        c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = 0;
+        c._syncP = c.p; c._syncD = c.d; c._syncV = c.v;
+      });
+      setTv(false);
+      view.setTarget(R.cars[0].id);
+      view.setFollow(true);
+    }
     if (qp.get('spills') === '1' && R && R.cars.length) {
       const s0 = R.cars[0].s;
       addSpill(R, s0 + 18, 0, 'gravel', 0.95, 3.4);

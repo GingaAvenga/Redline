@@ -3,8 +3,99 @@ import { lineAt, idx, pose, project, pitOffsetAt } from './geometry.js';
 import { maxCornerSpeedTrig } from './physics.js';
 import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, clampInside, querySpill, retire } from './sim-control.js';
 
+export const ADAPT_BINS = 48;
 const modeAgg = c => Math.max(.1, Math.min(1, (c.drv?.aggression ?? .55) + (c.mode === 'push' ? .22 : c.mode === 'conserve' ? -.28 : 0)));
 const safeBrakeA = R => Math.max(4, (R.veh.mu0 || 1.2) * 9.81 * 0.6);
+
+function corridorAt(R, s, kerbWeight) {
+  const G = R.G;
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N, f = u - Math.floor(u);
+  const base = G.line[i] + (G.line[j] - G.line[i]) * f;
+  if (!R.corridorLine) return base;
+  const corr = R.corridorLine[i] + (R.corridorLine[j] - R.corridorLine[i]) * f;
+  return base + (corr - base) * kerbWeight;
+}
+
+function corridorD1At(R, s, kerbWeight) {
+  const G = R.G;
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N, f = u - Math.floor(u);
+  const base = G.lineD1 ? (G.lineD1[i] + (G.lineD1[j] - G.lineD1[i]) * f) : 0;
+  if (!R.corridorD1) return base;
+  const corr = R.corridorD1[i] + (R.corridorD1[j] - R.corridorD1[i]) * f;
+  return base + (corr - base) * kerbWeight;
+}
+
+function adaptValAt(arr, G, s) {
+  if (!arr) return 0;
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = (ss / G.L) * arr.length;
+  const i = Math.floor(u) % arr.length;
+  const j = (i + 1) % arr.length;
+  const f = u - Math.floor(u);
+  return arr[i] + (arr[j] - arr[i]) * f;
+}
+
+// Track-agnostic online corner adaptation: measures apex miss, understeer, lockup, and off-track
+// outcomes per coarse lap bin and refines entry speed & apex bias on subsequent laps.
+export function updateCornerAdapt(R, c) {
+  if (!c.adaptV || !c.adaptD || c.pitState !== 'none' || c.recState !== 'NORMAL' || R.sc > 0 || c.v < 8) {
+    c._adaptBin = -1;
+    c._binPeakMiss = 0; c._binPeakSat = 0; c._binPeakCn = 0;
+    c._binLocked = false; c._binOff = false; c._binTraffic = false; c._binTurnSign = 0;
+    return;
+  }
+  const G = R.G;
+  const nBins = c.adaptV.length;
+  const ss = ((c.s % G.L) + G.L) % G.L;
+  const bin = Math.floor((ss / G.L) * nBins) % nBins;
+
+  if (c._adaptBin >= 0 && bin !== c._adaptBin) {
+    const prev = c._adaptBin;
+    if (!c._binTraffic && c._binPeakCn > 0.16) {
+      const lr = 0.35 + 0.55 * (c.drv?.skill ?? 0.6) * (c.drv?.consistency ?? 0.6);
+      const badCorner = c._binOff || c._binLocked || c._binPeakMiss > 0.75 || (c._binPeakSat > 0.93 && c._binPeakMiss > 0.40);
+      if (badCorner) {
+        const dv = clamp(
+          0.024 + Math.max(0, c._binPeakMiss - 0.5) * 0.020 + (c._binLocked ? 0.024 : 0) + (c._binOff ? 0.035 : 0),
+          0.024, 0.075
+        ) * lr;
+        c.adaptV[prev] = clamp(c.adaptV[prev] - dv, 0.82, 1.04);
+        const entryBin = (prev - 1 + nBins) % nBins;
+        c.adaptV[entryBin] = clamp(c.adaptV[entryBin] - dv * 0.55, 0.82, 1.04);
+        if (c._binTurnSign !== 0 && c._binPeakMiss > 0.50) {
+          c.adaptD[prev] = clamp(c.adaptD[prev] + c._binTurnSign * Math.min(0.28, c._binPeakMiss * 0.14) * lr, -0.85, 0.85);
+        }
+      } else if (!c._binOff && !c._binLocked && c._binPeakMiss < 0.40 && c._binPeakSat < 0.82 && c._binPeakCn > 0.24) {
+        c.adaptV[prev] = clamp(c.adaptV[prev] + 0.010 * lr, 0.82, 1.04);
+        c.adaptD[prev] *= 0.90;
+      }
+    }
+    c._binPeakMiss = 0; c._binPeakSat = 0; c._binPeakCn = 0;
+    c._binLocked = false; c._binOff = false; c._binTraffic = false; c._binTurnSign = 0;
+  }
+  c._adaptBin = bin;
+
+  const traffic = c.intent === 'SIDE_BY_SIDE' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'AVOIDING' || c.aheadGap < R.L * 2.5;
+  if (traffic) c._binTraffic = true;
+  const cn = G.cn[c.segIdx] || 0;
+  if (cn > c._binPeakCn) c._binPeakCn = cn;
+  if (cn > 0.16 || (R.kLocal?.[c.segIdx] || 0) > 0.0045) {
+    const sk = G.signedK[c.segIdx] || R.kCenter?.[c.segIdx] || 0;
+    const tSign = Math.abs(sk) > 0.002 ? Math.sign(sk) : 0;
+    if (tSign !== 0) {
+      const kerbWeight = 0.65 + 0.35 * modeAgg(c);
+      const idealD = corridorAt(R, c.s, kerbWeight);
+      const miss = (c.d - idealD) * (-tSign);
+      if (miss > c._binPeakMiss) { c._binPeakMiss = miss; c._binTurnSign = tSign; }
+    }
+    const sat = c.frontSat || 0;
+    if (sat > c._binPeakSat) c._binPeakSat = sat;
+    if (c.wheelLock?.[0] || c.wheelLock?.[1]) c._binLocked = true;
+    if (c.offTrack) c._binOff = true;
+  }
+}
 
 function followBuf(R, c) {
   const G = R.G;
@@ -101,7 +192,9 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);
     const vRef = vRaw < vTerm ? vRaw : vTerm;
     const ls = clamp(1 - loadSens * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
-    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * marbles;
+    const chicane = R.chicaneFactor ? R.chicaneFactor[j] : 1.0;
+    const adaptM = c.adaptV ? adaptValAt(c.adaptV, G, j * G.ds) : 1.0;
+    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * marbles * chicane * adaptM;
   };
   const stepBrake = (vCur, kEff) => {
     const ls = clamp(1 - loadSens * aeroK * vCur * vCur, 0.65, 1.0);
@@ -120,6 +213,28 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const vCapNow = vc0 + (vc1 - vc0) * frac;
   const aStep0 = stepBrake(vPlan, kEff0);
   vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
+  // State-aware corner entry: if wide of the upcoming apex or drifting outward, trim speed to reclaim the line
+  if (c.pitState === 'none' && c.recState === 'NORMAL' && c.v > 12) {
+    let kPeak = Math.abs(G.signedK[i0] || 0), skPeak = G.signedK[i0] || 0, peakJ = i0;
+    const scanN = Math.min(6, Math.max(2, Math.round(36 / G.ds)));
+    for (let k = 1; k <= scanN; k++) {
+      const j = (i0 + k) % G.N;
+      const sk = G.signedK[j] || 0;
+      if (Math.abs(sk) > kPeak) { kPeak = Math.abs(sk); skPeak = sk; peakJ = j; }
+    }
+    if (kPeak > 0.0055 && skPeak !== 0 && peakJ !== i0 && kPeak >= Math.abs(G.signedK[i0] || 0) * 0.95) {
+      const tSign = Math.sign(skPeak);
+      const idealNow = R.corridorLine ? R.corridorLine[i0] : G.line[i0];
+      const outErr = (c.d - idealNow) * (-tSign);
+      const angHere = G.ang[i0];
+      const vLatTrack = -c.vx * Math.sin(angHere) + c.vy * Math.cos(angHere);
+      const vOut = vLatTrack * (-tSign);
+      if (outErr > 0.65 || (outErr > 0.25 && vOut > 0.9)) {
+        const trim = 1 - clamp(Math.max(0, outErr - 0.55) * 0.042 + Math.max(0, vOut - 0.7) * 0.020, 0, 0.16);
+        vPlan *= trim;
+      }
+    }
+  }
   c.vFree = Math.min(vTerm, vPlan);
   vd = Math.min(vd, vPlan);
   if (c.offTrack) vd = Math.min(vd, Math.max(15, vPlan * 0.82));
@@ -218,10 +333,11 @@ export function steer(R, c) {
   const s0 = ((c.s % G.L) + G.L) % G.L;
   const u0 = s0 / G.ds, i0 = Math.floor(u0) % G.N, j0 = (i0 + 1) % G.N, f0 = u0 - Math.floor(u0);
   const lineNow = G.line[i0] + (G.line[j0] - G.line[i0]) * f0;
-  let lineD1AtS;
-  if (G.lineD1) {
-    lineD1AtS = G.lineD1[i0] + (G.lineD1[j0] - G.lineD1[i0]) * f0;
-  } else {
+  const kerbWeight = (R.sc <= 0 && !R.oval && !R.street) ? (0.65 + 0.35 * modeAgg(c)) : 0;
+  let lineD1AtS = kerbWeight > 0
+    ? corridorD1At(R, c.s, kerbWeight)
+    : (G.lineD1 ? (G.lineD1[i0] + (G.lineD1[j0] - G.lineD1[i0]) * f0) : 0);
+  if (!G.lineD1 && kerbWeight === 0) {
     const im = (i0 - 1 + G.N) % G.N, jp = (j0 + 1) % G.N;
     const inv2ds = 0.5 / G.ds;
     const d1i = (G.line[j0] - G.line[im]) * inv2ds;
@@ -232,13 +348,15 @@ export function steer(R, c) {
   if (c.recState === 'REJOINING' || c._extTgt || c.pitState !== 'none') {
     dPrime = 0;
   } else {
-    dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.30, 0.30);
-    if (dDes >= lim - 1e-4) dPrime = Math.min(0, dPrime);
-    else if (dDes <= -lim + 1e-4) dPrime = Math.max(0, dPrime);
+    dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.32, 0.32);
+    const limHi = (!R.oval && !R.street && R.corridorLine) ? Math.max(lim, R.corridorLine[i0]) : lim;
+    const limLo = (!R.oval && !R.street && R.corridorLine) ? Math.min(-lim, R.corridorLine[i0]) : -lim;
+    if (dDes >= limHi - 1e-4) dPrime = Math.min(0, dPrime);
+    else if (dDes <= limLo + 1e-4) dPrime = Math.max(0, dPrime);
   }
   const psiC = G.ang[i0] + wrapA(G.ang[j0] - G.ang[i0]) * f0;
   const kC = R.kCenter[i0] + (R.kCenter[j0] - R.kCenter[i0]) * f0;
-  const sP = (((c.s + clamp(c.v * 0.06, 0, 5.0)) % G.L) + G.L) % G.L;
+  const sP = (((c.s + clamp(c.v * 0.105, 1.2, 9.0)) % G.L) + G.L) % G.L;
   const uP = sP / G.ds, iP = Math.floor(uP) % G.N, jP = (iP + 1) % G.N, fP = uP - Math.floor(uP);
   const kLine = G.signedK[iP] + (G.signedK[jP] - G.signedK[iP]) * fP;
   const kCPrev = R.kCenter[iP] + (R.kCenter[jP] - R.kCenter[iP]) * fP;
@@ -338,10 +456,10 @@ export function pedals(R, c, vd, pace, rng) {
     }
     if (c.brkOverT > 0) peakBrk = Math.min(1.0, peakBrk + c.brkOverAmt * brkCapFF * 1.35);
     let brkMod = 1.0;
-    if (sat > 0.90) brkMod = Math.min(brkMod, clamp(1 - (sat - 0.90) * (1.8 + prec * 1.2), 0.45, 1.0));
+    if (sat > 0.88) brkMod = Math.min(brkMod, clamp(1 - (sat - 0.88) * (2.0 + prec * 1.2), 0.42, 1.0));
     // Trail-brake release: the front tyres can't brake hard and steer hard at once, and rear instability needs brake relief.
     const latUse = Math.abs(c.alphaF || 0) / Math.max(0.08, R.alphaPeak || 0.14);
-    if (latUse > 0.55) brkMod = Math.min(brkMod, clamp(1 - (latUse - 0.55) * 0.75, 0.45, 1));
+    if (latUse > 0.48) brkMod = Math.min(brkMod, clamp(1 - (latUse - 0.48) * 0.82, 0.40, 1));
     if ((c.rearSat || 0) > 0.92) brkMod = Math.min(brkMod, clamp(1 - ((c.rearSat || 0) - 0.92) * 2.5, 0.40, 1));
     if (Math.abs(c.beta || 0) > 0.12) brkMod = Math.min(brkMod, clamp(1 - (Math.abs(c.beta || 0) - 0.12) * 3.0, 0.35, 1));
     peakBrk *= brkMod;
@@ -542,22 +660,17 @@ export function think(R, c, act, rng, lim) {
   const kerbLim = G.hw - R.W * 0.42;
   const kerbLHere = !!G.kerbL?.[c.segIdx];
   const kerbRHere = !!G.kerbR?.[c.segIdx];
+  const kerbWeight = (R.sc <= 0 && !R.oval && !R.street) ? (0.65 + 0.35 * modeAgg(c)) : 0;
+  const smoothLine = kerbWeight > 0 ? corridorAt(R, c.s, kerbWeight) : baseLine;
+  const adaptBias = (R.sc <= 0 && c.adaptD) ? adaptValAt(c.adaptD, G, c.s) : 0;
   let wantD = R.sc > 0
     ? baseLine
-    : baseLine + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.22 : 0.04) + c.wanderD * (cnNow > 0.2 ? 0.45 : 0.06);
+    : smoothLine + adaptBias + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.22 : 0.04) + c.wanderD * (cnNow > 0.2 ? 0.45 : 0.06);
   if (R.sc <= 0 && cnNow < 0.15) {
     wantD = clamp(wantD, -lim * 0.90, lim * 0.90);
     const spAhead = querySpill(R, c.s + R.L * 3, wantD);
     if (spAhead && spAhead.density > 0.25) {
       wantD += (baseLine - wantD) * 0.5;
-    }
-  }
-  if (R.sc <= 0 && !R.oval && !R.street) {
-    const kerbHug = 0.88 + 0.10 * (c.drv?.aggression ?? 0.55);
-    if (kerbLHere && baseLine < -G.hw * 0.32) {
-      wantD = Math.min(wantD, -kerbLim * kerbHug);
-    } else if (kerbRHere && baseLine > G.hw * 0.32) {
-      wantD = Math.max(wantD, kerbLim * kerbHug);
     }
   }
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
@@ -592,8 +705,9 @@ export function think(R, c, act, rng, lim) {
   }
 
   // Check lateral overlap (SIDE_BY_SIDE) + 2D time-to-collision (TTC) avoidance
-  let lo = (!R.oval && !R.street && kerbLHere) ? -kerbLim : -lim;
-  let hi = (!R.oval && !R.street && kerbRHere) ? kerbLim : lim;
+  const corrHere = R.corridorLine ? R.corridorLine[c.segIdx] : 0;
+  let lo = (!R.oval && !R.street && (kerbLHere || corrHere < -lim)) ? -kerbLim : -lim;
+  let hi = (!R.oval && !R.street && (kerbRHere || corrHere > lim)) ? kerbLim : lim;
   let beside = false;
   const sideMargin = R.openWheel ? R.W * 1.65 : R.W * 1.3;
   const angC = G.ang[c.segIdx];
