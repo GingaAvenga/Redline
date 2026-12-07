@@ -11,7 +11,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
-  addPillar,
+  addSmoothArch,
 } from './cars3d-geom.js';
 
 export function buildSafetyCarRig(L, buildCarMesh) {
@@ -111,7 +111,7 @@ export function buildTruckMesh(L) {
     { x: L * 0.42, pts: makeFacetedRing(r * 0.60, L * 0.152, W * 0.42, W * 0.39, 0, 0.76, 0.02) },
     { x: L * 0.465, pts: makeFacetedRing(r * 0.62, L * 0.132, W * 0.39, W * 0.36, 0, 0.76, 0.015) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations), matCab)));
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations, { smooth: 3 }), matCab)));
 
   // Curved upper cab greenhouse + painted roof & pillars
   const cabGlassStations = [
@@ -120,26 +120,23 @@ export function buildTruckMesh(L) {
     { x: L * 0.220, pts: makeFacetedRing(L * 0.170, L * 0.268, W * 0.405, W * 0.356, 0, 0.74, 0.024) },
     { x: L * 0.285, pts: makeFacetedRing(L * 0.168, L * 0.178, W * 0.395, W * 0.362, 0, 0.76, 0.015) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabGlassStations), matGlass)));
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabGlassStations, { smooth: 3 }), matGlass)));
 
   const cabRoofStations = [
     { x: L * 0.040, pts: makeFacetedRing(L * 0.265, L * 0.280, W * 0.368, W * 0.356, 0, 0.76, 0.020) },
     { x: L * 0.145, pts: makeFacetedRing(L * 0.274, L * 0.288, W * 0.372, W * 0.358, 0, 0.74, 0.028) },
     { x: L * 0.222, pts: makeFacetedRing(L * 0.266, L * 0.278, W * 0.364, W * 0.352, 0, 0.74, 0.022) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations), matCab)));
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations, { smooth: 3 }), matCab)));
 
-  // Seamless cab arch: A-pillar -> roof rail -> rear cab pillar
+  // Single continuous curved cab arch: A-pillar -> roof rail -> rear cab pillar
   for (const sgn of [-1, 1]) {
-    const a0 = [L * 0.282, L * 0.168, sgn * W * 0.395];
+    const a0 = [L * 0.286, L * 0.162, sgn * W * 0.398];
     const a1 = [L * 0.218, L * 0.268, sgn * W * 0.354];
     const rMid = [L * 0.145, L * 0.276, sgn * W * 0.360];
     const c1 = [L * 0.048, L * 0.268, sgn * W * 0.358];
-    const c0 = [L * 0.048, L * 0.168, sgn * W * 0.406];
-    addPillar(group, ...a0, ...a1, L * 0.0090, matCab, 0.08);
-    addPillar(group, ...a1, ...rMid, L * 0.0090, matCab, 0.06);
-    addPillar(group, ...rMid, ...c1, L * 0.0090, matCab, 0.06);
-    addPillar(group, ...c0, ...c1, L * 0.0105, matCab, 0.08);
+    const c0 = [L * 0.048, L * 0.162, sgn * W * 0.408];
+    addSmoothArch(group, [a0, a1, rMid, c1, c0], L * 0.0095, matCab, 24);
   }
 
   // Dark hazard stripe along cab sides

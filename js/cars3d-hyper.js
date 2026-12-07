@@ -32,7 +32,7 @@ export function registerHyperParts() {
       { x:  L * 0.44, pts: makeFacetedRing(L * 0.030, L * 0.062, W * 0.14, W * 0.10, 0, 0.72, 0.02) },
       { x:  L * 0.50, pts: makeFacetedRing(L * 0.026, L * 0.040, W * 0.10, W * 0.07, 0, 0.72, 0.01) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(spineStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(spineStations, { smooth: 3 }), mat1)));
 
     // Sculpted aero-bridge fenders (left & right) with undercut sidepod channels
     addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
@@ -46,7 +46,7 @@ export function registerHyperParts() {
         { x:  L * 0.31, pts: makeFacetedRing(m.rF * 1.25, L * 0.138, W * 0.100, W * 0.095, fz, 0.70, 0.05) },
         { x:  L * 0.45, pts: makeFacetedRing(L * 0.030, L * 0.088, W * 0.105, W * 0.082, fz * 0.96, 0.72, 0.03) },
       ];
-      g.add(setShadow(new THREE.Mesh(buildLoftedHull(fenderStations), mat1)));
+      g.add(setShadow(new THREE.Mesh(buildLoftedHull(fenderStations, { smooth: 3 }), mat1)));
 
       // Undercut carbon sidepod floor-skirts & cooling intake recesses
       addBox(g, L * 0.36, L * 0.016, W * 0.11, mats.carbon, -L * 0.01, L * 0.022, sgn * W * 0.36);

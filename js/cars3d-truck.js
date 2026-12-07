@@ -11,7 +11,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
-  addPillar,
+  addSmoothArch,
 } from './cars3d-geom.js';
 
 export function registerTruckParts() {
@@ -36,7 +36,7 @@ export function registerTruckParts() {
       { x:  L * 0.405, pts: makeFacetedRing(bodyBot + L * 0.006, hoodTop * 0.88, W * 0.435, W * 0.405, 0, 0.74, 0.022) },
       { x:  L * 0.465, pts: makeFacetedRing(bodyBot + L * 0.010, hoodTop * 0.76, W * 0.390, W * 0.360, 0, 0.74, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations, { smooth: 3 }), mat1)));
     addWheelArches(g, m.xF, m.xR, W * 0.460, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
 
     // Subtle hood power bulge & louver
@@ -53,7 +53,7 @@ export function registerTruckParts() {
       { x:  L * 0.115, pts: makeFacetedRing(cabBaseY, cabBaseY + (cabTopY - cabBaseY) * 0.52, W * 0.400, W * 0.348, 0, 0.74, 0.020) },
       { x:  L * 0.180, pts: makeFacetedRing(cabBaseY, cabBaseY + L * 0.010, W * 0.390, W * 0.352, 0, 0.76, 0.014) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(glassStations), mats.glass)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(glassStations, { smooth: 3 }), mats.glass)));
 
     // Curved body-colored cab roof shell + rear cab wall
     const roofStations = [
@@ -61,19 +61,16 @@ export function registerTruckParts() {
       { x: -L * 0.050, pts: makeFacetedRing(cabTopY * 0.985, cabTopY * 1.022, W * 0.362, W * 0.350, 0, 0.72, 0.032) },
       { x:  L * 0.050, pts: makeFacetedRing(cabTopY * 0.970, cabTopY * 1.006, W * 0.358, W * 0.346, 0, 0.72, 0.028) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations, { smooth: 3 }), mat1)));
 
-    // Seamless cab arch: A-pillar -> curved roof rail -> rear cab corner pillar
+    // Single continuous curved cab arch: A-pillar -> roof rail -> rear cab corner pillar
     for (const sgn of [-1, 1]) {
-      const a0 = [L * 0.176, cabBaseY, sgn * W * 0.390];
+      const a0 = [L * 0.182, cabBaseY - L * 0.008, sgn * W * 0.394];
       const a1 = [L * 0.046, cabTopY * 0.985, sgn * W * 0.348];
       const rMid = [-L * 0.045, cabTopY * 1.00, sgn * W * 0.352];
       const c1 = [-L * 0.120, cabTopY * 0.972, sgn * W * 0.348];
-      const c0 = [-L * 0.120, cabBaseY, sgn * W * 0.402];
-      addPillar(g, ...a0, ...a1, L * 0.0090, mat1, 0.08);
-      addPillar(g, ...a1, ...rMid, L * 0.0090, mat1, 0.06);
-      addPillar(g, ...rMid, ...c1, L * 0.0090, mat1, 0.06);
-      addPillar(g, ...c0, ...c1, L * 0.0110, mat1, 0.08);
+      const c0 = [-L * 0.120, cabBaseY - L * 0.008, sgn * W * 0.404];
+      addSmoothArch(g, [a0, a1, rMid, c1, c0], L * 0.0095, mat1, 24);
     }
 
     // Recessed pickup bed with painted side rails and dark tonneau cover

@@ -33,7 +33,7 @@ export function registerProtoParts() {
       { x:  L * 0.42, pts: makeFacetedRing(L * 0.022, L * 0.078, W * 0.095, W * 0.072) },
       { x:  L * 0.49, pts: makeFacetedRing(L * 0.024, L * 0.048, W * 0.062, W * 0.044) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(tubStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(tubStations, { smooth: 3 }), mat1)));
 
     // Prominent twin sculpted front & rear wheel-arch pontoons (raised over wheel wells)
     const zPontoon = W * 0.345;
@@ -49,7 +49,7 @@ export function registerProtoParts() {
         { x:  L * 0.44, pts: makeFacetedRing(L * 0.026, L * 0.105, W * 0.088, W * 0.068) },
         { x:  L * 0.49, pts: makeFacetedRing(L * 0.026, L * 0.062, W * 0.055, W * 0.038) },
       ];
-      const pontoon = setShadow(new THREE.Mesh(buildLoftedHull(pontoonStations), mat1));
+      const pontoon = setShadow(new THREE.Mesh(buildLoftedHull(pontoonStations, { smooth: 3 }), mat1));
       pontoon.position.z = sgn * zPontoon;
       g.add(pontoon);
 
@@ -143,7 +143,7 @@ export function registerProtoParts() {
       { x:  L * 0.07, pts: makeFacetedRing(L * 0.132, L * 0.198, W * 0.170, W * 0.115, 0, 0.72, 0.03) },
       { x:  L * 0.18, pts: makeFacetedRing(L * 0.128, L * 0.142, W * 0.130, W * 0.095, 0, 0.74, 0.02) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations), mats.glass)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations, { smooth: 3 }), mats.glass)));
 
     // Narrow roof scoop / airbox
     addBox(g, L * 0.12, L * 0.026, W * 0.062, mat1, -L * 0.04, L * 0.205, 0);

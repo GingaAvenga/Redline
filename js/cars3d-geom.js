@@ -298,7 +298,49 @@ export function makeNumberDecalMaterial(num, bgColor) {
  * Each station: { x, pts: [[y, z], ...] } with identical ring length K >= 3,
  * ordered clockwise when viewed from +X toward -X (top -> +Z -> bottom -> -Z).
  */
+function catmullRom(p0, p1, p2, p3, t) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (
+    (2 * p1)
+    + (-p0 + p2) * t
+    + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+    + (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+  );
+}
+
+function subdivideStations(stations, steps) {
+  const n = stations.length;
+  if (n < 3 || steps <= 1) return stations;
+  const K = stations[0].pts.length;
+  const out = [];
+  for (let i = 0; i < n - 1; i++) {
+    const s0 = stations[Math.max(0, i - 1)];
+    const s1 = stations[i];
+    const s2 = stations[i + 1];
+    const s3 = stations[Math.min(n - 1, i + 2)];
+    for (let j = 0; j < steps; j++) {
+      const t = j / steps;
+      const x = catmullRom(s0.x, s1.x, s2.x, s3.x, t);
+      const pts = new Array(K);
+      for (let k = 0; k < K; k++) {
+        pts[k] = [
+          catmullRom(s0.pts[k][0], s1.pts[k][0], s2.pts[k][0], s3.pts[k][0], t),
+          catmullRom(s0.pts[k][1], s1.pts[k][1], s2.pts[k][1], s3.pts[k][1], t),
+        ];
+      }
+      out.push({ x, pts });
+    }
+  }
+  out.push(stations[n - 1]);
+  return out;
+}
+
 export function buildLoftedHull(stations, opts = {}) {
+  const smoothSteps = opts.smooth || 0;
+  if (smoothSteps > 1 && stations.length >= 3) {
+    stations = subdivideStations(stations, smoothSteps);
+  }
   const capFront = opts.capFront !== false;
   const capRear = opts.capRear !== false;
   const S = stations.length;
@@ -550,6 +592,15 @@ export function addPillar(group, x0, y0, z0, x1, y1, z1, radius, mat, embed = 0.
   aimStrut(m, pA, pB);
   group.add(m);
   return m;
+}
+
+export function addSmoothArch(group, points, radius, mat, tubularSegs = 24) {
+  const vecs = points.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+  const curve = new THREE.CatmullRomCurve3(vecs);
+  const geo = new THREE.TubeGeometry(curve, tubularSegs, radius, 10, false);
+  const mesh = setShadow(new THREE.Mesh(geo, mat));
+  group.add(mesh);
+  return mesh;
 }
 
 export function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {

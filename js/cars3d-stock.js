@@ -12,6 +12,7 @@ import {
   addStandardWheels,
   addWheelArches,
   addPillar,
+  addSmoothArch,
 } from './cars3d-geom.js';
 
 export function registerStockParts() {
@@ -33,7 +34,7 @@ export function registerStockParts() {
       { x:  L * 0.400, pts: makeFacetedRing(L * 0.034, L * 0.134, W * 0.435, W * 0.398, 0, 0.76, 0.022) },
       { x:  L * 0.465, pts: makeFacetedRing(L * 0.036, L * 0.095, W * 0.385, W * 0.345, 0, 0.78, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations, { smooth: 3 }), mat1)));
     addWheelArches(g, m.xF, m.xR, W * 0.460, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
 
     // Lower rocker skirts & side-exit exhausts
@@ -53,7 +54,7 @@ export function registerStockParts() {
       { x:  L * 0.145, pts: makeFacetedRing(L * 0.166, L * 0.218, W * 0.392, W * 0.336, 0, 0.72, 0.028) },
       { x:  L * 0.210, pts: makeFacetedRing(L * 0.162, L * 0.172, W * 0.380, W * 0.340, 0, 0.74, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(glassStations), mats.glass)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(glassStations, { smooth: 3 }), mats.glass)));
 
     // Curved body-colored roof shell over the greenhouse
     const roofStations = [
@@ -62,19 +63,16 @@ export function registerStockParts() {
       { x: -L * 0.020, pts: makeFacetedRing(L * 0.269, L * 0.278, W * 0.356, W * 0.344, 0, 0.72, 0.042) },
       { x:  L * 0.075, pts: makeFacetedRing(L * 0.258, L * 0.267, W * 0.348, W * 0.336, 0, 0.72, 0.036) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations, { smooth: 3 }), mat1)));
 
-    // Seamless body-to-roof-rail arch: A-pillar -> curved roof rail -> fastback C-pillar + B-pillar
+    // Single continuous curved roof-rail arch (A-pillar -> roof rail -> fastback C-pillar) + flush B-pillar
     for (const sgn of [-1, 1]) {
-      const a0 = [L * 0.205, L * 0.164, sgn * W * 0.382];
+      const a0 = [L * 0.212, L * 0.156, sgn * W * 0.386];
       const a1 = [L * 0.072, L * 0.260, sgn * W * 0.340];
       const rMid = [-L * 0.025, L * 0.270, sgn * W * 0.348];
       const c1 = [-L * 0.195, L * 0.246, sgn * W * 0.340];
-      const c0 = [-L * 0.355, L * 0.176, sgn * W * 0.368];
-      addPillar(g, ...a0, ...a1, L * 0.0090, mat1, 0.08);
-      addPillar(g, ...a1, ...rMid, L * 0.0090, mat1, 0.06);
-      addPillar(g, ...rMid, ...c1, L * 0.0090, mat1, 0.06);
-      addPillar(g, ...c0, ...c1, L * 0.0125, mat1, 0.08);
+      const c0 = [-L * 0.362, L * 0.168, sgn * W * 0.370];
+      addSmoothArch(g, [a0, a1, rMid, c1, c0], L * 0.0095, mat1, 28);
       addPillar(g, -L * 0.045, L * 0.170, sgn * W * 0.402, -L * 0.045, L * 0.268, sgn * W * 0.348, L * 0.0070, mats.carbon, 0.06);
       // NASCAR roof flaps
       addBox(g, L * 0.055, L * 0.005, W * 0.11, mats.carbon, -L * 0.09, L * 0.281, sgn * W * 0.12);

@@ -13,6 +13,7 @@ import {
   addStandardWheels,
   addWheelArches,
   addPillar,
+  addSmoothArch,
 } from './cars3d-geom.js';
 
 export function registerGtParts() {
@@ -34,7 +35,7 @@ export function registerGtParts() {
       { x:  L * 0.395, pts: makeFacetedRing(L * 0.030, L * 0.122, W * 0.425, W * 0.375, 0, 0.75, 0.028) },
       { x:  L * 0.465, pts: makeFacetedRing(L * 0.032, L * 0.078, W * 0.355, W * 0.295, 0, 0.76, 0.020) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations, { smooth: 3 }), mat1)));
 
     // Subtle low-profile wheel arches + dark recessed wheel-well liners
     addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
@@ -140,7 +141,7 @@ export function registerGtParts() {
       { x:  L * 0.120, pts: makeFacetedRing(L * 0.156, L * 0.208, W * 0.388, W * 0.320, 0, 0.72, 0.030) },
       { x:  L * 0.190, pts: makeFacetedRing(L * 0.154, L * 0.162, W * 0.372, W * 0.328, 0, 0.74, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations), mats.glass)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations, { smooth: 3 }), mats.glass)));
 
     // Sculpted curved body-colored roof shell sitting flush over the glass top
     const roofStations = [
@@ -149,19 +150,16 @@ export function registerGtParts() {
       { x: -L * 0.040, pts: makeFacetedRing(L * 0.250, L * 0.259, W * 0.338, W * 0.325, 0, 0.72, 0.042) },
       { x:  L * 0.055, pts: makeFacetedRing(L * 0.242, L * 0.251, W * 0.332, W * 0.320, 0, 0.72, 0.036) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations, { smooth: 3 }), mat1)));
 
-    // Seamless body-to-roof-rail arch: A-pillar -> curved roof rail -> fastback C-pillar + B-pillar
+    // Single continuous curved roof-rail arch (A-pillar -> roof rail -> fastback C-pillar) + flush B-pillar
     for (const sgn of [-1, 1]) {
-      const a0 = [L * 0.185, L * 0.156, sgn * W * 0.372];
+      const a0 = [L * 0.192, L * 0.148, sgn * W * 0.375];
       const a1 = [L * 0.050, L * 0.244, sgn * W * 0.324];
       const rMid = [-L * 0.045, L * 0.252, sgn * W * 0.330];
       const c1 = [-L * 0.195, L * 0.226, sgn * W * 0.320];
-      const c0 = [-L * 0.345, L * 0.164, sgn * W * 0.348];
-      addPillar(g, ...a0, ...a1, L * 0.0085, mat1, 0.08);
-      addPillar(g, ...a1, ...rMid, L * 0.0085, mat1, 0.06);
-      addPillar(g, ...rMid, ...c1, L * 0.0085, mat1, 0.06);
-      addPillar(g, ...c0, ...c1, L * 0.0110, mat1, 0.08);
+      const c0 = [-L * 0.352, L * 0.156, sgn * W * 0.350];
+      addSmoothArch(g, [a0, a1, rMid, c1, c0], L * 0.0090, mat1, 28);
       addPillar(g, -L * 0.055, L * 0.160, sgn * W * 0.394, -L * 0.055, L * 0.250, sgn * W * 0.330, L * 0.0065, mats.carbon, 0.06);
     }
 
