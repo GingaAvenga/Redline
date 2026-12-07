@@ -619,10 +619,13 @@ export function makeView(cv) {
         const lf = R.veh ? R.veh.lf : R.L * 0.30;
         const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
         const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const mass = R.veh ? R.veh.mass : 800;
+        const fzNom = mass * 9.81 * 0.25;
         const anyLock = !!(c?.wheelLock?.[0] || c?.wheelLock?.[1]);
         for (let i = 0; i < 2; i++) {
           if (c?.cornerDmg?.[i]?.detached) continue;
           if (anyLock && !c.wheelLock[i]) continue;
+          if (c?.fz && (c.fz[i] || 0) < fzNom * 0.18) continue;
           const ly = i === 0 ? halfT : -halfT;
           const wx = wq.x + cosA * lf - sinA * ly;
           const wy = wq.y + sinA * lf + cosA * ly;
@@ -1001,6 +1004,7 @@ export function makeView(cv) {
     if (R && G) {
       if (carKind !== kind) { clearCars(); carKind = kind; }
       const u = G.hw, carW = R.W || R.L * 0.42;
+      const chance = rate => Math.random() < (1 - Math.exp(-rate * dt));
 
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
@@ -1082,51 +1086,77 @@ export function makeView(cv) {
         }
 
         // Live tire smoke, gravel dust, and fire FX
+        if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           const lf = R.veh ? R.veh.lf : R.L * 0.30;
           const lr = R.veh ? R.veh.lr : R.L * 0.30;
           const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
           const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
-          const peakA = R.alphaPeak || 0.14;
+          const mass = R.veh ? R.veh.mass : 800;
+          const fzNom = mass * 9.81 * 0.25;
+          const pSmokeThresh = mass * 12.0;
+          const pMarkThresh = mass * 18.0;
           const markW = Math.max(0.24, carW * 0.17);
           const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
           for (let i = 0; i < 4; i++) {
-            if (c.cornerDmg?.[i]?.detached) continue;
+            if (c.cornerDmg?.[i]?.detached) {
+              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+              continue;
+            }
+            const fz = c.fz ? (c.fz[i] || 0) : fzNom;
+            if (fz < fzNom * 0.18) {
+              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+              continue;
+            }
             const wx = wq.x + cosA * lx[i] - sinA * ly[i];
             const wy = wq.y + sinA * lx[i] + cosA * ly[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
             const locked = !!(c.wheelLock && c.wheelLock[i]);
-            const absAlpha = Math.abs((c.alpha && c.alpha[i]) || 0);
-            const slipExcess = absAlpha - peakA * 1.08;
-            const rearSpin = i >= 2 && (c.rearSat || 0) > 0.98 && (c.in?.thr || 0) > 0.4;
+            const spinning = !!(c.wheelSpin && c.wheelSpin[i]);
+            const slipP = (c.slipPower && c.slipPower[i]) || 0;
+            if (slipP > pSmokeThresh) {
+              entry.wheelSlipT[i] = Math.min(1, entry.wheelSlipT[i] + dt);
+            } else {
+              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+            }
             if (locked) {
               addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              if (Math.random() < 0.45) {
+              if (chance(28 * Math.min(1.4, fz / fzNom))) {
                 emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
               }
-            } else if (slipExcess > 0.025 || rearSpin) {
-              if (slipExcess > 0.04 || rearSpin) {
+            } else if (spinning && slipP > pSmokeThresh * 0.7) {
+              if (slipP > pSmokeThresh) {
                 addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
               }
-              const slipInt = Math.min(1, Math.max(0.25, slipExcess / 0.25));
-              if (Math.random() < 0.20 + 0.40 * slipInt) {
+              const spinInt = Math.min(1, slipP / (mass * 30));
+              if (chance(14 + 22 * spinInt)) {
+                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * spinInt), 0xebedf0, 0.45 + 0.15 * spinInt, 'smoke');
+              }
+            } else if (slipP > pSmokeThresh && entry.wheelSlipT[i] >= 0.06) {
+              if (slipP > pMarkThresh) {
+                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+              }
+              const slipInt = Math.min(1, (slipP - pSmokeThresh) / (mass * 35));
+              if (chance(10 + 24 * slipInt)) {
                 emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
               }
             }
           }
-          if (c.offTrack && Math.random() < 0.4) {
+          if (c.offTrack && chance(24)) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
           }
+        } else {
+          for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
         }
         if (entry.wheels && c.cornerDmg) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           for (let wi = 0; wi < entry.wheels.length; wi++) {
             const det = !!c.cornerDmg[wi]?.detached;
             entry.wheels[wi].visible = !det;
-            if (det && c.v > 3 && Math.random() < 0.65) {
+            if (det && c.v > 3 && chance(45)) {
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
               const sx = wq.x + cosA * lx - sinA * ly;
@@ -1136,8 +1166,8 @@ export function makeView(cv) {
           }
         }
         if (c.fire > 0) {
-          if (Math.random() < 0.6) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
-          if (c.fire > 0.25 && Math.random() < 0.7) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
+          if (chance(38)) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
+          if (c.fire > 0.25 && chance(45)) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
         }
       }
 

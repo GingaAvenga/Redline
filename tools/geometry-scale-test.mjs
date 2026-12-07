@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { TRACKS } from '../js/tracks.js';
-import { geo } from '../js/geometry.js';
+import { geo, lineDerivAt, signedKAt } from '../js/geometry.js';
 import { TIER } from '../js/data.js';
 import { playerStats, aiStats } from '../js/skills.js';
 import { newRace } from '../js/sim.js';
@@ -137,6 +137,37 @@ for (const t of Object.values(TRACKS)) {
       assert.ok(avgCn < 0.12, `${t.id} z${idx} avgCn=${avgCn.toFixed(3)} should be < 0.12`);
     }
   }
+}
+
+// Smooth minimum-curvature racing-line checks (no ringing, 0.82*hw apex use, finite derivatives)
+{
+  const countRevs = (line, eps) => {
+    let prev = 0, revs = 0;
+    for (let i = 0; i < line.length; i++) {
+      const diff = line[(i + 1) % line.length] - line[i];
+      if (Math.abs(diff) <= eps) continue;
+      const s = diff > 0 ? 1 : -1;
+      if (prev && s !== prev) revs++;
+      prev = s;
+    }
+    return revs;
+  };
+  const gDay = geo(TRACKS.daytona);
+  let maxStepDay = 0;
+  for (let i = 0; i < gDay.N; i++) maxStepDay = Math.max(maxStepDay, Math.abs(gDay.line[(i + 1) % gDay.N] - gDay.line[i]));
+  assert.ok(maxStepDay < 0.8, `Daytona max racing-line step ${maxStepDay.toFixed(3)}m should be < 0.8m`);
+  assert.ok(countRevs(gDay.line, 0.05) <= 12, `Daytona 5cm direction reversals (${countRevs(gDay.line, 0.05)}) should be <= 12`);
+
+  const gMon = geo(TRACKS.monaco);
+  let maxStepMon = 0;
+  for (let i = 0; i < gMon.N; i++) maxStepMon = Math.max(maxStepMon, Math.abs(gMon.line[(i + 1) % gMon.N] - gMon.line[i]));
+  assert.ok(maxStepMon < 2.2, `Monaco max racing-line step ${maxStepMon.toFixed(3)}m should be < 2.2m`);
+
+  const gMz = geo(TRACKS.monza);
+  let maxApexRatio = 0;
+  for (let i = 0; i < gMz.N; i++) maxApexRatio = Math.max(maxApexRatio, Math.abs(gMz.line[i]) / gMz.hw);
+  assert.ok(maxApexRatio >= 0.78 && maxApexRatio <= 0.821, `Monza apex ratio ${maxApexRatio.toFixed(3)} should be in [0.78, 0.821]`);
+  assert.ok(Number.isFinite(lineDerivAt(gMz, 100)) && Number.isFinite(signedKAt(gMz, 100)), 'lineDerivAt and signedKAt must be finite');
 }
 
 console.log('geometry-scale-test: all assertions passed');

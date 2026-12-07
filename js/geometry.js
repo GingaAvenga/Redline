@@ -8,6 +8,155 @@ const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radiu
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
+// Periodic box-constrained minimum-curvature racing line:
+// min_{|d|<=lim} 0.5 * sum[ (kc + D2*d)^2 + w1*(D1*d)^2 + w0*d^2 ]
+// Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + Primal-Dual Active Set.
+function solveRacingLine(ang, ds, hw, lim) {
+  const N = ang.length;
+  const rawKc = new Float64Array(N);
+  for (let i = 0; i < N; i++) rawKc[i] = wrapA(ang[(i + 1) % N] - ang[(i - 1 + N) % N]) / (2 * ds);
+
+  // Gaussian smooth kc (sigma = 2.0*hw) to strip C1 Catmull-Rom knot ripples while keeping real corners
+  const sigM = hw * 2.0;
+  const rad = Math.min(Math.floor((N - 1) / 2), Math.max(1, Math.round(sigM * 2.5 / ds)));
+  const kern = new Float64Array(2 * rad + 1);
+  let kSum = 0;
+  for (let j = -rad; j <= rad; j++) { const w = Math.exp(-0.5 * (j * ds / sigM) ** 2); kern[j + rad] = w; kSum += w; }
+  const kc = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    let s = 0;
+    for (let j = -rad; j <= rad; j++) s += rawKc[(i + j + N) % N] * kern[j + rad];
+    kc[i] = s / kSum;
+  }
+
+  // Overdamped regularization (w1^2 > 4*w0) guarantees purely real decay roots with zero straight-line ringing
+  const ell = hw * 3.2, w1 = 1 / (ell * ell), w0 = 0.22 * w1 * w1;
+  const invDs2 = 1 / (ds * ds), invDs4 = invDs2 * invDs2;
+  const g = new Float64Array(N);
+  for (let i = 0; i < N; i++) g[i] = (kc[(i - 1 + N) % N] - 2 * kc[i] + kc[(i + 1) % N]) * invDs2;
+  const h0 = 6 * invDs4 + 2 * w1 * invDs2 + w0;
+  const h1 = -4 * invDs4 - w1 * invDs2;
+  const h2 = invDs4;
+
+  const n = N - 2;
+  const state = new Int8Array(N);
+  const d = new Float64Array(N);
+  const D = new Float64Array(n), L1 = new Float64Array(n), L2 = new Float64Array(n);
+  const rhs = new Float64Array(N), y = new Float64Array(n);
+  const v0 = new Float64Array(n), v1 = new Float64Array(n), w0v = new Float64Array(n), w1v = new Float64Array(n);
+
+  const solveA = (b, out) => {
+    for (let i = 0; i < n; i++) {
+      let s = b[i];
+      if (i >= 1) s -= L1[i - 1] * out[i - 1];
+      if (i >= 2) s -= L2[i - 2] * out[i - 2];
+      out[i] = s;
+    }
+    for (let i = 0; i < n; i++) out[i] /= D[i];
+    for (let i = n - 1; i >= 0; i--) {
+      let s = out[i];
+      if (i + 1 < n) s -= L1[i] * out[i + 1];
+      if (i + 2 < n) s -= L2[i] * out[i + 2];
+      out[i] = s;
+    }
+  };
+
+  const solveFree = () => {
+    for (let i = 0; i < n; i++) {
+      const si = state[i];
+      let di = si ? 1 : h0;
+      if (!si) {
+        if (i >= 1 && !state[i - 1]) di -= L1[i - 1] * L1[i - 1] * D[i - 1];
+        if (i >= 2 && !state[i - 2]) di -= L2[i - 2] * L2[i - 2] * D[i - 2];
+      }
+      D[i] = di;
+      if (i + 1 < n) {
+        if (si || state[i + 1]) L1[i] = 0;
+        else {
+          let s1 = h1;
+          if (i >= 1 && !state[i - 1]) s1 -= L2[i - 1] * L1[i - 1] * D[i - 1];
+          L1[i] = s1 / di;
+        }
+      }
+      if (i + 2 < n) L2[i] = (si || state[i + 2]) ? 0 : h2 / di;
+    }
+    v0.fill(0); v1.fill(0);
+    const sn0 = state[n], sn1 = state[n + 1];
+    if (!sn0) {
+      if (!state[0]) v0[0] = h2;
+      if (!state[n - 2]) v0[n - 2] = h2;
+      if (!state[n - 1]) v0[n - 1] = h1;
+    }
+    if (!sn1) {
+      if (!state[0]) v1[0] = h1;
+      if (!state[1]) v1[1] = h2;
+      if (!state[n - 1]) v1[n - 1] = h2;
+    }
+    solveA(v0, w0v);
+    solveA(v1, w1v);
+    const s00 = (sn0 ? 1 : h0) - (v0[0] * w0v[0] + v0[n - 2] * w0v[n - 2] + v0[n - 1] * w0v[n - 1]);
+    const s01 = ((sn0 || sn1) ? 0 : h1) - (v0[0] * w1v[0] + v0[n - 2] * w1v[n - 2] + v0[n - 1] * w1v[n - 1]);
+    const s10 = ((sn0 || sn1) ? 0 : h1) - (v1[0] * w0v[0] + v1[1] * w0v[1] + v1[n - 1] * w0v[n - 1]);
+    const s11 = (sn1 ? 1 : h0) - (v1[0] * w1v[0] + v1[1] * w1v[1] + v1[n - 1] * w1v[n - 1]);
+    const det = s00 * s11 - s01 * s10;
+    const is00 = s11 / det, is01 = -s01 / det, is10 = -s10 / det, is11 = s00 / det;
+    for (let i = 0; i < N; i++) {
+      if (state[i]) rhs[i] = state[i] * lim;
+      else {
+        const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
+        rhs[i] = -g[i] - (state[i2] + state[j2]) * h2 * lim - (state[i1] + state[j1]) * h1 * lim;
+      }
+    }
+    solveA(rhs, y);
+    const r0 = rhs[n] - (v0[0] * y[0] + v0[n - 2] * y[n - 2] + v0[n - 1] * y[n - 1]);
+    const r1 = rhs[n + 1] - (v1[0] * y[0] + v1[1] * y[1] + v1[n - 1] * y[n - 1]);
+    const x0 = is00 * r0 + is01 * r1, x1 = is10 * r0 + is11 * r1;
+    for (let i = 0; i < n; i++) d[i] = y[i] - w0v[i] * x0 - w1v[i] * x1;
+    d[n] = x0; d[n + 1] = x1;
+  };
+
+  const cScale = 1 / h0;
+  const pdasStep = () => {
+    solveFree();
+    let changed = 0;
+    for (let i = 0; i < N; i++) {
+      const grad = h2 * (d[(i - 2 + N) % N] + d[(i + 2) % N]) + h1 * (d[(i - 1 + N) % N] + d[(i + 1) % N]) + h0 * d[i] + g[i];
+      const test = d[i] - cScale * grad;
+      const ns = test > lim + 1e-11 ? 1 : test < -lim - 1e-11 ? -1 : 0;
+      if (ns !== state[i]) { state[i] = ns; changed++; }
+    }
+    return changed;
+  };
+
+  let converged = false;
+  for (let it = 0; it < 16; it++) {
+    if (!pdasStep()) { converged = true; break; }
+  }
+  if (!converged) {
+    // Rare 2-cycle on a clamp edge: monotone projected SOR settles boundary, then exact active-set polish
+    for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+    for (let it = 0; it < 60; it++) {
+      let maxD = 0;
+      for (let i = 0; i < N; i++) {
+        const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
+        const target = -(h2 * (d[i2] + d[j2]) + h1 * (d[i1] + d[j1]) + g[i]) / h0;
+        const nv = d[i] + 1.35 * (target - d[i]);
+        const c = nv < -lim ? -lim : nv > lim ? lim : nv;
+        const diff = Math.abs(c - d[i]);
+        if (diff > maxD) maxD = diff;
+        d[i] = c;
+      }
+      if (maxD < 1e-6) break;
+    }
+    for (let i = 0; i < N; i++) state[i] = d[i] >= lim - 1e-6 ? 1 : d[i] <= -lim + 1e-6 ? -1 : 0;
+    for (let it = 0; it < 6; it++) {
+      if (!pdasStep()) { converged = true; break; }
+    }
+    if (!converged) for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+  }
+  return d;
+}
+
 export function geo(t) {
   if (cache[t.id]) return cache[t.id];
   const raw = trackPoints(t);
@@ -63,24 +212,14 @@ export function geo(t) {
     ang[i] = Math.atan2(cy[b] - cy[a], cx[b] - cx[a]); nx[i] = -Math.sin(ang[i]); ny[i] = Math.cos(ang[i]);
   }
 
-  // racing line: relax lateral offsets toward a minimum-curvature path within the track limits
-  const lim = hw * .66, line = new Float64Array(N);
-  const rx = new Float64Array(cx), ry = new Float64Array(cy);
-  for (let it = 0; it < 1200; it++) {
-    let maxDelta = 0;
-    for (let i = 0; i < N; i++) {
-      const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
-      const tx = (-rx[i2] + 4 * rx[i1] + 4 * rx[j1] - rx[j2]) / 6;
-      const ty = (-ry[i2] + 4 * ry[i1] + 4 * ry[j1] - ry[j2]) / 6;
-      const v = (tx - cx[i]) * nx[i] + (ty - cy[i]) * ny[i];
-      const nv = v < -lim ? -lim : v > lim ? lim : v;
-      const d = Math.abs(nv - line[i]);
-      if (d > maxDelta) maxDelta = d;
-      line[i] = nv;
-      rx[i] = cx[i] + nv * nx[i];
-      ry[i] = cy[i] + nv * ny[i];
-    }
-    if (maxDelta < 1e-4) break;
+  // racing line: periodic minimum-curvature QP within ±0.82 * hw
+  const lim = hw * 0.82;
+  const line = solveRacingLine(ang, ds, hw, lim);
+  const rx = new Float64Array(N), ry = new Float64Array(N), lineD1 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    rx[i] = cx[i] + line[i] * nx[i];
+    ry[i] = cy[i] + line[i] * ny[i];
+    lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
   }
   const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
 
@@ -265,12 +404,14 @@ export function geo(t) {
   }
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
 export const idx = (G, s) => seg(G, s)[0];
 export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (G.line[j] - G.line[i]) * f; }
+export function lineDerivAt(G, s) { const [i, j, f] = seg(G, s); return G.lineD1[i] + (G.lineD1[j] - G.lineD1[i]) * f; }
+export function signedKAt(G, s) { const [i, j, f] = seg(G, s); return G.signedK[i] + (G.signedK[j] - G.signedK[i]) * f; }
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
