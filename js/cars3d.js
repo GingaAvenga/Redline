@@ -324,11 +324,11 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   let numMat = makeNumberDecalMaterial(opts.num ?? 7, mat1.color);
 
   const METRICS = {
-    gt:    { rF: L * 0.070, rR: L * 0.072, wF: W * 0.135, wR: W * 0.155, xF: L * 0.305, xR: -L * 0.305, zWheel: W * 0.415 },
+    gt:    { rF: L * 0.068, rR: L * 0.070, wF: W * 0.135, wR: W * 0.155, xF: L * 0.295, xR: -L * 0.305, zWheel: W * 0.415 },
     proto: { rF: L * 0.068, rR: L * 0.072, wF: W * 0.145, wR: W * 0.165, xF: L * 0.315, xR: -L * 0.315, zWheel: W * 0.410 },
     hyper: { rF: L * 0.068, rR: L * 0.072, wF: W * 0.145, wR: W * 0.165, xF: L * 0.315, xR: -L * 0.315, zWheel: W * 0.410 },
-    stock: { rF: L * 0.072, rR: L * 0.074, wF: W * 0.140, wR: W * 0.150, xF: L * 0.300, xR: -L * 0.300, zWheel: W * 0.415 },
-    truck: { rF: L * 0.076, rR: L * 0.078, wF: W * 0.145, wR: W * 0.155, xF: L * 0.305, xR: -L * 0.305, zWheel: W * 0.415 },
+    stock: { rF: L * 0.070, rR: L * 0.072, wF: W * 0.140, wR: W * 0.150, xF: L * 0.295, xR: -L * 0.305, zWheel: W * 0.415 },
+    truck: { rF: L * 0.072, rR: L * 0.074, wF: W * 0.145, wR: W * 0.155, xF: L * 0.305, xR: -L * 0.310, zWheel: W * 0.415 },
   };
   const m = METRICS[kind] || METRICS.gt;
   const rF = m.rF;

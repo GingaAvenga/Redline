@@ -1,4 +1,4 @@
-// Procedural 3D service vehicles: GT safety car and trackside recovery tow truck.
+// Procedural 3D trackside service vehicles: GT safety car and recovery tow truck.
 import * as THREE from 'three';
 import { CAR } from './data.js';
 import {
@@ -10,15 +10,14 @@ import {
   addBox,
   addCyl,
   addStandardWheels,
+  addWheelArches,
 } from './cars3d-geom.js';
 
 export function buildSafetyCarRig(L, buildCarMesh) {
   const built = buildCarMesh('gt', L, 0xe8edf3, 0x0f172a, { num: 0 });
   const W = L * ((CAR.gt && CAR.gt.w) || 0.47);
-  const rF = L * 0.088;
   const carbonMat = makeStdMat(0x16191f, 0.42, 0.25);
   const redTrimMat = makeStdMat(0xe3261b, 0.35, 0.18);
-  const slateTrimMat = makeStdMat(0x0f172a, 0.38, 0.22);
   const ledMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
     emissive: 0xe0f2fe,
@@ -37,42 +36,30 @@ export function buildSafetyCarRig(L, buildCarMesh) {
     emissiveIntensity: 2.6,
     roughness: 0.2,
   });
-  const strobeRedMat = new THREE.MeshStandardMaterial({
-    color: 0xff2a2a,
-    emissive: 0xef4444,
-    emissiveIntensity: 2.4,
-    roughness: 0.2,
-  });
 
-  // Front carbon splitter trim & red accent lip aligned to lower GT proportions (rF = L * 0.088)
-  addBox(built.group, L * 0.085, L * 0.014, W * 1.04, carbonMat, L * 0.475, rF * 0.42, 0);
-  addBox(built.group, L * 0.055, L * 0.011, W * 0.98, redTrimMat, L * 0.445, rF * 0.56, 0);
+  // Red front splitter accent lip flush with GT nose
+  addBox(built.group, L * 0.036, L * 0.008, W * 0.86, redTrimMat, L * 0.456, L * 0.030, 0);
+
+  // Brighter LED DRL headlight bars
   for (const sgn of [-1, 1]) {
-    // Bright LED DRL headlights
-    addBox(built.group, L * 0.042, L * 0.024, W * 0.18, ledMat, L * 0.44, rF * 1.38, sgn * W * 0.33);
-    // Front dive planes
-    addBox(built.group, L * 0.055, L * 0.01, W * 0.11, carbonMat, L * 0.43, rF * 0.85, sgn * W * 0.47, 0, sgn * 0.18, 0);
+    addBox(built.group, L * 0.038, L * 0.012, W * 0.095, ledMat, L * 0.426, L * 0.105, sgn * W * 0.288, 0, sgn * -0.24, -0.26);
   }
 
-  // Livery roof & hood trim
-  addBox(built.group, L * 0.24, L * 0.008, W * 0.16, slateTrimMat, L * 0.26, rF * 1.72, 0);
-  addBox(built.group, L * 0.22, L * 0.009, W * 0.04, redTrimMat, L * 0.26, rF * 1.725, 0);
-  addBox(built.group, L * 0.18, L * 0.008, W * 0.22, slateTrimMat, -L * 0.03, rF * 2.86, 0);
+  // Sculpted aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar flush on curved GT roof
+  const pylonStations = [
+    { x: -L * 0.09, pts: makeFacetedRing(L * 0.254, L * 0.278, W * 0.22, W * 0.18, 0, 0.72, 0.03) },
+    { x: -L * 0.02, pts: makeFacetedRing(L * 0.258, L * 0.282, W * 0.24, W * 0.19, 0, 0.72, 0.03) },
+    { x:  L * 0.03, pts: makeFacetedRing(L * 0.252, L * 0.272, W * 0.20, W * 0.15, 0, 0.72, 0.02) },
+  ];
+  built.group.add(setShadow(new THREE.Mesh(buildLoftedHull(pylonStations), carbonMat)));
 
-  // Sculpted aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar
-  addBox(built.group, L * 0.075, L * 0.028, W * 0.32, carbonMat, -L * 0.04, rF * 3.04, 0);
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.07, L * 0.04, W * 0.54), beaconMat));
-  beacon.position.set(-L * 0.04, rF * 3.34, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.056, L * 0.030, W * 0.50), beaconMat));
+  beacon.position.set(-L * 0.03, L * 0.292, 0);
   built.group.add(beacon);
-  for (const sgn of [-1, 1]) {
-    addBox(built.group, L * 0.068, L * 0.038, W * 0.12, greenLedMat, -L * 0.04, rF * 3.34, sgn * W * 0.22);
-    addBox(built.group, L * 0.074, L * 0.042, W * 0.03, carbonMat, -L * 0.04, rF * 3.34, sgn * W * 0.28);
-  }
 
-  // Rear safety-car strobes & red wing endplate accents
   for (const sgn of [-1, 1]) {
-    addBox(built.group, L * 0.024, L * 0.022, W * 0.12, strobeRedMat, -L * 0.485, rF * 1.45, sgn * W * 0.28);
-    addBox(built.group, L * 0.022, L * 0.018, W * 0.08, beaconMat, -L * 0.485, rF * 1.45, sgn * W * 0.16);
+    addBox(built.group, L * 0.058, L * 0.026, W * 0.09, greenLedMat, -L * 0.03, L * 0.292, sgn * W * 0.21);
+    addBox(built.group, L * 0.018, L * 0.014, W * 0.075, beaconMat, -L * 0.458, L * 0.118, sgn * W * 0.18);
   }
 
   return {
@@ -106,74 +93,85 @@ export function buildTruckMesh(L) {
     roughness: 0.25,
   });
 
-  const r = L * 0.082;
-  const wh = addStandardWheels(group, L * 0.32, -L * 0.30, W * 0.42, r, r, W * 0.15, W * 0.17, {
+  const r = L * 0.076;
+  const xF = L * 0.305;
+  const xR = -L * 0.300;
+  const wh = addStandardWheels(group, xF, xR, W * 0.415, r, r, W * 0.145, W * 0.165, {
     spokes: 6,
     compound: 'gray',
   });
+  addWheelArches(group, xF, xR, W * 0.455, r, r, W * 0.048, matStripe, matBed);
 
-  // Lofted cab and sloped hood
-  const cabStations = [
-    { x: L * 0.05, pts: makeFacetedRing(r * 0.85, r * 2.55, W * 0.43, W * 0.39, 0, 0.78, 0.04) },
-    { x: L * 0.22, pts: makeFacetedRing(r * 0.85, r * 2.55, W * 0.44, W * 0.39, 0, 0.78, 0.04) },
-    { x: L * 0.28, pts: makeFacetedRing(r * 0.85, r * 2.42, W * 0.44, W * 0.38, 0, 0.76, 0.04) },
-    { x: L * 0.32, pts: makeFacetedRing(r * 0.85, r * 1.88, W * 0.43, W * 0.38, 0, 0.76, 0.03) },
-    { x: L * 0.47, pts: makeFacetedRing(r * 0.88, r * 1.66, W * 0.41, W * 0.36, 0, 0.74, 0.03) },
+  // Sculpted lower cab & sloped hood (tight front overhang)
+  const lowerStations = [
+    { x: L * 0.04, pts: makeFacetedRing(r * 0.55, L * 0.175, W * 0.44, W * 0.42, 0, 0.78, 0.02) },
+    { x: L * 0.22, pts: makeFacetedRing(r * 0.55, L * 0.172, W * 0.44, W * 0.42, 0, 0.78, 0.02) },
+    { x: L * 0.305, pts: makeFacetedRing(r * 0.58, L * 0.165, W * 0.36, W * 0.42, 0, 0.76, 0.02) },
+    { x: L * 0.42, pts: makeFacetedRing(r * 0.60, L * 0.152, W * 0.42, W * 0.39, 0, 0.76, 0.02) },
+    { x: L * 0.465, pts: makeFacetedRing(r * 0.62, L * 0.132, W * 0.39, W * 0.36, 0, 0.76, 0.015) },
   ];
-  const cabGeo = buildLoftedHull(cabStations, { capFront: true, capRear: true });
-  const cabMesh = setShadow(new THREE.Mesh(cabGeo, matCab));
-  group.add(cabMesh);
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations), matCab)));
 
-  // Dark rocker stripe along cab & hood
-  addBox(group, L * 0.42, L * 0.03, W * 0.89, matStripe, L * 0.26, r * 1.18, 0);
+  // Curved upper cab greenhouse + painted roof & pillars
+  const cabGlassStations = [
+    { x: L * 0.045, pts: makeFacetedRing(L * 0.170, L * 0.268, W * 0.405, W * 0.360, 0, 0.76, 0.020) },
+    { x: L * 0.145, pts: makeFacetedRing(L * 0.170, L * 0.276, W * 0.410, W * 0.362, 0, 0.74, 0.028) },
+    { x: L * 0.220, pts: makeFacetedRing(L * 0.170, L * 0.268, W * 0.405, W * 0.356, 0, 0.74, 0.024) },
+    { x: L * 0.285, pts: makeFacetedRing(L * 0.168, L * 0.178, W * 0.395, W * 0.362, 0, 0.76, 0.015) },
+  ];
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabGlassStations), matGlass)));
 
-  // Chrome front grille, bumper, and bull-bar
-  addBox(group, L * 0.025, L * 0.068, W * 0.62, matChrome, L * 0.475, r * 1.32, 0);
-  addBox(group, L * 0.05, L * 0.045, W * 0.90, matChrome, L * 0.485, r * 0.92, 0);
-  addBox(group, L * 0.03, L * 0.08, W * 0.68, matChrome, L * 0.505, r * 1.16, 0);
+  const cabRoofStations = [
+    { x: L * 0.040, pts: makeFacetedRing(L * 0.265, L * 0.280, W * 0.368, W * 0.356, 0, 0.76, 0.020) },
+    { x: L * 0.145, pts: makeFacetedRing(L * 0.274, L * 0.288, W * 0.372, W * 0.358, 0, 0.74, 0.028) },
+    { x: L * 0.222, pts: makeFacetedRing(L * 0.266, L * 0.278, W * 0.364, W * 0.352, 0, 0.74, 0.022) },
+  ];
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations), matCab)));
 
-  // Raked windshield & side windows
-  addBox(group, L * 0.09, L * 0.085, W * 0.74, matGlass, L * 0.29, r * 2.15, 0, 0, 0, -0.32);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.14, L * 0.075, W * 0.02, matGlass, L * 0.16, r * 2.12, sgn * W * 0.405);
-    // LED headlights
-    addBox(group, L * 0.03, L * 0.032, W * 0.15, headLed, L * 0.475, r * 1.32, sgn * W * 0.33);
-    // Side mirrors
-    addBox(group, L * 0.025, L * 0.055, L * 0.04, matStripe, L * 0.26, r * 2.02, sgn * W * 0.49);
-    addBox(group, L * 0.015, L * 0.015, W * 0.08, matChrome, L * 0.26, r * 1.98, sgn * W * 0.45);
-    // Twin chrome vertical exhaust stacks
-    addCyl(group, L * 0.016, L * 0.016, L * 0.26, 8, matChrome, L * 0.04, r * 2.1, sgn * W * 0.44);
+    addBox(group, L * 0.10, L * 0.016, W * 0.026, matCab, L * 0.25, L * 0.222, sgn * W * 0.378, sgn * 0.16, 0, -0.82);
+    addBox(group, L * 0.032, L * 0.105, W * 0.030, matCab, L * 0.055, L * 0.222, sgn * W * 0.382);
   }
 
-  // Detailed flatbed + headache rack + side toolboxes + rear taillights
-  addBox(group, L * 0.55, L * 0.065, W * 0.94, matBed, -L * 0.22, r * 1.08, 0);
-  addBox(group, L * 0.04, L * 0.17, W * 0.88, matStripe, L * 0.03, r * 1.85, 0);
-  addBox(group, L * 0.025, L * 0.025, W * 0.86, matChrome, L * 0.03, r * 2.45, 0);
+  // Dark hazard stripe along cab sides
+  addBox(group, L * 0.40, L * 0.022, W * 0.88, matStripe, L * 0.24, L * 0.115, 0);
+
+  // Compact chrome grille + bull-bar + LED headlights
+  addBox(group, L * 0.016, L * 0.058, W * 0.52, matChrome, L * 0.466, L * 0.105, 0);
+  addBox(group, L * 0.024, L * 0.040, W * 0.80, matChrome, L * 0.478, L * 0.072, 0);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.46, L * 0.06, L * 0.05, matStripe, -L * 0.22, r * 1.24, sgn * W * 0.44);
-    addBox(group, L * 0.02, L * 0.03, W * 0.14, tailRed, -L * 0.495, r * 1.08, sgn * W * 0.34);
+    addBox(group, L * 0.024, L * 0.026, W * 0.13, headLed, L * 0.464, L * 0.112, sgn * W * 0.31);
+    addCyl(group, L * 0.011, L * 0.011, L * 0.22, 8, matChrome, L * 0.02, L * 0.215, sgn * W * 0.44);
+    addBox(group, L * 0.024, L * 0.044, L * 0.032, matStripe, L * 0.24, L * 0.215, sgn * W * 0.455);
   }
 
-  // Amber roof lightbar
-  addBox(group, L * 0.075, L * 0.02, W * 0.64, matStripe, L * 0.14, r * 2.58, 0);
+  // Flatbed + headache rack + side toolboxes + tail lights
+  addBox(group, L * 0.50, L * 0.048, W * 0.90, matBed, -L * 0.21, L * 0.105, 0);
+  addBox(group, L * 0.034, L * 0.165, W * 0.84, matStripe, L * 0.025, L * 0.195, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.44, L * 0.055, W * 0.09, matStripe, -L * 0.20, L * 0.138, sgn * W * 0.405);
+    addBox(group, L * 0.020, L * 0.026, W * 0.12, tailRed, -L * 0.462, L * 0.108, sgn * W * 0.34);
+  }
+
+  // Amber roof lightbar (beacon)
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xff9500,
     emissive: 0xff8000,
     emissiveIntensity: 3.2,
     roughness: 0.22,
   });
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.07, L * 0.048, W * 0.60), beaconMat));
-  beacon.position.set(L * 0.14, r * 2.74, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.058, L * 0.036, W * 0.56), beaconMat));
+  beacon.position.set(L * 0.135, L * 0.306, 0);
   group.add(beacon);
 
-  // Articulated hydraulic wheel-lift tow boom / stinger + crossbar cradle
+  // Articulated hydraulic wheel-lift tow boom
   const boomPivot = new THREE.Group();
-  boomPivot.position.set(-L * 0.38, r * 1.25, 0);
-  addBox(boomPivot, L * 0.34, L * 0.055, W * 0.14, matBoom, -L * 0.14, 0, 0);
-  addBox(boomPivot, L * 0.06, L * 0.045, W * 0.62, matCab, -L * 0.32, -L * 0.01, 0);
+  boomPivot.position.set(-L * 0.36, L * 0.105, 0);
+  addBox(boomPivot, L * 0.32, L * 0.044, W * 0.13, matBoom, -L * 0.14, 0, 0);
+  addBox(boomPivot, L * 0.055, L * 0.038, W * 0.58, matCab, -L * 0.30, -L * 0.008, 0);
   group.add(boomPivot);
 
-  // Two high-vis recovery workers who exit the cab and hook up the tow strap manually
+  // Two high-vis recovery workers
   const workers = [];
   const vestMat = makeStdMat(0xff6b00, 0.7, 0.05);
   const pantMat = makeStdMat(0x1e242c, 0.85, 0.05);
@@ -196,7 +194,6 @@ export function buildTruckMesh(L) {
     for (const fw of wh.frontWheels) fw.rotation.y = steerRad;
     const working = tr.state === 'work';
     const p = tr.crewProg || 0;
-    // Hydraulic boom lowers to hitch the car during work, then lifts slightly while towing
     boomPivot.rotation.z = working ? 0.24 * Math.min(1, p * 2.2) : (tr.state === 'tow' ? 0.08 : -0.18);
     for (let wi = 0; wi < workers.length; wi++) {
       const w = workers[wi];

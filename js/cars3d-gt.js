@@ -17,75 +17,74 @@ import {
 export function registerGtParts() {
   const kind = 'gt';
 
-  // 1. Body: sculpted GT3/GT4 lofted hull, flared fenders, hood louvre, grille, headlights, mirrors, decals
+  // 1. Body: sculpted 9-station GT3/GT4 hull, tight overhangs, hood louvre, grille, headlights, mirrors, decals
   registerCarPart(kind, 'body', 'default', ctx => {
     const { L, W, m, mat1, mat2, numMat, mats } = ctx;
     const g = new THREE.Group();
 
     const bodyStations = [
-      { x: -L * 0.48, pts: makeFacetedRing(L * 0.042, L * 0.165, W * 0.41, W * 0.36, 0, 0.78, 0.03) },
-      { x: -L * 0.31, pts: makeFacetedRing(L * 0.032, L * 0.178, W * 0.34, W * 0.42, 0, 0.74, 0.04) },
-      { x: -L * 0.14, pts: makeFacetedRing(L * 0.026, L * 0.175, W * 0.45, W * 0.41, 0, 0.74, 0.04) },
-      { x:  L * 0.14, pts: makeFacetedRing(L * 0.026, L * 0.165, W * 0.45, W * 0.41, 0, 0.74, 0.04) },
-      { x:  L * 0.31, pts: makeFacetedRing(L * 0.032, L * 0.155, W * 0.34, W * 0.41, 0, 0.74, 0.04) },
-      { x:  L * 0.43, pts: makeFacetedRing(L * 0.032, L * 0.118, W * 0.42, W * 0.35, 0, 0.76, 0.03) },
-      { x:  L * 0.49, pts: makeFacetedRing(L * 0.036, L * 0.088, W * 0.34, W * 0.27, 0, 0.78, 0.02) },
+      { x: -L * 0.455, pts: makeFacetedRing(L * 0.044, L * 0.156, W * 0.405, W * 0.365, 0, 0.78, 0.025) },
+      { x: -L * 0.385, pts: makeFacetedRing(L * 0.032, L * 0.166, W * 0.445, W * 0.415, 0, 0.76, 0.030) },
+      { x: -L * 0.305, pts: makeFacetedRing(L * 0.030, L * 0.170, W * 0.355, W * 0.445, 0, 0.74, 0.035) },
+      { x: -L * 0.160, pts: makeFacetedRing(L * 0.026, L * 0.168, W * 0.455, W * 0.425, 0, 0.74, 0.032) },
+      { x:  L * 0.040, pts: makeFacetedRing(L * 0.026, L * 0.162, W * 0.452, W * 0.422, 0, 0.74, 0.030) },
+      { x:  L * 0.180, pts: makeFacetedRing(L * 0.028, L * 0.158, W * 0.452, W * 0.422, 0, 0.74, 0.032) },
+      { x:  L * 0.295, pts: makeFacetedRing(L * 0.030, L * 0.154, W * 0.355, W * 0.435, 0, 0.74, 0.035) },
+      { x:  L * 0.395, pts: makeFacetedRing(L * 0.030, L * 0.122, W * 0.425, W * 0.375, 0, 0.75, 0.028) },
+      { x:  L * 0.465, pts: makeFacetedRing(L * 0.032, L * 0.078, W * 0.355, W * 0.295, 0, 0.76, 0.020) },
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations), mat1)));
 
-    // Clean semicircular wheel arches + dark recessed wheel-well liners
-    addWheelArches(g, m.xF, m.xR, W * 0.46, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
+    // Subtle low-profile wheel arches + dark recessed wheel-well liners
+    addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
 
     for (const sgn of [-1, 1]) {
-      // Carbon side skirts
-      addBox(g, L * 0.42, L * 0.016, W * 0.045, mats.carbon, 0, L * 0.022, sgn * W * 0.465);
-
-      // Side brake cooling ducts behind front wheels
-      addBox(g, L * 0.09, L * 0.045, W * 0.025, mats.carbon, -L * 0.16, L * 0.095, sgn * W * 0.445);
-
-      // Aerodynamic GT side mirrors
-      addBox(g, L * 0.014, L * 0.014, W * 0.055, mats.carbon, L * 0.14, L * 0.185, sgn * W * 0.405, 0, 0, sgn * 0.18);
-      addBox(g, L * 0.034, L * 0.022, W * 0.048, mat2, L * 0.135, L * 0.194, sgn * W * 0.442);
+      // Carbon side skirts flush between wheel wells
+      addBox(g, L * 0.41, L * 0.014, W * 0.036, mats.carbon, -L * 0.005, L * 0.020, sgn * W * 0.458);
+      // Side brake/radiator duct
+      addBox(g, L * 0.085, L * 0.042, W * 0.020, mats.carbon, -L * 0.145, L * 0.092, sgn * W * 0.448);
+      // Aerodynamic GT side mirrors on door shoulder
+      addBox(g, L * 0.012, L * 0.012, W * 0.048, mats.carbon, L * 0.115, L * 0.172, sgn * W * 0.415, 0, 0, sgn * 0.15);
+      addBox(g, L * 0.030, L * 0.018, W * 0.044, mat2, L * 0.110, L * 0.180, sgn * W * 0.448);
+      // Crisp lower body livery accent stripe
+      addBox(g, L * 0.46, L * 0.012, W * 0.010, mat2, -L * 0.01, L * 0.112, sgn * W * 0.448);
     }
 
-    // Vented hood louvre
-    addBox(g, L * 0.11, L * 0.008, W * 0.24, mats.carbon, L * 0.30, L * 0.153, 0, 0, 0, -0.14);
+    // Vented hood louvre recessed into hood slope
+    addBox(g, L * 0.095, L * 0.006, W * 0.24, mats.carbon, L * 0.285, L * 0.152, 0, 0, 0, -0.14);
     for (let i = -1; i <= 1; i++) {
-      addBox(g, L * 0.014, L * 0.009, W * 0.22, mats.carbon, L * (0.27 + i * 0.03), L * 0.158 - i * 0.004, 0, 0, 0, -0.28);
+      addBox(g, L * 0.012, L * 0.007, W * 0.22, mats.carbon, L * (0.26 + i * 0.026), L * 0.155 - i * 0.0035, 0, 0, 0, -0.26);
     }
 
-    // Front radiator grille intake
-    addBox(g, L * 0.024, L * 0.044, W * 0.38, mats.carbon, L * 0.486, L * 0.058, 0);
+    // Flush front radiator grille intake
+    addBox(g, L * 0.020, L * 0.036, W * 0.42, mats.carbon, L * 0.460, L * 0.052, 0);
 
-    // LED headlight housings
+    // Flush swept LED headlight housings
     const headMat = makeStdMat(0xeef6ff, 0.15, 0.2, { emissive: 0xdbeeff, emissiveIntensity: 1.6 });
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.035, L * 0.024, W * 0.095, mats.carbon, L * 0.455, L * 0.098, sgn * W * 0.275, 0, sgn * -0.22, -0.18);
-      addBox(g, L * 0.020, L * 0.012, W * 0.080, headMat, L * 0.468, L * 0.098, sgn * W * 0.278, 0, sgn * -0.22, -0.18);
+      addBox(g, L * 0.048, L * 0.018, W * 0.105, mats.carbon, L * 0.415, L * 0.102, sgn * W * 0.285, 0, sgn * -0.24, -0.26);
+      addBox(g, L * 0.036, L * 0.010, W * 0.090, headMat, L * 0.424, L * 0.104, sgn * W * 0.288, 0, sgn * -0.24, -0.26);
     }
 
-    // Livery accent stripes
-    addBox(g, L * 0.34, L * 0.004, W * 0.075, mat2, L * 0.30, L * 0.152, 0, 0, 0, -0.14);
-    for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.56, L * 0.014, W * 0.012, mat2, -L * 0.04, L * 0.118, sgn * W * 0.445);
-    }
+    // Center hood accent stripe
+    addBox(g, L * 0.26, L * 0.004, W * 0.072, mat2, L * 0.30, L * 0.150, 0, 0, 0, -0.15);
 
     // Hood number decal
-    const hoodNumGeo = new THREE.PlaneGeometry(L * 0.095, L * 0.095);
+    const hoodNumGeo = new THREE.PlaneGeometry(L * 0.088, L * 0.088);
     hoodNumGeo.rotateX(-Math.PI / 2);
     hoodNumGeo.rotateY(Math.PI / 2);
     const hoodNum = new THREE.Mesh(hoodNumGeo, numMat);
-    hoodNum.position.set(L * 0.38, L * 0.138, 0);
-    hoodNum.rotation.z = -0.22;
+    hoodNum.position.set(L * 0.355, L * 0.136, 0);
+    hoodNum.rotation.z = -0.26;
     hoodNum.userData.numDecal = true;
     g.add(hoodNum);
 
     // Side door number decals
     for (const sgn of [-1, 1]) {
-      const doorNumGeo = new THREE.PlaneGeometry(L * 0.105, L * 0.105);
-      if (sgn > 0) doorNumGeo.rotateY(Math.PI);
+      const doorNumGeo = new THREE.PlaneGeometry(L * 0.095, L * 0.078);
+      if (sgn < 0) doorNumGeo.rotateY(Math.PI);
       const doorNum = new THREE.Mesh(doorNumGeo, numMat);
-      doorNum.position.set(-L * 0.02, L * 0.105, sgn * W * 0.442);
+      doorNum.position.set(L * 0.01, L * 0.105, sgn * (W * 0.452));
       doorNum.userData.numDecal = true;
       g.add(doorNum);
     }
@@ -93,35 +92,31 @@ export function registerGtParts() {
     return g;
   });
 
-  // 2. Splitter: articulated frontBumperPivot with carbon splitter blade, dive planes, and struts
+  // 2. Splitter: flush integrated carbon front splitter + subtle dive planes (skews/detaches under frontAeroLoss)
   registerCarPart(kind, 'splitter', 'default', ctx => {
-    const { L, W, m, mat2, mats } = ctx;
+    const { L, W, m, mats } = ctx;
     const g = new THREE.Group();
 
     const frontBumperPivot = new THREE.Group();
-    frontBumperPivot.position.set(L * 0.47, m.rF * 0.34, 0);
+    frontBumperPivot.position.set(L * 0.445, m.rF * 0.36, 0);
 
-    // Sculpted carbon front splitter blade
     const bladePts = [
-      [-L * 0.04, -W * 0.44],
-      [ L * 0.045, -W * 0.41],
-      [ L * 0.068, -W * 0.24],
-      [ L * 0.072,  0],
-      [ L * 0.068,  W * 0.24],
-      [ L * 0.045,  W * 0.41],
-      [-L * 0.04,  W * 0.44],
+      [-L * 0.040, -W * 0.445],
+      [ L * 0.032, -W * 0.420],
+      [ L * 0.044, -W * 0.260],
+      [ L * 0.044,  W * 0.260],
+      [ L * 0.032,  W * 0.420],
+      [-L * 0.040,  W * 0.445],
     ];
-    const bladeGeo = buildExtrudedPlateGeo(bladePts, L * 0.008, L * 0.001);
+    const bladeGeo = buildExtrudedPlateGeo(bladePts, L * 0.007, 0);
     bladeGeo.rotateX(Math.PI / 2);
     const blade = setShadow(new THREE.Mesh(bladeGeo, mats.carbon));
-    blade.position.set(0, -L * 0.006, 0);
+    blade.position.set(0, -L * 0.004, 0);
     frontBumperPivot.add(blade);
 
-    // Twin corner dive planes / canards + splitter support struts
     for (const sgn of [-1, 1]) {
-      addBox(frontBumperPivot, L * 0.048, L * 0.006, W * 0.075, mats.carbon, L * 0.015, L * 0.028, sgn * W * 0.415, sgn * 0.18, sgn * -0.20, -0.18);
-      addBox(frontBumperPivot, L * 0.008, L * 0.008, W * 0.075, mat2, L * 0.046, -L * 0.002, sgn * W * 0.35);
-      addCyl(frontBumperPivot, L * 0.0035, L * 0.0035, L * 0.042, 6, mats.titanium, L * 0.040, L * 0.016, sgn * W * 0.15, 0, 0, -0.22);
+      addBox(frontBumperPivot, L * 0.042, L * 0.006, W * 0.045, mats.carbon, -L * 0.005, L * 0.030, sgn * W * 0.425, sgn * -0.18, sgn * -0.18, -0.15);
+      addCyl(frontBumperPivot, L * 0.003, L * 0.003, L * 0.032, 6, mats.titanium, L * 0.014, L * 0.014, sgn * W * 0.20, 0, 0, -0.12);
     }
 
     g.userData.frontBumperPivot = frontBumperPivot;
@@ -129,78 +124,73 @@ export function registerGtParts() {
     return g;
   });
 
-  // 3. Cockpit: raked lofted greenhouse canopy, painted roof cap, A/B/C pillars, rollcage & driver silhouette
+  // 3. Cockpit: smooth 7-station curved fastback greenhouse + sculpted painted roof shell & A/C pillars
   registerCarPart(kind, 'cockpit', 'default', ctx => {
-    const { L, W, mat1, mats } = ctx;
+    const { L, W, mat1, mat2, mats } = ctx;
     const g = new THREE.Group();
 
+    // Smooth curved fastback glass canopy (7 stations, gentle tumblehome, no sharp trapezoid corners)
     const canopyStations = [
-      { x: -L * 0.30, pts: makeFacetedRing(L * 0.162, L * 0.205, W * 0.31, W * 0.22, 0, 0.72, 0.03) },
-      { x: -L * 0.14, pts: makeFacetedRing(L * 0.165, L * 0.268, W * 0.34, W * 0.25, 0, 0.72, 0.04) },
-      { x:  L * 0.04, pts: makeFacetedRing(L * 0.162, L * 0.268, W * 0.34, W * 0.25, 0, 0.72, 0.04) },
-      { x:  L * 0.21, pts: makeFacetedRing(L * 0.152, L * 0.178, W * 0.32, W * 0.26, 0, 0.74, 0.03) },
+      { x: -L * 0.350, pts: makeFacetedRing(L * 0.160, L * 0.172, W * 0.345, W * 0.310, 0, 0.72, 0.020) },
+      { x: -L * 0.255, pts: makeFacetedRing(L * 0.162, L * 0.214, W * 0.382, W * 0.320, 0, 0.70, 0.032) },
+      { x: -L * 0.155, pts: makeFacetedRing(L * 0.162, L * 0.242, W * 0.395, W * 0.328, 0, 0.70, 0.042) },
+      { x: -L * 0.045, pts: makeFacetedRing(L * 0.160, L * 0.252, W * 0.398, W * 0.332, 0, 0.70, 0.045) },
+      { x:  L * 0.050, pts: makeFacetedRing(L * 0.158, L * 0.244, W * 0.395, W * 0.326, 0, 0.70, 0.042) },
+      { x:  L * 0.120, pts: makeFacetedRing(L * 0.156, L * 0.208, W * 0.388, W * 0.320, 0, 0.72, 0.030) },
+      { x:  L * 0.190, pts: makeFacetedRing(L * 0.154, L * 0.162, W * 0.372, W * 0.328, 0, 0.74, 0.018) },
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations), mats.glass)));
 
-    // Painted roof cap
-    const roofCap = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.19, L * 0.014, W * 0.44), mat1));
-    roofCap.position.set(-L * 0.05, L * 0.266, 0);
-    g.add(roofCap);
+    // Sculpted curved body-colored roof shell sitting flush over the glass top
+    const roofStations = [
+      { x: -L * 0.220, pts: makeFacetedRing(L * 0.218, L * 0.226, W * 0.325, W * 0.315, 0, 0.72, 0.025) },
+      { x: -L * 0.140, pts: makeFacetedRing(L * 0.241, L * 0.250, W * 0.334, W * 0.322, 0, 0.72, 0.038) },
+      { x: -L * 0.040, pts: makeFacetedRing(L * 0.250, L * 0.259, W * 0.338, W * 0.325, 0, 0.72, 0.042) },
+      { x:  L * 0.055, pts: makeFacetedRing(L * 0.242, L * 0.251, W * 0.332, W * 0.320, 0, 0.72, 0.036) },
+    ];
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // A/B/C pillars
+    // Body-colored A-pillars, B-pillars, and sculpted fastback C-pillars framing the glass
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.17, L * 0.016, W * 0.022, mats.carbon, L * 0.125, L * 0.218, sgn * W * 0.265, 0, 0, -0.52);
-      addBox(g, L * 0.024, L * 0.095, W * 0.020, mats.carbon, -L * 0.06, L * 0.215, sgn * W * 0.285);
-      addBox(g, L * 0.16, L * 0.018, W * 0.024, mats.carbon, -L * 0.22, L * 0.232, sgn * W * 0.255, 0, 0, 0.36);
+      addBox(g, L * 0.155, L * 0.014, W * 0.024, mat1, L * 0.118, L * 0.206, sgn * W * 0.354, sgn * 0.22, 0, -0.58);
+      addBox(g, L * 0.016, L * 0.088, W * 0.018, mats.carbon, -L * 0.060, L * 0.208, sgn * W * 0.362, sgn * 0.24, 0, 0);
+      addBox(g, L * 0.165, L * 0.024, W * 0.040, mat1, -L * 0.255, L * 0.204, sgn * W * 0.348, sgn * 0.22, 0, 0.34);
     }
 
-    // Visible interior rollcage & driver helmet silhouette
-    const cageMat = mats.titanium;
-    for (const sgn of [-1, 1]) {
-      addCyl(g, L * 0.005, L * 0.005, L * 0.09, 6, cageMat, -L * 0.08, L * 0.21, sgn * W * 0.16);
-    }
-    addCyl(g, L * 0.005, L * 0.005, W * 0.32, 6, cageMat, -L * 0.08, L * 0.25, 0, Math.PI / 2, 0, 0);
-    const helmet = new THREE.Mesh(new THREE.SphereGeometry(L * 0.032, 10, 8), mats.carbon);
-    helmet.position.set(-L * 0.04, L * 0.205, 0);
-    g.add(helmet);
+    // Center roof accent stripe
+    addBox(g, L * 0.22, L * 0.004, W * 0.068, mat2, -L * 0.06, L * 0.264, 0);
 
     return g;
   });
 
-  // 4. Rear Wing: swan-neck carbon uprights, cambered airfoil blade, shaped endplates with mat2 accent
+  // 4. Rear Wing: swan-neck carbon uprights, cambered airfoil blade, and shaped endplates
   registerCarPart(kind, 'rearWing', 'default', ctx => {
     const { L, W, mat2, mats } = ctx;
     const g = new THREE.Group();
 
-    const wingX = -L * 0.485;
-    const wingY = L * 0.285;
+    const wingX = -L * 0.435;
+    const wingY = L * 0.232;
 
-    // Swan-neck carbon uprights
-    for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.045, L * 0.135, W * 0.016, mats.carbon, -L * 0.445, L * 0.225, sgn * W * 0.155, 0, 0, 0.22);
-      addBox(g, L * 0.065, L * 0.016, W * 0.016, mats.carbon, -L * 0.465, L * 0.292, sgn * W * 0.155);
-    }
-
-    // Cambered airfoil blade
-    const bladeGeo = buildWingBladeGeo(W * 0.88, L * 0.095, L * 0.085, L * 0.014, 0, 0.08, 0.12, 0);
+    const bladeGeo = buildWingBladeGeo(W * 0.88, L * 0.082, L * 0.078, L * 0.012, 0, 0.09, 0.12, 0);
     const blade = setShadow(new THREE.Mesh(bladeGeo, mats.carbon));
     blade.position.set(wingX, wingY, 0);
     g.add(blade);
 
-    // Shaped endplates with mat2 accent
-    const epPts = [
-      [-L * 0.06, -L * 0.055],
-      [ L * 0.06, -L * 0.035],
-      [ L * 0.06,  L * 0.032],
-      [-L * 0.06,  L * 0.038],
-    ];
     for (const sgn of [-1, 1]) {
-      const epGeo = buildExtrudedPlateGeo(epPts, W * 0.010, 0);
-      const ep = setShadow(new THREE.Mesh(epGeo, mats.carbon));
-      ep.position.set(wingX, wingY - L * 0.006, sgn * W * 0.44 - (sgn > 0 ? W * 0.010 : 0));
-      g.add(ep);
+      addBox(g, L * 0.052, L * 0.072, W * 0.012, mats.carbon, wingX + L * 0.018, wingY - L * 0.042, sgn * W * 0.175, 0, 0, -0.14);
+      addBox(g, L * 0.045, L * 0.012, W * 0.012, mats.carbon, wingX + L * 0.004, wingY + L * 0.008, sgn * W * 0.175);
 
-      addBox(g, L * 0.085, L * 0.012, W * 0.014, mat2, wingX, wingY + L * 0.016, sgn * W * 0.442);
+      const epPts = [
+        [-L * 0.055, -L * 0.028],
+        [ L * 0.052, -L * 0.018],
+        [ L * 0.045,  L * 0.036],
+        [-L * 0.055,  L * 0.044],
+      ];
+      const epGeo = buildExtrudedPlateGeo(epPts, W * 0.009, 0);
+      const ep = setShadow(new THREE.Mesh(epGeo, mats.carbon));
+      ep.position.set(wingX, wingY - L * 0.005, sgn * W * 0.44 - (sgn > 0 ? W * 0.009 : 0));
+      g.add(ep);
+      addBox(g, L * 0.082, L * 0.011, W * 0.004, mat2, wingX - L * 0.004, wingY + L * 0.018, sgn * (W * 0.446));
     }
 
     return g;
@@ -211,23 +201,18 @@ export function registerGtParts() {
     const { L, W, mats } = ctx;
     const g = new THREE.Group();
 
-    // Diffuser tray
-    addBox(g, L * 0.12, L * 0.018, W * 0.62, mats.carbon, -L * 0.445, L * 0.034, 0, 0, 0, -0.18);
-
-    // Vertical strakes
-    for (const zFrac of [-0.24, -0.12, 0, 0.12, 0.24]) {
-      addBox(g, L * 0.11, L * 0.042, W * 0.012, mats.carbon, -L * 0.45, L * 0.044, W * zFrac, 0, 0, -0.12);
+    addBox(g, L * 0.11, L * 0.032, W * 0.72, mats.carbon, -L * 0.415, L * 0.036, 0, 0, 0, 0.15);
+    for (const frac of [-0.30, -0.10, 0.10, 0.30]) {
+      addBox(g, L * 0.10, L * 0.034, W * 0.011, mats.carbon, -L * 0.425, L * 0.032, W * frac);
     }
-
-    // Twin exhaust tips
     for (const sgn of [-1, 1]) {
-      addCyl(g, L * 0.016, L * 0.016, L * 0.055, 10, mats.exhaust, -L * 0.485, L * 0.052, sgn * W * 0.145, 0, 0, Math.PI / 2);
+      addCyl(g, L * 0.013, L * 0.013, L * 0.050, 10, mats.exhaust, -L * 0.455, L * 0.056, sgn * W * 0.21, 0, 0, Math.PI / 2);
     }
 
     return g;
   });
 
-  // 6. Wheels
+  // 6. Wheels: standard GT slicks
   registerCarPart(kind, 'wheels', 'default', ctx => {
     const { m, mat2 } = ctx;
     const g = new THREE.Group();

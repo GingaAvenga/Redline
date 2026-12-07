@@ -742,17 +742,17 @@ export function addWheelArches(group, xF, xR, zOuter, rF, rR, archThick, archMat
     { x: xR, r: rR, sgn: -1 },
   ];
   for (const c of corners) {
-    // Dark faceted recessed wheel-well cavity inboard of the tire
-    const wellGeo = new THREE.CylinderGeometry(c.r * 1.12, c.r * 1.12, archThick * 1.1, 10);
+    // Dark recessed wheel-well cavity inboard of the tire
+    const wellGeo = new THREE.CylinderGeometry(c.r * 1.09, c.r * 1.09, archThick * 1.15, 14);
     wellGeo.rotateX(Math.PI / 2);
     const well = new THREE.Mesh(wellGeo, linerMat);
-    well.position.set(c.x, c.r * 1.0, c.sgn * (zOuter - archThick * 0.90));
+    well.position.set(c.x, c.r * 0.98, c.sgn * (zOuter - archThick * 0.92));
     group.add(well);
 
-    // Crisp faceted angular fender-arch flare (matches open-wheel faceted style, no smooth torus)
-    const rIn = c.r * 1.08;
-    const rOut = c.r * 1.28;
-    const segs = 6;
+    // Subtle low-profile fender arch lip hugging the tire (never pokes above hood line)
+    const rIn = c.r * 1.05;
+    const rOut = c.r * 1.16;
+    const segs = 8;
     const pts = [];
     for (let i = 0; i <= segs; i++) {
       const a = (i / segs) * Math.PI;
@@ -762,9 +762,9 @@ export function addWheelArches(group, xF, xR, zOuter, rF, rR, archThick, archMat
       const a = (i / segs) * Math.PI;
       pts.push([Math.cos(a) * rIn, Math.sin(a) * rIn]);
     }
-    const archGeo = buildExtrudedPlateGeo(pts, archThick * 0.42, 0);
+    const archGeo = buildExtrudedPlateGeo(pts, archThick * 0.26, 0);
     const arch = setShadow(new THREE.Mesh(archGeo, archMat));
-    arch.position.set(c.x, c.r * 0.98, c.sgn * (zOuter - archThick * 0.18));
+    arch.position.set(c.x, c.r * 0.96, c.sgn * (zOuter - archThick * 0.14));
     group.add(arch);
   }
 }
