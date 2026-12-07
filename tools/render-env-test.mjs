@@ -213,18 +213,28 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(calls.length > 5, `${kind} should emit drawing commands`);
 }
 
-// 6. computeShadowFrustum keeps snapped center within 1 texel across pans & zoom tiers
+// 6. computeShadowFrustum keeps snapped center within 1 texel across pans, large coords (±1000m), & zoom tiers
 {
   const sLen = Math.hypot(0.65, 0.82, 0.76);
   const sunDir = { x: 0.65 / sLen, y: 0.82 / sLen, z: 0.76 / sLen };
+  const unnormSunDir = { x: 0.65, y: 0.82, z: 0.76 };
   const elev = (52 * Math.PI) / 180;
-  for (const [tx, tz] of [[0, 0], [65, 65], [-70, 55]]) {
-    for (const hw of [6, 18, 42, 90]) {
-      const sh = computeShadowFrustum(tx, tz, hw, hw * 0.65, sunDir, elev, 0, 2048);
-      assert.ok([18, 36, 72, 136].includes(sh.extent), 'extent must belong to discrete tiers');
-      assert.ok(Math.hypot(sh.snapX - tx, sh.snapY, sh.snapZ - tz) <= sh.texelSize * 1.05, 'snapped shadow center must stay within 1 texel of target');
-      assert.ok(sh.normalBias <= 0.022 && sh.normalBias >= 0.006, 'normalBias must stay bounded');
-      assert.ok(sh.radius >= 1.4 && sh.radius <= 3.2, 'shadow radius must stay bounded');
+  for (const [tx, tz] of [[0, 0], [65, 65], [-70, 55], [1000, -1000], [-1000, 1000]]) {
+    for (const hw of [4, 18, 42, 90]) {
+      const sh = computeShadowFrustum(tx, tz, hw, hw * 0.65, tx === 1000 ? unnormSunDir : sunDir, elev, 0, 2048, 0);
+      assert.ok([10, 18, 36, 72, 136].includes(sh.extent), `extent must belong to discrete tiers, got ${sh.extent}`);
+      assert.ok(Math.hypot(sh.snapX - tx, sh.snapY, sh.snapZ - tz) <= sh.texelSize * 1.05, `snapped shadow center at (${tx},${tz}) must stay within 1 texel of target`);
+      assert.ok(Math.abs(sh.snapY) <= sh.texelSize * 1.05, `snapY at (${tx},${tz}) must stay near y=0, got ${sh.snapY}`);
+      // Verify y=0 ground corners and y=2 car top at ±extent stay strictly inside [near, far]
+      const sunX = sh.snapX + sunDir.x * sh.sunDist;
+      const sunY = sh.snapY + sunDir.y * sh.sunDist;
+      const sunZ = sh.snapZ + sunDir.z * sh.sunDist;
+      for (const [ox, oy, oz] of [[0, 0, 0], [0, 2, 0], [sh.extent * 0.7, 0, sh.extent * 0.7], [-sh.extent * 0.7, 0, -sh.extent * 0.7]]) {
+        const depth = (sunX - (tx + ox)) * sunDir.x + (sunY - oy) * sunDir.y + (sunZ - (tz + oz)) * sunDir.z;
+        assert.ok(depth > sh.near && depth < sh.far, `point depth ${depth.toFixed(1)} must be inside [${sh.near.toFixed(1)}, ${sh.far.toFixed(1)}] at (${tx},${tz})`);
+      }
+      assert.ok(sh.normalBias <= 0.015 && sh.normalBias >= 0.0025, 'normalBias must stay bounded');
+      assert.ok(sh.radius >= 1.1 && sh.radius <= 2.2, 'shadow radius must stay bounded');
     }
   }
   const sh1 = computeShadowFrustum(10, -20, 20, 14, sunDir, elev, 36, 2048);

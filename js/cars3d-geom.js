@@ -617,12 +617,12 @@ function buildWheelAssembly(opts) {
   // 2. Sidewall compound ring discs (outer & inner)
   const swMat = assets.sidewallMats[compound] || assets.sidewallMats.red;
   const swGeoOuter = new THREE.RingGeometry(rRim * 1.01, r * 0.88, 24);
-  const swOuter = new THREE.Mesh(swGeoOuter, swMat);
+  const swOuter = setShadow(new THREE.Mesh(swGeoOuter, swMat), false, true);
   swOuter.position.z = sideSign * (hw * 1.008);
   if (sideSign < 0) swOuter.rotation.y = Math.PI;
   spinGroup.add(swOuter);
 
-  const swInner = new THREE.Mesh(swGeoOuter.clone(), swMat);
+  const swInner = setShadow(new THREE.Mesh(swGeoOuter.clone(), swMat), false, true);
   swInner.position.z = -sideSign * (hw * 1.008);
   if (sideSign > 0) swInner.rotation.y = Math.PI;
   spinGroup.add(swInner);
@@ -630,7 +630,7 @@ function buildWheelAssembly(opts) {
   // 3. Sealed rim barrel, solid inner wheel dish & outer/inner lips (zero see-through)
   const rimBarrelGeo = new THREE.CylinderGeometry(rRim, rRim, w * 0.96, 18, 1, true);
   rimBarrelGeo.rotateX(Math.PI / 2);
-  const rimBarrel = new THREE.Mesh(rimBarrelGeo, mats.rimDark);
+  const rimBarrel = setShadow(new THREE.Mesh(rimBarrelGeo, mats.rimDark), true, true);
   spinGroup.add(rimBarrel);
 
   // Solid recessed inner wheel drum/backplate behind the brake rotor

@@ -439,9 +439,9 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-const SHADOW_TIERS = [18, 36, 72, 136];
+export const SHADOW_TIERS = [10, 18, 36, 72, 136];
 
-export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048) {
+export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048, targetY = 0) {
   const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;
   let extent = SHADOW_TIERS[SHADOW_TIERS.length - 1];
   if (prevExtent > 0 && needed <= prevExtent * 0.96 && needed >= prevExtent * 0.42) {
@@ -453,29 +453,39 @@ export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ele
   }
   const texelSize = (extent * 2) / mapSize;
 
+  // Normalize sunDir defensively so light-space projection never drifts in Y at large coordinates
+  const dLen = Math.hypot(sunDir.x, sunDir.y, sunDir.z) || 1;
+  const dx = sunDir.x / dLen, dy = sunDir.y / dLen, dz = sunDir.z / dLen;
+
   // Orthonormal basis around sunDir
-  const rLen = Math.hypot(sunDir.x, sunDir.z) || 1;
-  const rxAxis = -sunDir.z / rLen, rzAxis = sunDir.x / rLen;
+  const rLen = Math.hypot(dx, dz) || 1;
+  const rxAxis = -dz / rLen, rzAxis = dx / rLen;
   // sunUp = sunDir x sunRight
-  const ux = sunDir.y * rzAxis;
-  const uy = sunDir.z * rxAxis - sunDir.x * rzAxis;
-  const uz = -sunDir.y * rxAxis;
+  const ux = dy * rzAxis;
+  const uy = dz * rxAxis - dx * rzAxis;
+  const uz = -dy * rxAxis;
   const uLen = Math.hypot(ux, uy, uz) || 1;
   const uxAxis = ux / uLen, uyAxis = uy / uLen, uzAxis = uz / uLen;
 
   const rx = Math.round((targetX * rxAxis + targetZ * rzAxis) / texelSize) * texelSize;
-  const ry = Math.round((targetX * uxAxis + targetZ * uzAxis) / texelSize) * texelSize;
-  const rz = targetX * sunDir.x + targetZ * sunDir.z;
+  const ry = Math.round((targetX * uxAxis + targetY * uyAxis + targetZ * uzAxis) / texelSize) * texelSize;
+  const rz = targetX * dx + targetY * dy + targetZ * dz;
 
-  const snapX = rxAxis * rx + uxAxis * ry + sunDir.x * rz;
-  const snapY = uyAxis * ry + sunDir.y * rz;
-  const snapZ = rzAxis * rx + uzAxis * ry + sunDir.z * rz;
+  const snapX = rxAxis * rx + uxAxis * ry + dx * rz;
+  const snapY = uyAxis * ry + dy * rz;
+  const snapZ = rzAxis * rx + uzAxis * ry + dz * rz;
 
-  const normalBias = Math.min(0.022, Math.max(0.006, texelSize * 0.30));
-  const bias = -0.0002;
-  const radius = Math.max(1.4, Math.min(3.2, 0.055 / Math.max(0.015, texelSize)));
+  // Size depth range to cover the full ground plane across [-extent, +extent] plus car/building elevation
+  const groundDepthHalf = extent * (rLen / Math.max(0.25, Math.abs(dy))) + 24;
+  const sunDist = Math.max(85, groundDepthHalf + 24);
+  const near = Math.max(4, sunDist - groundDepthHalf);
+  const far = sunDist + groundDepthHalf;
 
-  return { extent, texelSize, snapX, snapY, snapZ, normalBias, bias, radius };
+  const normalBias = Math.min(0.015, Math.max(0.0025, texelSize * 0.22));
+  const bias = -0.00018;
+  const radius = Math.max(1.1, Math.min(2.2, 0.032 / Math.max(0.012, texelSize)));
+
+  return { extent, texelSize, snapX, snapY, snapZ, sunDist, near, far, normalBias, bias, radius };
 }
 
 export function findFallbackGarage(G, clearance, overlapsBuilding) {

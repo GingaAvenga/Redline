@@ -171,7 +171,7 @@ export function makeView(cv) {
     return rt;
   };
   scene.environment = getEnvRT('lush').texture;
-  scene.environmentIntensity = 0.55;
+  scene.environmentIntensity = 0.42;
 
   const skyMat = createSkyMaterial(sunDir, defaultSkyPal);
   const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1400, 32, 20), skyMat);
@@ -180,21 +180,21 @@ export function makeView(cv) {
   scene.add(skyMesh);
 
   // Golden-hour 3-point daylight rig aligned with SUN = { dx: 0.65, dy: 0.76 }
-  const hemi = new THREE.HemisphereLight(0x9acfff, 0x34482c, 0.52);
+  const hemi = new THREE.HemisphereLight(0x9acfff, 0x34482c, 0.36);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xffedd0, 3.1);
+  const sun = new THREE.DirectionalLight(0xffedd0, 3.5);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 25;
-  sun.shadow.camera.far = 145;
-  sun.shadow.bias = -0.0002;
-  sun.shadow.normalBias = 0.014;
-  sun.shadow.radius = 2.0;
+  sun.shadow.camera.near = 20;
+  sun.shadow.camera.far = 220;
+  sun.shadow.bias = -0.00018;
+  sun.shadow.normalBias = 0.008;
+  sun.shadow.radius = 1.5;
   scene.add(sun);
   scene.add(sun.target);
 
-  const rim = new THREE.DirectionalLight(0xaad0ff, 0.36);
+  const rim = new THREE.DirectionalLight(0xaad0ff, 0.24);
   rim.position.set(-70, 38, -60);
   scene.add(rim);
 
@@ -237,24 +237,49 @@ export function makeView(cv) {
   try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
 
 
-  // Soft contact shadow shared by cars and safety car
-  const shadowGeo = new THREE.PlaneGeometry(1.36, 0.86);
+  // Grounded underbody + 4-tire contact ambient occlusion shadow shared by cars and safety car
+  const shadowGeo = new THREE.PlaneGeometry(1.18, 0.62);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowTex = (() => {
     const c = document.createElement('canvas');
-    c.width = c.height = 64;
+    c.width = c.height = 128;
     const g = c.getContext('2d');
-    const gr = g.createRadialGradient(32, 32, 4, 32, 32, 30);
-    gr.addColorStop(0, 'rgba(10,12,16,0.34)');
-    gr.addColorStop(0.65, 'rgba(10,12,16,0.14)');
-    gr.addColorStop(1, 'rgba(10,12,16,0)');
-    g.fillStyle = gr;
-    g.fillRect(0, 0, 64, 64);
+    // Broad soft ambient penumbra
+    const pen = g.createRadialGradient(64, 64, 14, 64, 64, 62);
+    pen.addColorStop(0, 'rgba(6,8,12,0.52)');
+    pen.addColorStop(0.60, 'rgba(6,8,12,0.26)');
+    pen.addColorStop(1, 'rgba(6,8,12,0)');
+    g.fillStyle = pen;
+    g.fillRect(0, 0, 128, 128);
+    // Tight dark underbody floor occlusion
+    g.save();
+    g.translate(64, 64);
+    g.scale(1.0, 0.62);
+    const bodyAo = g.createRadialGradient(0, 0, 6, 0, 0, 46);
+    bodyAo.addColorStop(0, 'rgba(4,5,8,0.68)');
+    bodyAo.addColorStop(0.65, 'rgba(4,5,8,0.36)');
+    bodyAo.addColorStop(1, 'rgba(4,5,8,0)');
+    g.fillStyle = bodyAo;
+    g.beginPath();
+    g.arc(0, 0, 46, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    // 4-corner tire contact patch AO footprints
+    for (const [wx, wy] of [[28, 24], [28, 104], [98, 24], [98, 104]]) {
+      const tAo = g.createRadialGradient(wx, wy, 2, wx, wy, 18);
+      tAo.addColorStop(0, 'rgba(3,4,6,0.72)');
+      tAo.addColorStop(0.55, 'rgba(3,4,6,0.32)');
+      tAo.addColorStop(1, 'rgba(3,4,6,0)');
+      g.fillStyle = tAo;
+      g.beginPath();
+      g.arc(wx, wy, 18, 0, Math.PI * 2);
+      g.fill();
+    }
     return new THREE.CanvasTexture(c);
   })();
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex, transparent: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
 
   const projVec = new THREE.Vector3();
@@ -485,7 +510,7 @@ export function makeView(cv) {
     // Warm Mediterranean sun vs crisp afternoon sun
     const isMed = T.id === 'monza' || T.id === 'monaco' || T.id === 'southgarda';
     sun.color.setHex(isMed ? 0xffe4b5 : 0xffefd2);
-    sun.intensity = isMed ? 3.2 : 3.0;
+    sun.intensity = isMed ? 3.6 : 3.4;
     hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
     shadowExtent = 0;
 
@@ -526,15 +551,17 @@ export function makeView(cv) {
     };
   }
 
-  function updateDynamicShadows(targetX, targetZ, halfW, halfH) {
-    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048);
+  function updateDynamicShadows(targetX, targetZ, halfW, halfH, targetY = 0) {
+    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048, targetY);
     shadowExtent = sh.extent;
     sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
-    sun.position.set(sh.snapX + sunDir.x * 85, sh.snapY + sunDir.y * 85, sh.snapZ + sunDir.z * 85);
+    sun.position.set(sh.snapX + sunDir.x * sh.sunDist, sh.snapY + sunDir.y * sh.sunDist, sh.snapZ + sunDir.z * sh.sunDist);
     sun.shadow.camera.left = -sh.extent;
     sun.shadow.camera.right = sh.extent;
     sun.shadow.camera.top = sh.extent;
     sun.shadow.camera.bottom = -sh.extent;
+    sun.shadow.camera.near = sh.near;
+    sun.shadow.camera.far = sh.far;
     sun.shadow.bias = sh.bias;
     sun.shadow.normalBias = sh.normalBias;
     sun.shadow.radius = sh.radius;
@@ -747,8 +774,9 @@ export function makeView(cv) {
           const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
           // Contact shadow sits slightly above asphalt (never buried underneath!)
           sh.userData.shared = true;
-          const shadowBaseScale = Math.max(0.18, carL * 0.92);
-          sh.scale.setScalar(shadowBaseScale);
+          const shadowBaseScale = Math.max(0.18, carL * 0.96);
+          const shadowWidthRatio = Math.max(0.85, Math.min(1.35, (carW / Math.max(1, R.L)) / 0.44));
+          sh.scale.set(shadowBaseScale, 1, shadowBaseScale * shadowWidthRatio);
           sh.rotation.order = 'YXZ';
           scene.add(sh);
           mesh.rotation.order = 'YXZ';
@@ -757,6 +785,7 @@ export function makeView(cv) {
             mesh,
             shadow: sh,
             shadowBaseScale,
+            shadowWidthRatio,
             mat1: built.mat1,
             mat2: built.mat2,
             c1: c.c1,
@@ -811,10 +840,10 @@ export function makeView(cv) {
           entry.shadow.visible = !useDotAssist;
           const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
           const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
-          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.004, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.005, w.z + SUN.dy * zOff * 0.65);
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
-          entry.shadow.scale.setScalar(shScale);
+          entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
           entry.shadow.material.opacity = airFade;
         }
 
