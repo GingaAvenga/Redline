@@ -46,9 +46,9 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false })), interlockT: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, rollImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false, tethered: true })), interlockT: 0,
     tireDirt: [0, 0, 0, 0], tireDirtKind: ['dirt', 'dirt', 'dirt', 'dirt'], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'], wheelGroundZ: [0, 0, 0, 0], spillCool: 0,
-    steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
+    steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0,
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
     tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
@@ -1081,8 +1081,9 @@ function pitLane(R, c, h, rng, ev) {
           c.damage = 0;
           c.steerBias = 0;
           c.latGripPen = 0;
-          if (c.cornerDmg) for (const d of c.cornerDmg) { d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; }
+          if (c.cornerDmg) for (const d of c.cornerDmg) { d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; d.tethered = true; }
           c.frontAeroLoss = 0;
+          c.rearAeroLoss = 0;
           c.puncture = 0;
           c.fuel = R.stint * c.st.fuel;
           c.pitState = 'exit';
@@ -1377,10 +1378,18 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     if (sev > 0.9) d.flat = true;
     if (sev > 2.0 && !d.detached) {
       d.detached = true;
+      d.tethered = sev <= 3.2;
+      ev.push({ type: 'partBreak', part: 'wheelTether', cornerIdx: idx, s: c.s, d: c.d, imp: sev, c });
       if (!c.out) retire(R, c, 'Detached wheel', rng, ev);
     }
   }
   if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
+  if (c.rollImp > 0.35) {
+    ev.push({ type: 'rollImpact', s: c.s, d: c.d, imp: c.rollImp, c });
+    if (c.rollImp > 1.2) {
+      ev.push({ type: 'partBreak', part: 'body', cornerIdx: -1, s: c.s, d: c.d, imp: c.rollImp, c });
+    }
+  }
   if (Math.abs(c.omega) > 4.5 || c.recState === 'OUT_OF_CONTROL' || (Math.abs(c.beta) > 0.60 && c.v > 6)) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
     const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));
@@ -1762,7 +1771,11 @@ function resolve(R, act, rng, ev) {
               if (T) T.damageEvents.puncture++;
             }
           } else if (res.jn >= mass * 2.0) {
-            victim.frontAeroLoss = clamp((victim.frontAeroLoss || 0) + 0.18 + rng() * 0.15, 0, 0.5);
+            const prevFront = victim.frontAeroLoss || 0;
+            victim.frontAeroLoss = clamp(prevFront + 0.18 + rng() * 0.15, 0, 0.5);
+            if (victim.frontAeroLoss > prevFront + 0.05) {
+              ev.push({ type: 'partBreak', part: 'frontWing', cornerIdx: -1, s: victim.s, d: victim.d, imp: victim.frontAeroLoss - prevFront, c: victim });
+            }
             if (T) T.damageEvents.aeroLoss++;
             ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d });
           }
@@ -1842,8 +1855,8 @@ export function deploySafetyCar(R, ev = []) {
     vx: Math.cos(ps.a) * v0, vy: Math.sin(ps.a) * v0, omega: 0,
     s, d, p: lead.p + (R.L * 3.2) / G.L, segIdx: idx(G, s),
     v: v0, vLon: v0, vLat: 0, beta: 0, axLon: 0, ayLat: 0, alphaF: 0, alphaR: 0,
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0,
-    braking: false, steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0, interlockT: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, rollImp: 0,
+    braking: false, steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0, interlockT: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false },
   };
   ev.push({ type: 'sc', name: R.scName });
