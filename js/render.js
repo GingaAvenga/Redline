@@ -1102,28 +1102,46 @@ export function makeView(cv) {
       let wantX = w.x + lookDirX * aheadM * scale;
       let wantZ = w.z + lookDirZ * aheadM * scale;
       if (focusGroupIds.length > 1 && camMode !== 'ground') {
-        const groupCars = focusGroupIds.map(id => R.cars[id]).filter(c => c && !c.out && !c.done);
-        if (groupCars.length > 1) {
-          let sumX = 0, sumZ = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-          for (const gc of groupCars) {
-            const gwq = carWorldPose(gc);
-            const gw = toWorld(gwq.x, gwq.y, gc.s, gc.d);
-            sumX += gw.x; sumZ += gw.z;
-            if (gw.x < minX) minX = gw.x;
-            if (gw.x > maxX) maxX = gw.x;
-            if (gw.z < minZ) minZ = gw.z;
-            if (gw.z > maxZ) maxZ = gw.z;
-          }
-          const midX = sumX / groupCars.length, midZ = sumZ / groupCars.length;
-          wantX = midX + lookDirX * aheadM * 0.45 * scale;
-          wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
+        const aspect = W / Math.max(1, H);
+        const curZ = manualZoom ? targetZoom : cam.zoom;
+        const visHalfH = baseHalfH / Math.max(1, curZ);
+        const visHalfW = visHalfH * aspect;
+        const maxDx = visHalfW * 1.25;
+        const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(ELEVATION));
+        // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
+        const kept = [w];
+        let minX = w.x, maxX = w.x, minZ = w.z, maxZ = w.z;
+        for (const id of focusGroupIds) {
+          const gc = R.cars[id];
+          if (!gc || gc === tgt || gc.out || gc.done) continue;
+          const gwq = carWorldPose(gc);
+          const gw = toWorld(gwq.x, gwq.y, gc.s, gc.d);
+          const nMinX = Math.min(minX, gw.x), nMaxX = Math.max(maxX, gw.x);
+          const nMinZ = Math.min(minZ, gw.z), nMaxZ = Math.max(maxZ, gw.z);
+          if (manualZoom && ((nMaxX - nMinX) > maxDx || (nMaxZ - nMinZ) > maxDz)) continue;
+          kept.push(gw);
+          minX = nMinX; maxX = nMaxX; minZ = nMinZ; maxZ = nMaxZ;
+        }
+        if (kept.length > 1) {
+          let sumX = 0, sumZ = 0;
+          for (const p of kept) { sumX += p.x; sumZ += p.z; }
+          const midX = sumX / kept.length, midZ = sumZ / kept.length;
           if (!manualZoom) {
             const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
             const spanX = (maxX - minX) + margin;
             const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(ELEVATION));
-            const aspect = W / Math.max(1, H);
             const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
-            targetZoom = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
+            const nextZ = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
+            const fHalfH = baseHalfH / nextZ, fHalfW = fHalfH * aspect;
+            // Only shift focal point to midpoint if every kept car stays inside the central viewport
+            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) {
+              wantX = midX + lookDirX * aheadM * 0.45 * scale;
+              wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
+              targetZoom = nextZ;
+            }
+          } else {
+            wantX = midX + lookDirX * aheadM * 0.45 * scale;
+            wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
           }
         }
       }
@@ -1469,23 +1487,27 @@ export function makeView(cv) {
         if (scShadow) scShadow.visible = false;
       }
 
-      // Recovery trucks
+      // Recovery trucks (physically driven, with animated hookup workers & tow cable)
       const trucks = R.trucks || [];
       while (truckMeshes.length < trucks.length) {
         const tb = buildTruckMesh(carL);
         const tm = tb.group || tb;
         scene.add(tm);
-        truckMeshes.push({ mesh: tm, beacon: tb.beacon || null });
+        truckMeshes.push({ mesh: tm, beacon: tb.beacon || null, updateTruck: tb.updateTruck || null });
       }
       for (let i = 0; i < truckMeshes.length; i++) {
         const tm = truckMeshes[i];
         if (i < trucks.length) {
-          const tr = trucks[i], tq = pose(G, tr.s, tr.d);
+          const tr = trucks[i];
+          const tq = (Number.isFinite(tr.x) && Number.isFinite(tr.y))
+            ? { x: tr.x, y: tr.y, a: tr.theta ?? pose(G, tr.s, tr.d).a }
+            : pose(G, tr.s, tr.d);
           const tw = toWorld(tq.x, tq.y, tr.s, tr.d);
-          if (tr.state === 'work' && Math.random() < 0.5) emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * u * 1.4, (Math.random() - 0.5) * u * 1.4, carW * 0.22, 0xf5faff, 0.35, 'smoke');
-          tm.mesh.position.set(tw.x, tw.y + 0.007, tw.z);
+          if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'smoke');
+          tm.mesh.position.set(tw.x, tw.y + 0.008, tw.z);
           tm.mesh.rotation.y = -tq.a;
           tm.mesh.visible = true;
+          if (tm.updateTruck) tm.updateTruck(tr, fxT);
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
         } else {
           tm.mesh.visible = false;

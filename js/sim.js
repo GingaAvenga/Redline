@@ -545,7 +545,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   const planTgt = clamp(lineAt(G, c.s) + (c.laneOffTgt || 0), -lim, lim);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
   const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
-  const muBase = muPlan * 0.81 * drvMargin * drvMargin;
+  const muBase = muPlan * (R.carKind === 'kart' ? 0.77 : 0.81) * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
   let lastKEff = 0;
   const capAt = k => {
@@ -583,8 +583,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   }
   const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff;
   const vc1 = Math.min(vTerm * 1.25, capAt(1));
-  const exitBoost = kEff0 > 0.002 && G.cn[(i0 + 3) % G.N] < G.cn[i0] * 0.85 ? 1.035 : 1.0;
-  const vCapNow = (vc0 + (vc1 - vc0) * frac) * exitBoost;
+  const vCapNow = vc0 + (vc1 - vc0) * frac;
   const aStep0 = stepBrake(vPlan, kEff0);
   vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
   c.vFree = Math.min(vTerm, vPlan);
@@ -832,9 +831,9 @@ function pedals(R, c, vd, pace, rng) {
     const tcFloor = (Math.abs(c.in.str || 0) > 0.08 ? 0.22 : 0.35) + (exitErr ? 0.18 : 0);
     c.inCmd.thr *= clamp(1 - tcGain * (c.rearSat - 0.92) / 0.20, tcFloor, 1);
   }
-  const vUnder = Math.min(25, R.veh.vmax * 0.25);
+  const vUnder = Math.min(12, R.veh.vmax * 0.22);
   if (c.inCmd.thr > 0 && c.v > vUnder && Math.abs(c.alphaF || 0) > R.alphaPeak * 0.95) {
-    c.inCmd.thr *= clamp(1 - (Math.abs(c.alphaF || 0) / Math.max(0.06, R.alphaPeak) - 0.95) * 1.4, 0.35, 1);
+    c.inCmd.thr *= clamp(1 - (Math.abs(c.alphaF || 0) / Math.max(0.06, R.alphaPeak) - 0.95) * 1.4, 0.30, 1);
   }
   const vOver = Math.min(20, R.veh.vmax * 0.22);
   if (c.inCmd.thr > 0 && c.v > vOver && Math.abs(c.beta || 0) > 0.13) {
@@ -1047,14 +1046,16 @@ function pitLane(R, c, h, rng, ev) {
     const stallS = G.pit.stalls[c.id % 10];
     c.inCmd.rev = false;
     if (c.pitState === 'entry') {
-      const fastD = G.pit.fastD ?? G.pit.laneD;
+      const distToLine = Math.max(0, G.pit.limitStartS - sRel);
+      const aEntry = Math.min(R.veh.maxBrakeG * 9.81 * 0.62, 13.5);
+      const lineV = Math.sqrt(pitLimit * pitLimit + 2 * aEntry * distToLine);
       const psStall = pose(G, stallS, G.pit.boxD ?? G.pit.laneD);
       const distToStall = Math.min(stallS - sRel, Math.hypot(psStall.x - c.x, psStall.y - c.y));
-      const stopV = distToStall > 0.15 ? Math.sqrt(2 * 3.2 * Math.max(0, distToStall - 0.15)) : 0;
-      const baseV = Math.min(Math.abs(fastD - c.d) > 3.0 ? pitLimit * 0.68 : pitLimit * 0.95, stopV);
+      const stopV = distToStall > 0.15 ? Math.sqrt(2 * 3.8 * Math.max(0, distToStall - 0.15)) : 0;
+      const baseV = Math.min(lineV, stopV);
       const tgtV = pitTrafficCap(R, c, sRel, baseV);
-      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.7) : 0;
-      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2.5, 0, 0.9) : 0;
+      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.9) : 0;
+      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2.5, 0, 0.95) : 0;
       if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
     } else if (c.pitState === 'lane') {
       const distToStall = stallS - sRel;
@@ -1162,7 +1163,7 @@ export function addSpill(R, s, d, kind, amount, r = 1.8, ang = null) {
   const sn = ((s % G.L) + G.L) % G.L;
   for (let i = 0; i < R.spills.length; i++) {
     const sp = R.spills[i];
-    if (sp.kind === kind && Math.abs(wrapDs(sp.s - sn, G.L)) < 2.4 && Math.abs(sp.d - d) < 1.8) {
+    if (sp.kind === kind && Math.abs(wrapDs(sp.s - sn, G.L)) < 1.15 && Math.abs(sp.d - d) < 0.9) {
       sp.r = Math.min(3.4, Math.max(sp.r, r));
       if (!sp.bins) sp.bins = new Array(SPILL_BINS).fill(sp.amount);
       const bf = clamp((d - (sp.d - sp.r)) / (2 * sp.r), 0, 1) * (SPILL_BINS - 1);
@@ -1286,7 +1287,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       const tcIdx = trackCleanIndex(R, seg_i, d_i);
       const clean = tc[tcIdx];
       // Uncleared loose dust/sand outside the driven line reduces per-tire grip until swept by traffic
-      muMult = 0.89 + 0.125 * clean;
+      muMult = 0.93 + 0.085 * clean;
       if (clean < 1 && c.v > 3) {
         tc[tcIdx] = Math.min(1, clean + h * (0.045 + 0.0022 * c.v));
       }
@@ -1300,9 +1301,10 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 3.2 && c.spillCool <= 0) {
         const vLatTrack = c.vx * nx + c.vy * ny;
         if (Math.sign(d_i) * vLatTrack < 1.5 || Math.abs(c.beta || 0) > 0.14) {
-          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.35 - rng() * 0.65);
-          const sp = addSpill(R, s_i, dSpill, pickKind, 0.22 + 0.28 * (c.v / 50), 1.05 + rng() * 0.75, c.theta);
-          c.spillCool = 0.07 + rng() * 0.24;
+          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.25 - rng() * 0.85);
+          const sSpill = s_i + (rng() - 0.5) * 1.4;
+          const sp = addSpill(R, sSpill, dSpill, pickKind, 0.20 + 0.28 * (c.v / 50), 0.80 + rng() * 1.15, c.theta);
+          c.spillCool = 0.04 + rng() * rng() * 0.34;
           if (sp) ev.push({ type: 'spill', kind: pickKind, s: s_i, d: dSpill, wx: wx_i, wy: wy_i, c });
         }
       }
@@ -1310,8 +1312,9 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       if (c.tireDirt[i] > 0.02) {
         muMult *= 1 - c.tireDirt[i] * 0.22;
         if (c.tireDirt[i] > 0.35 && c.v > 4 && c.spillCool <= 0) {
-          const sp = addSpill(R, s_i, d_i + (rng() - 0.5) * 0.35, c.tireDirtKind[i], 0.18 + c.tireDirt[i] * 0.28, 0.95 + rng() * 0.70, c.theta);
-          c.spillCool = 0.06 + rng() * 0.22;
+          const sSpill = s_i + (rng() - 0.5) * 1.4;
+          const sp = addSpill(R, sSpill, d_i + (rng() - 0.5) * 0.55, c.tireDirtKind[i], 0.16 + c.tireDirt[i] * 0.26, 0.75 + rng() * 1.25, c.theta);
+          c.spillCool = 0.03 + rng() * rng() * 0.32;
           if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
         }
         c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
@@ -2020,7 +2023,7 @@ function stepSafetyCar(R, lead, h) {
   sc.yaw = wrapA(sc.theta - proj.heading);
   if (pitting) {
     const sRelAfter = ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
-    if ((sRelAfter >= -6 && sRelAfter <= G.pit.limitEndS && Math.abs(sc.d) > G.hw * 1.1 && sc.v < 1.8) || sc.pitDoneT > 45) {
+    if ((sRelAfter >= -6 && sRelAfter <= G.pit.limitEndS && Math.abs(sc.d) > G.hw * 1.05 && sc.v < 1.8) || sc.pitDoneT > Math.max(60, G.L / 12)) {
       R.scCar = null;
       return;
     }
@@ -2053,18 +2056,23 @@ function scTick(R, act, h, ev) {
     const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'work');
     if ((bunched && wrecksClear) || R.scT > R.base * 5.5) {
       for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'work') clearWreck(R, c);
-      for (const tr of R.trucks) tr.state = 'return';
-      R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' });
+      for (const tr of R.trucks) if (tr.state === 'enroute' || tr.state === 'work') tr.state = 'return';
+      R.scPhase = 'in'; R.scInT = 0; ev.push({ type: 'scIn' });
     }
-  } else if (R.scPhase === 'in' && lead.p >= R.scEnd) {
-    R.scPhase = 'pitting';
-    if (R.scCar) { R.scCar.pitting = true; R.scCar.pitDoneT = 0; }
+  } else if (R.scPhase === 'in') {
+    R.scInT = (R.scInT || 0) + h;
+    const sc = R.scCar;
+    const sRel = sc ? ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5 : 0;
+    // IRL procedure: once "SC in this lap" is called, peel into pit entry on approach (never mid-lap)
+    if (!sc || (R.scInT > 2.0 && G.pit && sRel >= G.pit.entryStartS - 130 && sRel <= G.pit.entryStartS + 10)) {
+      R.scPhase = 'pitting';
+      if (sc) { sc.pitting = true; sc.pitDoneT = 0; }
+    }
   } else if (R.scPhase === 'pitting') {
     const sc = R.scCar;
     const sRel = sc ? ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5 : 0;
     const offTrackIntoPit = !sc
-      || (G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS && Math.abs(sc.d) > G.hw * 0.95)
-      || (sc.pitDoneT > 22);
+      || (G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS && Math.abs(sc.d) > G.hw * 0.95);
     if (offTrackIntoPit) {
       R.sc = 0; R.scLead = null; R.scPhase = '';
       ev.push({ type: 'scEnd' });
@@ -2082,46 +2090,90 @@ function clearWreck(R, c) {
 }
 
 function trucksTick(R, h, rng, ev) {
-  const G = R.G, pitD = G.pitSide * G.hw * 1.4, spd = R.k * 0.45;
+  const G = R.G, pitD = G.pit?.laneD ?? (G.pitSide * G.hw * 1.6), maxSpd = Math.min(28, R.k * 0.42);
   if (R.sc > 0 && R.trucks.length < 2) {
     const wait = R.cars.find(c => c.rec === 'wait');
     if (wait) {
       wait.rec = 'work';
-      R.trucks.push({ p: 0, s: 0, d: pitD, v: spd, state: 'enroute', targetCarId: wait.id, workT: 0 });
+      const ps0 = pose(G, 0, pitD);
+      R.trucks.push({
+        p: 0, s: 0, d: pitD, x: ps0.x, y: ps0.y, theta: ps0.a, v: 0,
+        state: 'enroute', targetCarId: wait.id, workT: 0, workDur: 4.2, crewProg: 0, hooked: false,
+      });
       ev.push({ type: 'truckDispatch', c: wait });
     }
   }
+  const driveTruckTo = (tr, targetS, targetD, cruiseSpd, stopAtTarget) => {
+    const fwdDs = ((targetS - tr.s) % G.L + G.L) % G.L;
+    const dist = stopAtTarget ? fwdDs : Math.min(fwdDs, G.L - fwdDs);
+    const wantV = stopAtTarget ? Math.min(cruiseSpd, Math.max(2.5, Math.sqrt(2 * 6.5 * Math.max(0, fwdDs - 0.5)))) : cruiseSpd;
+    const accel = wantV > tr.v ? 7.0 : -10.0;
+    tr.v = clamp(tr.v + accel * h, 0, cruiseSpd);
+    const stepS = Math.min(stopAtTarget ? fwdDs : 1e9, tr.v * h);
+    tr.s = ((tr.s + stepS) % G.L + G.L) % G.L;
+    tr.p = tr.s / G.L;
+    tr.d += (targetD - tr.d) * Math.min(1, h * 2.4);
+    const tp = pose(G, tr.s, tr.d);
+    tr.x = tp.x; tr.y = tp.y; tr.theta = tp.a;
+    return dist;
+  };
   for (let i = R.trucks.length - 1; i >= 0; i--) {
     const tr = R.trucks[i], tgt = R.cars[tr.targetCarId];
+    if (!tgt) { R.trucks.splice(i, 1); continue; }
     if (tr.state === 'enroute') {
-      const ds = ((tgt.s - tr.s + G.L * 1.5) % G.L) - G.L * 0.5;
-      if (Math.abs(ds) <= spd * h * 1.5) {
-        tr.s = tgt.s; tr.d = tgt.d - Math.sign(tgt.d || 1) * R.W * 1.2; tr.state = 'work';
-        tr.workT = (tgt.fire > 0.2 ? 4.2 : 3.5) + rng() * 1.3;
-      } else {
-        tr.p += (ds > 0 ? 1 : -1) * spd * h / G.L;
-        tr.s = (((tr.p % 1) + 1) % 1) * G.L;
-        tr.d += (Math.sign(tgt.d || 1) * G.hw * 0.85 - tr.d) * Math.min(1, h * 2);
+      const stopS = (tgt.s + R.L * 1.15) % G.L;
+      const fwdDs = ((stopS - tr.s) % G.L + G.L) % G.L;
+      const wantD = fwdDs < 40 ? tgt.d : Math.sign(tgt.d || 1) * Math.min(G.hw * 0.75, Math.abs(tgt.d));
+      driveTruckTo(tr, stopS, wantD, maxSpd, true);
+      if (fwdDs <= Math.max(0.8, tr.v * h * 1.6)) {
+        tr.s = stopS; tr.d = tgt.d; tr.v = 0;
+        const tp = pose(G, tr.s, tr.d);
+        tr.x = tp.x; tr.y = tp.y; tr.theta = tp.a;
+        tr.state = 'work';
+        tr.workDur = (tgt.fire > 0.2 ? 4.8 : 4.0) + rng() * 0.8;
+        tr.workT = tr.workDur;
+        tr.crewProg = 0;
+        tr.hooked = false;
       }
     } else if (tr.state === 'work') {
+      tr.v = 0;
       tr.workT -= h;
-      if (tgt.fire > 0.12) tgt.fire = Math.max(0.12, tgt.fire - h * 0.35);
+      tr.crewProg = clamp(1 - tr.workT / Math.max(0.1, tr.workDur), 0, 1);
+      if (tr.crewProg >= 0.3 && tgt.fire > 0) tgt.fire = Math.max(0, tgt.fire - h * 0.5);
+      if (tr.crewProg >= 0.62) tr.hooked = true;
       if (tr.workT <= 0) {
-        clearWreck(R, tgt);
-        tr.state = 'return';
+        tr.hooked = true;
+        tr.state = 'tow';
+        tgt.rec = 'towed';
+        tgt.fire = 0;
         ev.push({ type: 'truckClear', c: tgt });
+      }
+    } else if (tr.state === 'tow') {
+      const sRel = ((((tr.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+      const nearPit = G.pit && sRel >= G.pit.entryStartS - 25 && sRel <= G.pit.exitEndS;
+      const wantD = nearPit ? pitD : G.pitSide * (G.hw - R.W * 0.8);
+      const towSpd = Math.min(18, maxSpd * 0.72);
+      driveTruckTo(tr, 0, wantD, towSpd, nearPit && sRel <= 4);
+      // Physically tow the wrecked car behind the truck on the tow strap
+      const towS = ((tr.s - R.L * 1.18) % G.L + G.L) % G.L;
+      const towD = tgt.d + (tr.d - tgt.d) * Math.min(1, h * 4.5);
+      const cp = pose(G, towS, towD);
+      tgt.s = towS; tgt.d = towD; tgt.x = cp.x; tgt.y = cp.y; tgt.theta = cp.a;
+      tgt.v = tr.v; tgt.vx = Math.cos(cp.a) * tr.v; tgt.vy = Math.sin(cp.a) * tr.v;
+      tgt.omega = 0; tgt.roll = 0; tgt.pitch = 0; tgt.z = 0;
+      if (nearPit && sRel >= -6 && sRel <= (G.pit.limitEndS || 30) && Math.abs(tr.d) > G.hw * 1.05) {
+        clearWreck(R, tgt);
+        R.trucks.splice(i, 1);
       }
     } else if (tr.state === 'return') {
       const ds = ((0 - tr.s + G.L * 1.5) % G.L) - G.L * 0.5;
-      if (Math.abs(ds) <= spd * h * 1.5) { R.trucks.splice(i, 1); }
+      if (Math.abs(ds) <= maxSpd * h * 1.5) { R.trucks.splice(i, 1); }
       else {
-        tr.p += (ds > 0 ? 1 : -1) * spd * h / G.L;
-        tr.s = (((tr.p % 1) + 1) % 1) * G.L;
-        tr.d += (pitD - tr.d) * Math.min(1, h * 2);
-      }
+        driveTruckTo(tr, 0, pitD, maxSpd, false);
       }
     }
   }
+}
 function maybeCaution(R, k, rng, ev) {
   if (R.sc > 0 || R.leaderDone || R.scUsed >= 2 || rng() > R.scProb * k) return;
   const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];

@@ -717,6 +717,6 @@ const baseSt = {
     if (evs.some(e => e.type === 'truckDispatch' && e.c === follower)) dispatched = true;
     if (evs.some(e => e.type === 'truckClear' && e.c === follower)) scCleared = true;
   }
-  assert.ok(dispatched && scCleared && follower.rec === 'done', `Expected recovery truck dispatch & clear under SC (dispatched=${dispatched}, scCleared=${scCleared}, rec=${follower.rec})`);
+  assert.ok(dispatched && scCleared && (follower.rec === 'towed' || follower.rec === 'done'), `Expected recovery truck dispatch & clear under SC (dispatched=${dispatched}, scCleared=${scCleared}, rec=${follower.rec})`);
   console.log('22. Mechanical DNF pull-off, physical collision (no noclip), and truck/marshal clear: PASS');
 }

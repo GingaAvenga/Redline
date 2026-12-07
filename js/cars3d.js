@@ -65,13 +65,30 @@ function makeStdMat(color, roughness = 0.6, metalness = 0.1, extra = null) {
 }
 
 function makePaintMat(color) {
-  return new THREE.MeshPhysicalMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color,
     roughness: 0.30,
-    metalness: 0.32,
+    metalness: 0.30,
     clearcoat: 0.65,
     clearcoatRoughness: 0.18,
   });
+  mat.customProgramCacheKey = () => 'redline-cel-paint-v1';
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `{
+        float dl = max(reflectedLight.directDiffuse.r, max(reflectedLight.directDiffuse.g, reflectedLight.directDiffuse.b));
+        if (dl > 0.001) {
+          float cel = 0.20 + smoothstep(0.16, 0.30, dl) * 0.44 + smoothstep(0.56, 0.74, dl) * 0.36;
+          reflectedLight.directDiffuse *= mix(1.0, cel / dl, 0.38);
+        }
+        float rim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.2);
+        reflectedLight.indirectSpecular += vec3(0.88, 0.94, 1.0) * rim * 0.13;
+      }
+      #include <opaque_fragment>`
+    );
+  };
+  return mat;
 }
 
 function colorLuma(col) {
@@ -1998,17 +2015,36 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
 }
 
 export function buildSafetyCarMesh(L) {
-  const built = buildCarMesh('gt', L, 0xf1f5f9, 0x0f172a);
+  const built = buildCarMesh('gt', L, 0xe8edf3, 0x0f172a);
+  const W = L * ((CAR.gt && CAR.gt.w) || 0.47);
+  const carbonMat = makeStdMat(0x16191f, 0.42, 0.25);
+  const redTrimMat = makeStdMat(0xe3261b, 0.35, 0.18);
+  const ledMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xe0f2fe, emissiveIntensity: 2.2, roughness: 0.15 });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xffaa00,
     emissive: 0xff8c00,
     emissiveIntensity: 3.0,
-    roughness: 0.25,
+    roughness: 0.2,
   });
-  const W = L * ((CAR.gt && CAR.gt.w) || 0.47);
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.09, L * 0.06, W * 0.5), beaconMat));
-  beacon.position.set(-L * 0.04, L * 0.132 * 2.38, 0);
+
+  // Front carbon splitter, dive planes, and glowing LED DRL headlights
+  addBox(built.group, L * 0.09, L * 0.018, W * 1.04, carbonMat, L * 0.47, L * 0.04, 0);
+  addBox(built.group, L * 0.06, L * 0.014, W * 0.98, redTrimMat, L * 0.44, L * 0.056, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(built.group, L * 0.045, L * 0.032, W * 0.19, ledMat, L * 0.44, L * 0.135, sgn * W * 0.34);
+  }
+  // Sculpted roof lightbar pylon + aerodynamic amber beacon bar
+  addBox(built.group, L * 0.08, L * 0.035, W * 0.34, carbonMat, -L * 0.04, L * 0.295, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.048, W * 0.56), beaconMat));
+  beacon.position.set(-L * 0.04, L * 0.328, 0);
   built.group.add(beacon);
+  // Swan-neck GT rear wing + red endplates
+  addBox(built.group, L * 0.085, L * 0.018, W * 0.98, carbonMat, -L * 0.46, L * 0.255, 0, 0, 0, 0.12);
+  for (const sgn of [-1, 1]) {
+    addBox(built.group, L * 0.05, L * 0.09, L * 0.014, carbonMat, -L * 0.44, L * 0.205, sgn * W * 0.22);
+    addBox(built.group, L * 0.11, L * 0.075, L * 0.014, redTrimMat, -L * 0.46, L * 0.25, sgn * W * 0.49);
+  }
+
   return {
     group: built.group,
     beacon,
@@ -2022,30 +2058,102 @@ export function buildTruckMesh(L) {
   const W = L * ((CAR.truck && CAR.truck.w) || 0.47);
   const group = new THREE.Group();
   const matCab = makePaintMat(0xf59e0b);
-  const matBed = makeStdMat(0x1f2937, 0.6, 0.25);
-  const matBoom = makeStdMat(0x94a3b8, 0.4, 0.55);
-  const matGlass = makeStdMat(0x0f172a, 0.15, 0.35);
+  const matStripe = makeStdMat(0x111827, 0.5, 0.2);
+  const matBed = makeStdMat(0x1f2937, 0.65, 0.3);
+  const matBoom = makeStdMat(0x94a3b8, 0.38, 0.62);
+  const matChrome = makeStdMat(0xe2e8f0, 0.22, 0.85);
+  const matGlass = makeStdMat(0x0f172a, 0.12, 0.4);
+  const headLed = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff5d6, emissiveIntensity: 2.0, roughness: 0.2 });
 
   const r = L * 0.14;
-  addStandardWheels(group, L * 0.32, -L * 0.3, W * 0.43, r, r, W * 0.16, W * 0.18, {
+  addStandardWheels(group, L * 0.32, -L * 0.3, W * 0.44, r, r, W * 0.17, W * 0.19, {
     spokes: 6,
     compound: 'gray',
   });
-  addBox(group, L * 0.36, L * 0.22, W * 0.86, matCab, L * 0.24, r * 1.5, 0);
-  addBox(group, L * 0.2, L * 0.11, W * 0.78, matGlass, L * 0.28, r * 1.9, 0);
-  addBox(group, L * 0.58, L * 0.08, W * 0.92, matBed, -L * 0.22, r * 1.15, 0);
-  addBox(group, L * 0.14, L * 0.1, W * 0.18, matBoom, -L * 0.38, r * 1.45, 0);
+  // Sculpted recovery cab, hood, bull-bar, windshield, mirrors & exhaust stacks
+  addBox(group, L * 0.16, L * 0.15, W * 0.84, matCab, L * 0.39, r * 1.25, 0);
+  addBox(group, L * 0.28, L * 0.25, W * 0.86, matCab, L * 0.19, r * 1.65, 0);
+  addBox(group, L * 0.06, L * 0.12, W * 0.90, matChrome, L * 0.48, r * 1.05, 0);
+  addBox(group, L * 0.14, L * 0.11, W * 0.78, matGlass, L * 0.27, r * 2.08, 0, 0, 0, -0.22);
+  addBox(group, L * 0.36, L * 0.035, W * 0.88, matStripe, L * 0.24, r * 1.38, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.04, L * 0.04, W * 0.16, headLed, L * 0.47, r * 1.38, sgn * W * 0.32);
+    addBox(group, L * 0.03, L * 0.28, L * 0.03, matChrome, L * 0.03, r * 1.95, sgn * W * 0.45);
+    addBox(group, L * 0.03, L * 0.06, L * 0.05, matStripe, L * 0.28, r * 1.95, sgn * W * 0.49);
+  }
+  // Flatbed + headache rack + side toolboxes
+  addBox(group, L * 0.56, L * 0.08, W * 0.94, matBed, -L * 0.22, r * 1.15, 0);
+  addBox(group, L * 0.05, L * 0.20, W * 0.90, matStripe, L * 0.03, r * 1.75, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.48, L * 0.07, L * 0.05, matStripe, -L * 0.22, r * 1.35, sgn * W * 0.44);
+  }
 
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xff9500,
     emissive: 0xff8000,
-    emissiveIntensity: 3.0,
-    roughness: 0.25,
+    emissiveIntensity: 3.2,
+    roughness: 0.22,
   });
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.08, L * 0.06, W * 0.44), beaconMat));
-  beacon.position.set(L * 0.22, r * 2.45, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.055, W * 0.62), beaconMat));
+  beacon.position.set(L * 0.14, r * 2.65, 0);
   group.add(beacon);
-  return { group, beacon };
+
+  // Articulated hydraulic wheel-lift tow boom / stinger + crossbar cradle + winch cable
+  const boomPivot = new THREE.Group();
+  boomPivot.position.set(-L * 0.38, r * 1.25, 0);
+  addBox(boomPivot, L * 0.34, L * 0.055, W * 0.14, matBoom, -L * 0.14, 0, 0);
+  addBox(boomPivot, L * 0.06, L * 0.045, W * 0.62, matCab, -L * 0.32, -L * 0.01, 0);
+  group.add(boomPivot);
+
+  const cableMat = makeStdMat(0x1e293b, 0.75, 0.25);
+  const towCable = new THREE.Mesh(new THREE.CylinderGeometry(L * 0.013, L * 0.013, L * 0.68, 6), cableMat);
+  towCable.rotation.z = Math.PI / 2;
+  towCable.position.set(-L * 0.78, r * 0.95, 0);
+  towCable.visible = false;
+  group.add(towCable);
+
+  // Two high-vis recovery workers who exit the cab and hook up the tow strap manually
+  const workers = [];
+  const vestMat = makeStdMat(0xff6b00, 0.7, 0.05);
+  const pantMat = makeStdMat(0x1e242c, 0.85, 0.05);
+  const helmMat = makeStdMat(0xf8fafc, 0.35, 0.1);
+  for (let wi = 0; wi < 2; wi++) {
+    const wg = new THREE.Group();
+    const sgn = wi === 0 ? 1 : -1;
+    addBox(wg, L * 0.06, L * 0.14, L * 0.07, pantMat, 0, L * 0.07, 0);
+    addBox(wg, L * 0.07, L * 0.13, L * 0.09, vestMat, 0, L * 0.20, 0);
+    addBox(wg, L * 0.065, L * 0.065, L * 0.065, helmMat, 0, L * 0.30, 0);
+    wg.position.set(L * 0.18, 0, sgn * W * 0.62);
+    wg.visible = false;
+    group.add(wg);
+    workers.push({ g: wg, sgn });
+  }
+
+  function updateTruck(tr, fxT) {
+    if (!tr) return;
+    const hooked = !!(tr.hooked || tr.state === 'tow');
+    towCable.visible = hooked;
+    const working = tr.state === 'work';
+    const p = tr.crewProg || 0;
+    // Hydraulic boom lowers to hitch the car during work, then lifts slightly while towing
+    boomPivot.rotation.z = working ? 0.24 * Math.min(1, p * 2.2) : (tr.state === 'tow' ? 0.08 : -0.18);
+    for (let wi = 0; wi < workers.length; wi++) {
+      const w = workers[wi];
+      w.g.visible = working;
+      if (!working) continue;
+      let walk = 0, kneel = 0;
+      if (p < 0.30) walk = p / 0.30;
+      else if (p < 0.72) { walk = 1; kneel = Math.sin(((p - 0.30) / 0.42) * Math.PI); }
+      else walk = Math.max(0, 1 - (p - 0.72) / 0.28);
+      const wx = L * (0.18 - walk * 0.84);
+      const wz = w.sgn * W * (0.62 - walk * 0.28);
+      const bob = walk > 0.02 && walk < 0.98 ? Math.abs(Math.sin(fxT * 10 + wi * 2)) * L * 0.025 : 0;
+      w.g.position.set(wx, bob - kneel * L * 0.04, wz);
+      w.g.rotation.z = kneel * 0.45;
+    }
+  }
+
+  return { group, beacon, updateTruck };
 }
 
 /* ---------- Part-Shaped Debris Geometries ---------- */

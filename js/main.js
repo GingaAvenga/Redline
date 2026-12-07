@@ -144,7 +144,7 @@ function captureReplayFrame(race) {
     sc: race.sc || 0,
     scPhase: race.scPhase || '',
     scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, str: race.scCar.in?.str || 0 } : null,
-    trucks: (race.trucks || []).map(tr => ({ s: tr.s, d: tr.d, state: tr.state })),
+    trucks: (race.trucks || []).map(tr => ({ s: tr.s, d: tr.d, x: tr.x, y: tr.y, theta: tr.theta, state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked })),
     cars: race.cars.map(c => ({
       id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
       theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,

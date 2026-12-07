@@ -14,18 +14,18 @@
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Titillium Web",system-ui,sans-serif;overflow-x:clip}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:12px max(4vw,16px);border-bottom:3px solid var(--red);background:#0c0e11}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;padding:10px 18px;border-bottom:3px solid var(--red);background:#0c0e11}
 .logo{font-weight:900;font-style:italic;font-size:34px;line-height:1}.logo span{color:var(--red)}
 .sub{color:var(--mute);font-size:14px}
 .chips{display:flex;flex-wrap:wrap;gap:6px 26px;margin-left:auto}
 .chip b{display:block;font-size:24px;line-height:1.1}.chip small{color:var(--mute);font-size:13px}
 #money,.up{color:var(--green)}
-main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:18px;padding:18px max(4vw,16px);max-width:1440px;margin:auto}
+main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:14px;padding:12px 16px;max-width:1920px;margin:auto}
 @media(max-width:960px){main{grid-template-columns:minmax(0,1fr)}}
 .col{display:grid;gap:18px;align-content:start}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;aspect-ratio:16/10;min-height:300px;background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;aspect-ratio:16/9;min-height:min(64vh,620px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}
