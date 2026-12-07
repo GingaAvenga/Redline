@@ -43,10 +43,19 @@ export function registerStockParts() {
     // Conformal front radiator grille, hood louver, & glass-lensed headlights (zero clipping!)
     g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.462, L * 0.480, -0.16, 0.16, { smooth: 3, nu: 6, nv: 10, offset: L * 0.0016 }), mats.carbon));
     g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.245, L * 0.335, -0.068, 0.068, { smooth: 3, nu: 6, nv: 6, offset: L * 0.0016 }), mats.carbon));
-    addConformalLight(g, bodyStations, L * 0.415, L * 0.468, 0.085, 0.185, L, { type: 'head', intensity: 1.9 });
-    addConformalLight(g, bodyStations, L * 0.415, L * 0.468, -0.185, -0.085, L, { type: 'head', intensity: 1.9 });
-    addConformalLight(g, bodyStations, -L * 0.472, -L * 0.448, 0.065, 0.195, L, { type: 'tail', intensity: 2.0 });
-    addConformalLight(g, bodyStations, -L * 0.472, -L * 0.448, -0.195, -0.065, L, { type: 'tail', intensity: 2.0 });
+    // Stylized angry Next-Gen Cup squint-brow headlamps & wrap-around dual-stripe taillights
+    const stHeadIn = t => 0.135 - 0.055 * Math.pow(t, 0.75);
+    const stHeadOut = t => 0.155 + 0.048 * Math.sin(t * Math.PI * 0.80);
+    addConformalLight(g, bodyStations, L * 0.400, L * 0.470, stHeadIn, stHeadOut, L, {
+      type: 'head', style: 'stock', drlColor: 0xf4f9ff, drlEmissive: 0xdbeeff, accentColor: 0xffffff, accentEmissive: 0xeef6ff, intensity: 2.3,
+    });
+    addConformalLight(g, bodyStations, L * 0.400, L * 0.470, t => -stHeadOut(t), t => -stHeadIn(t), L, {
+      type: 'head', style: 'stock', drlColor: 0xf4f9ff, drlEmissive: 0xdbeeff, accentColor: 0xffffff, accentEmissive: 0xeef6ff, intensity: 2.3,
+    });
+    const stTailIn = t => 0.062 + 0.032 * t;
+    const stTailOut = t => 0.195 + 0.025 * Math.sin(t * Math.PI);
+    addConformalLight(g, bodyStations, -L * 0.472, -L * 0.440, stTailIn, stTailOut, L, { type: 'tail', style: 'tail-dual', intensity: 2.4 });
+    addConformalLight(g, bodyStations, -L * 0.472, -L * 0.440, t => -stTailOut(t), t => -stTailIn(t), L, { type: 'tail', style: 'tail-dual', intensity: 2.4 });
 
     // Seamless painted 24-pt fastback greenhouse + conformal curved glass windows (zero separate pillar sticks!)
     const cabStations = [

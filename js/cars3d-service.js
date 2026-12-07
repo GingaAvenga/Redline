@@ -95,8 +95,14 @@ export function buildTruckMesh(L) {
 
   // Conformal chrome grille, conformal glass-lensed headlights, & hazard side stripes
   group.add(new THREE.Mesh(buildSurfacePatch(lowerStations, L * 0.464, L * 0.477, -0.17, 0.17, { smooth: 3, nu: 6, nv: 10, offset: L * 0.0016 }), matChrome));
-  addConformalLight(group, lowerStations, L * 0.430, L * 0.472, 0.095, 0.195, L, { type: 'head', intensity: 2.2 });
-  addConformalLight(group, lowerStations, L * 0.430, L * 0.472, -0.195, -0.095, L, { type: 'head', intensity: 2.2 });
+  const recHeadIn = t => 0.132 - 0.040 * Math.pow(t, 0.8);
+  const recHeadOut = t => 0.162 + 0.044 * Math.sin(t * Math.PI * 0.82);
+  addConformalLight(group, lowerStations, L * 0.422, L * 0.474, recHeadIn, recHeadOut, L, {
+    type: 'head', style: 'truck', drlColor: 0xfff5d6, drlEmissive: 0xffd166, accentColor: 0xffffff, accentEmissive: 0xf4f9ff, intensity: 2.5,
+  });
+  addConformalLight(group, lowerStations, L * 0.422, L * 0.474, t => -recHeadOut(t), t => -recHeadIn(t), L, {
+    type: 'head', style: 'truck', drlColor: 0xfff5d6, drlEmissive: 0xffd166, accentColor: 0xffffff, accentEmissive: 0xf4f9ff, intensity: 2.5,
+  });
   for (const sgn of [-1, 1]) {
     const vA = sgn > 0 ? 0.220 : -0.265;
     const vB = sgn > 0 ? 0.265 : -0.220;

@@ -46,10 +46,19 @@ export function registerTruckParts() {
     // Conformal front pickup grille, hood vent, glass-lensed headlights, & smoked rear taillights
     g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.462, L * 0.478, -0.17, 0.17, { smooth: 3, nu: 6, nv: 10, offset: L * 0.0016 }), mats.carbon));
     g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.245, L * 0.345, -0.068, 0.068, { smooth: 3, nu: 6, nv: 6, offset: L * 0.0016 }), mats.carbon));
-    addConformalLight(g, bodyStations, L * 0.425, L * 0.470, 0.090, 0.190, L, { type: 'head', intensity: 2.0 });
-    addConformalLight(g, bodyStations, L * 0.425, L * 0.470, -0.190, -0.090, L, { type: 'head', intensity: 2.0 });
-    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.448, 0.115, 0.215, L, { type: 'tail', intensity: 2.0 });
-    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.448, -0.215, -0.115, L, { type: 'tail', intensity: 2.0 });
+    // Stylized C-clamp pickup LED headlamps & C-bracket rear taillights wrapping cleanly around corners
+    const trHeadIn = t => 0.130 - 0.042 * Math.pow(t, 0.8);
+    const trHeadOut = t => 0.158 + 0.046 * Math.sin(t * Math.PI * 0.82);
+    addConformalLight(g, bodyStations, L * 0.412, L * 0.472, trHeadIn, trHeadOut, L, {
+      type: 'head', style: 'truck', drlColor: 0xf4f9ff, drlEmissive: 0xdbeeff, accentColor: 0xffffff, accentEmissive: 0xfff3d4, intensity: 2.4,
+    });
+    addConformalLight(g, bodyStations, L * 0.412, L * 0.472, t => -trHeadOut(t), t => -trHeadIn(t), L, {
+      type: 'head', style: 'truck', drlColor: 0xf4f9ff, drlEmissive: 0xdbeeff, accentColor: 0xffffff, accentEmissive: 0xfff3d4, intensity: 2.4,
+    });
+    const trTailIn = t => 0.110 + 0.025 * t;
+    const trTailOut = t => 0.218 + 0.020 * Math.sin(t * Math.PI);
+    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.440, trTailIn, trTailOut, L, { type: 'tail', style: 'tail-c', intensity: 2.4 });
+    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.440, t => -trTailOut(t), t => -trTailIn(t), L, { type: 'tail', style: 'tail-c', intensity: 2.4 });
 
     // Seamless painted 24-pt pickup cab + conformal curved windshield, side windows, & rear window
     const cabBaseY = hoodTop * 0.90;

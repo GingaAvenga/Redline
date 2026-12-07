@@ -654,17 +654,18 @@ export function addConformalGlass(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
 
 export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts = {}) {
   const isTail = opts.type === 'tail';
+  const style = opts.style || (isTail ? 'tail-blade' : 'gt');
   const smooth = opts.smooth ?? 3;
-  const nu = opts.nu ?? 8;
-  const nv = opts.nv ?? 6;
+  const nu = opts.nu ?? 12;
+  const nv = opts.nv ?? 8;
   const v0Eval = typeof v0Fn === 'function' ? v0Fn : () => v0Fn;
   const v1Eval = typeof v1Fn === 'function' ? v1Fn : () => v1Fn;
 
-  // 1. Opaque dark optical housing flush on curved bodywork
+  // 1. Opaque dark contoured optical housing flush on curved bodywork
   const bucketMat = new THREE.MeshStandardMaterial({
-    color: isTail ? 0x16070a : 0x0a0c10,
-    roughness: 0.35,
-    metalness: 0.35,
+    color: isTail ? 0x140609 : 0x090b10,
+    roughness: 0.30,
+    metalness: 0.42,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
@@ -674,42 +675,104 @@ export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
     bucketMat
   ));
 
-  // 2. Inset bright LED DRL / tail signature blade conforming to the housing
+  // Helper to emit a sub-strip inside the contoured light housing (u in [0..1], f0..f1 in [0..1] across width)
   const ledMat = new THREE.MeshStandardMaterial({
     color: isTail ? 0xff2222 : (opts.drlColor ?? 0xf4f9ff),
     emissive: isTail ? 0xff1010 : (opts.drlEmissive ?? 0xdbeeff),
-    emissiveIntensity: opts.intensity ?? (isTail ? 2.2 : 2.5),
-    roughness: 0.12,
-    metalness: 0.1,
+    emissiveIntensity: opts.intensity ?? (isTail ? 2.4 : 2.8),
+    roughness: 0.10,
+    metalness: 0.08,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  const xSpan = x1 - x0;
-  const lx0 = x0 + xSpan * 0.18;
-  const lx1 = x1 - xSpan * 0.18;
-  const lv0 = t => {
-    const a = v0Eval(t), b = v1Eval(t);
-    return a + (b - a) * 0.22;
-  };
-  const lv1 = t => {
-    const a = v0Eval(t), b = v1Eval(t);
-    return a + (b - a) * 0.78;
-  };
-  group.add(new THREE.Mesh(
-    buildSurfacePatch(stations, lx0, lx1, lv0, lv1, { smooth, nu: 6, nv: 4, offset: L * 0.0025 }),
-    ledMat
-  ));
-
-  // 3. Flush clearcoated translucent glass lens covering the housing seamlessly
-  const lensMat = new THREE.MeshPhysicalMaterial({
-    color: isTail ? 0x70080c : (opts.lensTint ?? 0xe8f5ff),
-    roughness: 0.04,
+  const accentMat = opts.accentEmissive ? new THREE.MeshStandardMaterial({
+    color: opts.accentColor ?? 0xfff5d6,
+    emissive: opts.accentEmissive,
+    emissiveIntensity: (opts.intensity ?? 2.6) * 0.95,
+    roughness: 0.10,
     metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+  }) : ledMat;
+
+  const xSpan = x1 - x0;
+  const isRight = (v0Eval(0.5) + v1Eval(0.5)) >= 0;
+  const addSub = (u0, u1, f0, f1, mat = ledMat, off = 0.0025) => {
+    const sx0 = x0 + xSpan * u0;
+    const sx1 = x0 + xSpan * u1;
+    const sv0 = t => {
+      const tu = u0 + (u1 - u0) * t;
+      const a = v0Eval(tu), b = v1Eval(tu);
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      const ff0 = isRight ? f0 : (1 - f1);
+      return lo + (hi - lo) * ff0;
+    };
+    const sv1 = t => {
+      const tu = u0 + (u1 - u0) * t;
+      const a = v0Eval(tu), b = v1Eval(tu);
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      const ff1 = isRight ? f1 : (1 - f0);
+      return lo + (hi - lo) * ff1;
+    };
+    group.add(new THREE.Mesh(
+      buildSurfacePatch(stations, sx0, sx1, sv0, sv1, { smooth, nu: 6, nv: 4, offset: L * off }),
+      mat
+    ));
+  };
+
+  // 2. Stylized internal LED DRL / projector / tail-blade optics
+  if (style === 'gt') {
+    // Swept GT3 L-blade DRL along outer/lower edge + twin inner endurance projector pods
+    addSub(0.08, 0.90, 0.72, 0.90, ledMat);
+    addSub(0.76, 0.92, 0.14, 0.88, ledMat);
+    addSub(0.24, 0.44, 0.24, 0.56, accentMat);
+    addSub(0.50, 0.70, 0.26, 0.58, accentMat);
+  } else if (style === 'proto') {
+    // Endurance LMP dual-lens vertical stack + angled outer DRL slash
+    addSub(0.10, 0.88, 0.76, 0.92, ledMat);
+    addSub(0.18, 0.46, 0.22, 0.62, accentMat);
+    addSub(0.54, 0.82, 0.22, 0.62, accentMat);
+  } else if (style === 'hyper') {
+    // Aggressive LMH razor-thin horizontal fang blade + side claw ticks
+    addSub(0.12, 0.92, 0.66, 0.86, ledMat);
+    addSub(0.68, 0.86, 0.14, 0.72, ledMat);
+    addSub(0.32, 0.52, 0.20, 0.46, accentMat);
+  } else if (style === 'stock') {
+    // Next-Gen Cup angry squint-brow DRL + dual inner projector eyes
+    addSub(0.12, 0.88, 0.12, 0.30, ledMat);
+    addSub(0.26, 0.48, 0.44, 0.76, accentMat);
+    addSub(0.56, 0.78, 0.44, 0.76, accentMat);
+  } else if (style === 'truck') {
+    // Bold pickup C-clamp DRL perimeter + center twin LED bar
+    addSub(0.10, 0.90, 0.76, 0.92, ledMat);
+    addSub(0.10, 0.28, 0.14, 0.90, ledMat);
+    addSub(0.72, 0.90, 0.14, 0.90, ledMat);
+    addSub(0.36, 0.64, 0.32, 0.60, accentMat);
+  } else if (style === 'tail-dual') {
+    // Sculpted dual glowing red LED rings/stripes (GT / Stock)
+    addSub(0.16, 0.84, 0.14, 0.34, ledMat);
+    addSub(0.16, 0.84, 0.62, 0.84, ledMat);
+  } else if (style === 'tail-c') {
+    // C-bracket rear LED signature (Truck)
+    addSub(0.14, 0.86, 0.14, 0.34, ledMat);
+    addSub(0.14, 0.86, 0.66, 0.86, ledMat);
+    addSub(0.14, 0.34, 0.14, 0.86, ledMat);
+  } else {
+    // Razor-thin single LED tail blade
+    addSub(0.14, 0.86, 0.34, 0.66, ledMat);
+  }
+
+  // 3. Flush clearcoated translucent glass lens covering the contoured housing seamlessly
+  const lensMat = new THREE.MeshPhysicalMaterial({
+    color: isTail ? 0x5c060a : (opts.lensTint ?? 0xe8f5ff),
+    roughness: 0.04,
+    metalness: 0.10,
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
     transparent: true,
-    opacity: isTail ? 0.42 : 0.30,
+    opacity: isTail ? 0.40 : 0.28,
     depthWrite: false,
   });
   group.add(new THREE.Mesh(

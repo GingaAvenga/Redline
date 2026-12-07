@@ -48,15 +48,19 @@ export function registerGtParts() {
     const ventGeo = buildSurfacePatch(bodyStations, L * 0.235, L * 0.335, -0.065, 0.065, { smooth: 3, nu: 6, nv: 6, offset: L * 0.0016 });
     g.add(new THREE.Mesh(ventGeo, mats.carbon));
 
-    // Conformal glass-lensed GT3 swept headlights & smoked rear LED taillights (zero clipping!)
-    addConformalLight(g, bodyStations, L * 0.388, L * 0.460, t => 0.085 + t * 0.02, t => 0.165 + t * 0.02, L, {
-      type: 'head', drlColor: 0xfff3c4, drlEmissive: 0xffd86b, intensity: 2.4,
+    // Stylized swept teardrop GT3 headlights (amber DRL boomerang + crisp white twin projectors) & wrap-around dual-blade taillights
+    const gtHeadIn = t => 0.132 - 0.056 * Math.sin(t * Math.PI * 0.65);
+    const gtHeadOut = t => 0.146 + 0.046 * Math.sin(t * Math.PI * 0.85);
+    addConformalLight(g, bodyStations, L * 0.375, L * 0.464, gtHeadIn, gtHeadOut, L, {
+      type: 'head', style: 'gt', drlColor: 0xfff3c4, drlEmissive: 0xffc845, accentColor: 0xf4f9ff, accentEmissive: 0xd8ecff, intensity: 2.6,
     });
-    addConformalLight(g, bodyStations, L * 0.388, L * 0.460, t => -(0.165 + t * 0.02), t => -(0.085 + t * 0.02), L, {
-      type: 'head', drlColor: 0xfff3c4, drlEmissive: 0xffd86b, intensity: 2.4,
+    addConformalLight(g, bodyStations, L * 0.375, L * 0.464, t => -gtHeadOut(t), t => -gtHeadIn(t), L, {
+      type: 'head', style: 'gt', drlColor: 0xfff3c4, drlEmissive: 0xffc845, accentColor: 0xf4f9ff, accentEmissive: 0xd8ecff, intensity: 2.6,
     });
-    addConformalLight(g, bodyStations, -L * 0.474, -L * 0.448, 0.065, 0.185, L, { type: 'tail', intensity: 2.2 });
-    addConformalLight(g, bodyStations, -L * 0.474, -L * 0.448, -0.185, -0.065, L, { type: 'tail', intensity: 2.2 });
+    const gtTailIn = t => 0.060 + 0.030 * t;
+    const gtTailOut = t => 0.185 + 0.025 * Math.sin(t * Math.PI);
+    addConformalLight(g, bodyStations, -L * 0.474, -L * 0.440, gtTailIn, gtTailOut, L, { type: 'tail', style: 'tail-dual', intensity: 2.5 });
+    addConformalLight(g, bodyStations, -L * 0.474, -L * 0.440, t => -gtTailOut(t), t => -gtTailIn(t), L, { type: 'tail', style: 'tail-dual', intensity: 2.5 });
 
     // Conformal livery accent stripes on hood & flanks
     const hoodStripe = buildSurfacePatch(bodyStations, L * 0.20, L * 0.445, -0.022, 0.022, { smooth: 3, nu: 10, nv: 4, offset: L * 0.0012 });

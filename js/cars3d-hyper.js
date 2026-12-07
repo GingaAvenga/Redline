@@ -51,8 +51,12 @@ export function registerHyperParts() {
       ], L * 0.018, L * 0.024);
       g.add(setShadow(new THREE.Mesh(buildLoftedHull(fenderStations, { smooth: 3 }), mat1)));
 
-      // Conformal glass-lensed LMH LED light-blade headlights right on the curved fender nose
-      addConformalLight(g, fenderStations, L * 0.395, L * 0.456, -0.15, 0.15, L, { type: 'head', intensity: 2.5 });
+      // Stylized aggressive LMH fang-blade LED headlights tapering along the curved fender crest
+      const hIn = t => -0.02 - 0.12 * Math.sin(t * Math.PI * 0.78);
+      const hOut = t => 0.04 + 0.13 * Math.sin(t * Math.PI * 0.72);
+      addConformalLight(g, fenderStations, L * 0.375, L * 0.458, sgn > 0 ? hIn : t => -hOut(t), sgn > 0 ? hOut : t => -hIn(t), L, {
+        type: 'head', style: 'hyper', drlColor: 0xe8f8ff, drlEmissive: 0xaee6ff, accentColor: 0xffffff, accentEmissive: 0xe6f6ff, intensity: 2.8,
+      });
 
       // Undercut carbon sidepod floor-skirts & cooling intake recesses
       addBox(g, L * 0.36, L * 0.016, W * 0.11, mats.carbon, -L * 0.01, L * 0.022, sgn * W * 0.36);

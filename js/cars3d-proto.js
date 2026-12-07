@@ -57,9 +57,14 @@ export function registerProtoParts() {
       addBox(g, L * 0.035, L * 0.055, W * 0.115, mats.carbon, L * 0.09, L * 0.072, sgn * W * 0.27);
       addBox(g, L * 0.015, L * 0.048, W * 0.102, mats.dark, L * 0.102, L * 0.072, sgn * W * 0.27);
 
-      // Conformal glass-lensed endurance LED headlights & rear tail blades
-      addConformalLight(g, pontoonStations, L * 0.415, L * 0.482, -0.14, 0.14, L, { type: 'head', intensity: 2.4 });
-      addConformalLight(g, pontoonStations, -L * 0.456, -L * 0.435, -0.16, 0.16, L, { type: 'tail', intensity: 2.1 });
+      // Stylized sculpted endurance LMP teardrop headlights & razor-thin rear tail blades
+      const pHalf = t => 0.035 + 0.115 * Math.sin(t * Math.PI * 0.72);
+      addConformalLight(g, pontoonStations, L * 0.392, L * 0.484, t => -pHalf(t), pHalf, L, {
+        type: 'head', style: 'proto', drlColor: 0xf4f9ff, drlEmissive: 0xd8ecff, accentColor: 0xfff4cc, accentEmissive: 0xffd56b, intensity: 2.7,
+      });
+      addConformalLight(g, pontoonStations, -L * 0.456, -L * 0.432, t => -(0.06 + 0.10 * (1 - t)), t => (0.06 + 0.10 * (1 - t)), L, {
+        type: 'tail', style: 'tail-blade', intensity: 2.4,
+      });
 
       // Livery accent stripe along pontoon shoulder
       addBox(g, L * 0.62, L * 0.008, W * 0.028, mat2, -L * 0.02, L * 0.132, sgn * (zPontoon - W * 0.035));
