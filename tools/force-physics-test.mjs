@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { newRace, grid, step, deploySafetyCar } from '../js/sim.js';
+import { newRace, grid, step, deploySafetyCar, retire } from '../js/sim.js';
 import { stepVehicle, resolveCarCarCollision, buildSpec } from '../js/physics.js';
 import { geo, pose } from '../js/geometry.js';
 
@@ -657,4 +657,66 @@ const baseSt = {
   assert.ok(trailPostApexBrks <= 2, `Expected smooth Parabolica post-apex following (brks <= 2), got ${trailPostApexBrks}`);
   assert.ok(trailBrkStabs <= 2, `Expected no repeated Parabolica brake stabs (<= 2), got ${trailBrkStabs}`);
   console.log(`21. F2 Monza Curva Grande (brks=${curvaBrks}) & Parabolica following (postApex=${trailPostApexBrks}, stabs=${trailBrkStabs}): PASS`);
+}
+
+// 22. Mechanical DNF in a kart: pulls off line, no noclipping, and recovery/marshals clear track
+{
+  const kartTier = TIERS.find(t => t.id === 'kart');
+  const kartTrack = Object.values(TRACKS).find(t => t.type === 'kart');
+  const rng = mulberry32(606);
+  const p = { name: 'Me', num: 1, c1: '#f00', c2: '#fff', team: 'T', st: baseSt };
+  const ai = [
+    { name: 'A1', num: 2, c1: '#00f', c2: '#fff', team: 'T', st: baseSt },
+    { name: 'A2', num: 3, c1: '#0f0', c2: '#fff', team: 'T', st: baseSt },
+  ];
+  const R = newRace(kartTier, kartTrack, p, ai, rng);
+  R.laps = 8;
+  grid(R, rng);
+  R.state = 'racing';
+  const [me, follower, rammer] = R.cars;
+
+  // Put all cars on a straight, retire player with Mechanical fault
+  me.p = 0.05; me.d = 0.6; me.v = 28;
+  follower.p = 0.05 - 22 / R.G.L; follower.d = 0.6; follower.v = 25;
+  rammer.p = 0.5; rammer.d = 0; rammer.v = 20;
+  step(R, 0.01, rng);
+  const evRet = [];
+  R.scUsed = 2; // force green flag first to test marshal clearance
+  retire(R, me, 'Mechanical', rng, evRet);
+  assert.equal(me.rec, 'wait', 'Mechanical DNF must enter recovery wait queue');
+  const dAtRetire = Math.abs(me.d);
+
+  // Coast to stop: kart should pull off toward edge; approaching kart should not noclip if colliding
+  for (let i = 0; i < 60; i++) step(R, 0.05, rng);
+  assert.ok(Math.abs(me.d) > dAtRetire + 0.5, `Mechanical DNF should steer toward edge while coasting (|d| ${dAtRetire.toFixed(2)} -> ${Math.abs(me.d).toFixed(2)})`);
+
+  // Place stationary retired kart right on centerline and drive rammer directly into it -> must physically collide (no noclip)
+  me.v = 0; me.vx = 0; me.vy = 0; me.d = 0; me.recT = 0;
+  const psMe = pose(R.G, me.s, 0);
+  me.x = psMe.x; me.y = psMe.y; me.theta = psMe.a;
+  rammer.p = (me.s - R.L * 0.65 + R.G.L) % R.G.L / R.G.L; rammer.d = 0; rammer.v = 22;
+  const hitEvs = step(R, 0.02, rng);
+  assert.ok(me.v > 1.0 || rammer.v < 18, `Active car must physically collide with retired kart on track, not noclip (me.v=${me.v.toFixed(2)}, rammer.v=${rammer.v.toFixed(2)})`);
+  assert.ok(hitEvs.some(e => e.type === 'contact' || e.type === 'rub'), 'Collision with retired kart on track should emit contact/rub');
+
+  // After stopping and waiting >4s under green, marshals clear the retired kart behind the barrier
+  let cleared = false;
+  for (let i = 0; i < 200 && !cleared; i++) {
+    const evs = step(R, 0.05, rng);
+    if (evs.some(e => e.type === 'truckClear' && e.c === me)) cleared = true;
+  }
+  assert.ok(cleared && me.rec === 'done' && Math.abs(me.d) > R.G.hw, `Expected retired kart cleared off track (cleared=${cleared}, rec=${me.rec}, d=${me.d.toFixed(2)})`);
+
+  // Under Safety Car, a Mechanical DNF must dispatch a recovery truck and clear
+  R.scUsed = 0;
+  deploySafetyCar(R, []);
+  retire(R, follower, 'Mechanical', rng, []);
+  let dispatched = false, scCleared = false;
+  for (let i = 0; i < 600 && !scCleared; i++) {
+    const evs = step(R, 0.05, rng);
+    if (evs.some(e => e.type === 'truckDispatch' && e.c === follower)) dispatched = true;
+    if (evs.some(e => e.type === 'truckClear' && e.c === follower)) scCleared = true;
+  }
+  assert.ok(dispatched && scCleared && follower.rec === 'done', `Expected recovery truck dispatch & clear under SC (dispatched=${dispatched}, scCleared=${scCleared}, rec=${follower.rec})`);
+  console.log('22. Mechanical DNF pull-off, physical collision (no noclip), and truck/marshal clear: PASS');
 }

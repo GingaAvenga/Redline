@@ -154,7 +154,9 @@ export function grid(R, rng) {
 const inFrac = (f, a, b) => a <= b ? (f >= a && f <= b) : (f >= a || f <= b);
 const crossedFrac = (prevF, curF, target) => prevF <= curF ? (prevF < target && target <= curF) : (prevF < target || target <= curF);
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
+const sGapOf = (G, a, b) => { let ds = a.s - b.s; if (ds < -G.L * 0.5) ds += G.L; else if (ds > G.L * 0.5) ds -= G.L; return ds; };
 const onTrack = c => c.pitState === 'none' && !c.ghost && !c.out;
+const wreckOnTrack = (R, c) => c.out && c.rec !== 'done' && Math.abs(c.d) < R.G.hw + R.W;
 const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
 const safeBrakeA = R => Math.max(4, (R.veh.mu0 || 1.2) * 9.81 * 0.6);
 function followBuf(R, c) {
@@ -200,6 +202,7 @@ function syncExtTgt(G, c) {
 }
 
 function syncIfTeleported(R, c) {
+  if (c.out) return;
   if (Math.abs(c.p - c._syncP) > 1e-6 || Math.abs(c.d - c._syncD) > 1e-4 || Math.abs(c.v - c._syncV) > 1e-3) {
     c.s = (((c.p % 1) + 1) % 1) * R.G.L;
     const ps = pose(R.G, c.s, c.d);
@@ -393,7 +396,15 @@ function stepRetired(R, c, h, ev) {
   const G = R.G;
   if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
   if (c.v >= 0.05) {
-    c.in.thr = 0; c.in.brk = 0.35; c.in.str = 0; c.in.rev = false;
+    let str = 0;
+    if (c.why === 'Mechanical') {
+      const side = Math.abs(c.d) > 0.4 ? Math.sign(c.d) : (G.pitSide || 1);
+      const wall = (side >= 0 ? G.wallPos?.[c.segIdx] : G.wallNeg?.[c.segIdx]) ?? R.wall;
+      const pullD = side * Math.min(wall - R.W * 0.65, G.hw + R.W * 0.9);
+      const wantYaw = clamp((pullD - c.d) * 0.14, -0.35, 0.35);
+      str = clamp((wantYaw - (c.yaw || 0)) * 2.2, -0.75, 0.75);
+    }
+    c.in.thr = 0; c.in.brk = c.why === 'Mechanical' ? 0.25 : 0.35; c.in.str = str; c.in.rev = false;
     const surf = surfaceAt(G, c.s, c.d, c.segIdx, false);
     stepVehicle(c, R.veh, h, {
       surface: surf,
@@ -607,9 +618,11 @@ function planSpeed(R, c, act, pace, lim, rng) {
   const aSafe = safeBrakeA(R);
   const buf = followBuf(R, c);
   let bg = 1e9, blk = null, blkLatW = 0;
-  for (const o of act) {
+  for (const o of R.cars) {
     if (o === c) continue;
-    const g = gapOf(R, o, c);
+    const isWreck = wreckOnTrack(R, o);
+    if (!isWreck && !onTrack(o)) continue;
+    const g = isWreck ? sGapOf(G, o, c) : gapOf(R, o, c);
     const latAbs = Math.abs(o.d - c.d);
     if (g > 0 && g < R.L * 7 + c.v * 1.5 && g < bg && latAbs < R.W * 1.25 && !(g < R.L * 0.95 && latAbs > R.W * 0.92)) {
       bg = g; blk = o;
@@ -1210,6 +1223,12 @@ function think(R, c, act, rng, lim) {
     if (g > 0 && g < R.L * 5.5 && g < hg && (o.spinT > 0 || o.recState === 'OUT_OF_CONTROL' || o.recState === 'RECOVERING' || o.v < 6)) { haz = o; hg = g; }
     if (g < 0 && g > -R.L * 4) { if (o.p > c.p + .5) lapper = true; if (-g < R.L * 2.5 && o.p < c.p + .5) c.threat = true; }
   }
+  const wreckScan = Math.max(R.L * 8, c.v * 1.3);
+  for (const o of R.cars) {
+    if (!wreckOnTrack(R, o)) continue;
+    const g = sGapOf(G, o, c);
+    if (g > 0 && g < wreckScan && g < hg) { haz = o; hg = g; }
+  }
   c.ahead = A; c.aheadGap = ag;
   const agg = modeAgg(c);
   const pat = c.drv?.patience ?? .6;
@@ -1262,6 +1281,14 @@ function think(R, c, act, rng, lim) {
           }
         }
       }
+    }
+  }
+  for (const o of R.cars) {
+    if (!wreckOnTrack(R, o)) continue;
+    const g = sGapOf(G, o, c);
+    if (Math.abs(g) < besideGap) {
+      beside = true;
+      if (o.d >= c.d) hi = Math.min(hi, o.d - sideMargin); else lo = Math.max(lo, o.d + sideMargin);
     }
   }
   // Hairpins: nobody can run further inside than full lock allows, so a car caught there tucks in behind.
@@ -1387,9 +1414,11 @@ function resolve(R, act, rng, ev) {
     let deltaS = proj.s - prevS;
     if (deltaS < -G.L * 0.5) deltaS += G.L;
     else if (deltaS > G.L * 0.5) deltaS -= G.L;
-    car.p += deltaS / G.L;
-    if (!car.out && !car.done && car !== R.scCar && Math.floor(car.p) > Math.floor(prevP)) {
-      cross(R, car, ev, rng);
+    if (!car.out) {
+      car.p += deltaS / G.L;
+      if (!car.done && car !== R.scCar && Math.floor(car.p) > Math.floor(prevP)) {
+        cross(R, car, ev, rng);
+      }
     }
     car.yaw = wrapA(car.theta - proj.heading);
     car.yawV = car.omega;
@@ -1409,6 +1438,15 @@ function resolve(R, act, rng, ev) {
       if (Math.hypot(x.x - R.scCar.x, x.y - R.scCar.y) > R.L * 1.4) continue;
       const c = collectCarContacts(x, R.scCar, halfL, halfW, mass, Iz, R.scSpec.mass, R.scSpec.Iz, { openWheel: false, yawResist });
       if (c) { c.isSc = true; contacts.push(c); }
+    }
+  }
+  for (const w of R.cars) {
+    if (!wreckOnTrack(R, w)) continue;
+    for (let a = 0; a < act.length; a++) {
+      const x = act[a];
+      if (Math.hypot(x.x - w.x, x.y - w.y) > R.L * 1.4) continue;
+      const c = collectCarContacts(x, w, halfL, halfW, mass, Iz, mass, Iz, { openWheel: R.openWheel, carKind: R.carKind, yawResist });
+      if (c) contacts.push(c);
     }
   }
   if (contacts.length) {
@@ -1522,8 +1560,8 @@ export function retire(R, c, why, rng, ev) {
   if (c.out || c.done) return;
   c.out = true; c.why = why; c.boost = ''; c.pitT = 0; c.pitReq = false;
   const stranded = why === 'Crash' || why === 'Beached' || why === 'Detached wheel';
-  if (stranded) c.rec = 'wait';
-  else { c.fire = 0.22; c.rec = 'none'; }
+  c.rec = 'wait';
+  if (!stranded) c.fire = 0.22;
   ev.push({ type: 'dnf', c, why });
   maybeCaution(R, why === 'Beached' ? 0.65 : stranded ? 1 : 0.35, rng, ev);
   checkEnd(R, ev);
