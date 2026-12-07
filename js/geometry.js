@@ -8,6 +8,158 @@ const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radiu
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
+// Exact 2D periodic box-constrained minimum-curvature racing line (Braghin / Heilmeier QP):
+// min_{|d|<=lim} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
+// where r_k = c_k + d_k * n_k. Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + PDAS.
+function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
+  const N = cx.length;
+  const invDs2 = 1 / (ds * ds), invDs4 = invDs2 * invDs2;
+
+  // Lightly Gaussian-smooth c''_k to strip C1 Catmull-Rom OSM knot ripples without blurring chicane apexes
+  const rawC2x = new Float64Array(N), rawC2y = new Float64Array(N);
+  for (let k = 0; k < N; k++) {
+    const km = (k - 1 + N) % N, kp = (k + 1) % N;
+    rawC2x[k] = cx[km] - 2 * cx[k] + cx[kp];
+    rawC2y[k] = cy[km] - 2 * cy[k] + cy[kp];
+  }
+  const sigM = hw * (isOval ? 1.5 : 0.65);
+  const rad = Math.min(Math.floor((N - 1) / 2), Math.max(1, Math.round(sigM * 2.2 / ds)));
+  const kern = new Float64Array(2 * rad + 1);
+  let kSum = 0;
+  for (let j = -rad; j <= rad; j++) { const w = Math.exp(-0.5 * (j * ds / sigM) ** 2); kern[j + rad] = w; kSum += w; }
+  const c2x = new Float64Array(N), c2y = new Float64Array(N);
+  for (let k = 0; k < N; k++) {
+    let sx = 0, sy = 0;
+    for (let j = -rad; j <= rad; j++) {
+      const idxK = (k + j + N) % N, w = kern[j + rad];
+      sx += rawC2x[idxK] * w; sy += rawC2y[idxK] * w;
+    }
+    c2x[k] = sx / kSum; c2y[k] = sy / kSum;
+  }
+
+  // Assemble symmetric cyclic pentadiagonal Hessian (a0 diag, a1 off+1, a2 off+2) and linear RHS
+  const ell = isOval ? 55 : 100;
+  const w1 = 1 / (ell * ell);
+  const w0 = isOval ? 1e-6 : 2e-8;
+  const wD2 = (isOval ? 0.08 : 0.02) * invDs4;
+  const a0 = new Float64Array(N), a1 = new Float64Array(N), a2 = new Float64Array(N), rhsBase = new Float64Array(N);
+  const ix = [0, 0, 0], vx = [0, 0, 0], vy = [0, 0, 0];
+  for (let k = 0; k < N; k++) {
+    const km = (k - 1 + N) % N, kp = (k + 1) % N;
+    ix[0] = km; ix[1] = k; ix[2] = kp;
+    vx[0] = nx[km]; vx[1] = -2 * nx[k]; vx[2] = nx[kp];
+    vy[0] = ny[km]; vy[1] = -2 * ny[k]; vy[2] = ny[kp];
+    for (let p = 0; p < 3; p++) {
+      const ip = ix[p];
+      rhsBase[ip] -= (c2x[k] * vx[p] + c2y[k] * vy[p]) * invDs4;
+      for (let q = 0; q < 3; q++) {
+        const iq = ix[q];
+        const diff = (iq - ip + N) % N;
+        if (diff > 2) continue;
+        const val = (vx[p] * vx[q] + vy[p] * vy[q]) * invDs4;
+        if (diff === 0) a0[ip] += val;
+        else if (diff === 1) a1[ip] += val;
+        else a2[ip] += val;
+      }
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    a0[i] += 6 * wD2 + 2 * w1 * invDs2 + w0;
+    a1[i] += -4 * wD2 - w1 * invDs2;
+    a2[i] += wD2;
+  }
+
+  const m = N - 2;
+  const active = new Int8Array(N);
+  const d = new Float64Array(N);
+  const D = new Float64Array(m), L1 = new Float64Array(m), L2 = new Float64Array(m);
+  const u0 = new Float64Array(m), u1 = new Float64Array(m);
+  const z0 = new Float64Array(m), z1 = new Float64Array(m), zr = new Float64Array(m);
+  const da0 = new Float64Array(N), drhs = new Float64Array(N);
+  const big = 1e11 * invDs4;
+
+  const solveM = (b, out) => {
+    for (let i = 0; i < m; i++) {
+      let s = b[i];
+      if (i >= 1) s -= L1[i - 1] * out[i - 1];
+      if (i >= 2) s -= L2[i - 2] * out[i - 2];
+      out[i] = s;
+    }
+    for (let i = m - 1; i >= 0; i--) {
+      let s = out[i] / D[i];
+      if (i + 1 < m) s -= L1[i] * out[i + 1];
+      if (i + 2 < m) s -= L2[i] * out[i + 2];
+      out[i] = s;
+    }
+  };
+
+  const solveActive = () => {
+    for (let i = 0; i < N; i++) {
+      if (active[i] !== 0) { da0[i] = a0[i] + big; drhs[i] = rhsBase[i] + big * active[i] * lim; }
+      else { da0[i] = a0[i]; drhs[i] = rhsBase[i]; }
+    }
+    for (let i = 0; i < m; i++) {
+      let di = da0[i];
+      if (i >= 1) di -= L1[i - 1] * L1[i - 1] * D[i - 1];
+      if (i >= 2) di -= L2[i - 2] * L2[i - 2] * D[i - 2];
+      D[i] = di;
+      if (i + 1 < m) {
+        let s1 = a1[i];
+        if (i >= 1) s1 -= L1[i - 1] * L2[i - 1] * D[i - 1];
+        L1[i] = s1 / di;
+      }
+      if (i + 2 < m) L2[i] = a2[i] / di;
+    }
+    u0.fill(0); u1.fill(0);
+    u0[0] = a2[m]; u0[m - 2] = a2[m - 2]; u0[m - 1] = a1[m - 1];
+    u1[0] = a1[m + 1]; u1[1] = a2[m + 1]; u1[m - 1] = a2[m - 1];
+    solveM(u0, z0); solveM(u1, z1); solveM(drhs, zr);
+    let s00 = da0[m], s01 = a1[m], s11 = da0[m + 1], r0 = drhs[m], r1 = drhs[m + 1];
+    for (let i = 0; i < m; i++) {
+      s00 -= u0[i] * z0[i]; s01 -= u0[i] * z1[i]; s11 -= u1[i] * z1[i];
+      r0 -= u0[i] * zr[i]; r1 -= u1[i] * zr[i];
+    }
+    const det = s00 * s11 - s01 * s01;
+    const xm = (s11 * r0 - s01 * r1) / det;
+    const xm1 = (-s01 * r0 + s00 * r1) / det;
+    for (let i = 0; i < m; i++) d[i] = zr[i] - z0[i] * xm - z1[i] * xm1;
+    d[m] = xm; d[m + 1] = xm1;
+  };
+
+  let converged = false;
+  for (let it = 0; it < 30; it++) {
+    solveActive();
+    let changed = 0;
+    for (let i = 0; i < N; i++) {
+      const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
+      const g = a0[i] * d[i] + a1[im1] * d[im1] + a1[i] * d[ip1] + a2[im2] * d[im2] + a2[i] * d[ip2] - rhsBase[i];
+      let na = 0;
+      if (d[i] > lim + 1e-6 || (active[i] === 1 && g < 0)) na = 1;
+      else if (d[i] < -lim - 1e-6 || (active[i] === -1 && g > 0)) na = -1;
+      if (na !== active[i]) { active[i] = na; changed++; }
+    }
+    if (changed === 0) { converged = true; break; }
+  }
+  if (!converged) {
+    for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+    for (let it = 0; it < 60; it++) {
+      let maxD = 0;
+      for (let i = 0; i < N; i++) {
+        const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
+        const target = (rhsBase[i] - a1[im1] * d[im1] - a1[i] * d[ip1] - a2[im2] * d[im2] - a2[i] * d[ip2]) / a0[i];
+        const nv = d[i] + 1.3 * (target - d[i]);
+        const cl = nv < -lim ? -lim : nv > lim ? lim : nv;
+        const diff = Math.abs(cl - d[i]);
+        if (diff > maxD) maxD = diff;
+        d[i] = cl;
+      }
+      if (maxD < 1e-5) break;
+    }
+  }
+  for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+  return d;
+}
+
 export function geo(t) {
   if (cache[t.id]) return cache[t.id];
   const raw = trackPoints(t);
@@ -63,24 +215,14 @@ export function geo(t) {
     ang[i] = Math.atan2(cy[b] - cy[a], cx[b] - cx[a]); nx[i] = -Math.sin(ang[i]); ny[i] = Math.cos(ang[i]);
   }
 
-  // racing line: relax lateral offsets toward a minimum-curvature path within the track limits
-  const lim = hw * .66, line = new Float64Array(N);
-  const rx = new Float64Array(cx), ry = new Float64Array(cy);
-  for (let it = 0; it < 1200; it++) {
-    let maxDelta = 0;
-    for (let i = 0; i < N; i++) {
-      const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
-      const tx = (-rx[i2] + 4 * rx[i1] + 4 * rx[j1] - rx[j2]) / 6;
-      const ty = (-ry[i2] + 4 * ry[i1] + 4 * ry[j1] - ry[j2]) / 6;
-      const v = (tx - cx[i]) * nx[i] + (ty - cy[i]) * ny[i];
-      const nv = v < -lim ? -lim : v > lim ? lim : v;
-      const d = Math.abs(nv - line[i]);
-      if (d > maxDelta) maxDelta = d;
-      line[i] = nv;
-      rx[i] = cx[i] + nv * nx[i];
-      ry[i] = cy[i] + nv * ny[i];
-    }
-    if (maxDelta < 1e-4) break;
+  // racing line: exact 2D minimum-curvature QP within ±0.82 * hw
+  const lim = hw * 0.82;
+  const line = solveRacingLine(cx, cy, nx, ny, ds, hw, lim, t.type === 'oval');
+  const rx = new Float64Array(N), ry = new Float64Array(N), lineD1 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    rx[i] = cx[i] + line[i] * nx[i];
+    ry[i] = cy[i] + line[i] * ny[i];
+    lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
   }
   const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
 
@@ -93,15 +235,16 @@ export function geo(t) {
     kap[i] = Math.abs(sk);
   }
   const ks = new Float64Array(N), signedK = new Float64Array(N);
+  const kw = [1, 4, 10, 14, 10, 4, 1];
   for (let i = 0; i < N; i++) {
     let k = 0, sk = 0;
-    for (let j = -2; j <= 2; j++) {
-      const idxJ = (i + j + N) % N;
-      k += kap[idxJ];
-      sk += signedKap[idxJ];
+    for (let j = -3; j <= 3; j++) {
+      const idxJ = (i + j + N) % N, w = kw[j + 3];
+      k += kap[idxJ] * w;
+      sk += signedKap[idxJ] * w;
     }
-    ks[i] = k / 5;
-    signedK[i] = sk / 5;
+    ks[i] = k / 44;
+    signedK[i] = sk / 44;
   }
   const cn = new Float64Array(N);
   let T = 0, Tc = 0;
@@ -265,12 +408,16 @@ export function geo(t) {
   }
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
 export const idx = (G, s) => seg(G, s)[0];
-export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (G.line[j] - G.line[i]) * f; }
+export function lineAt(G, s) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
+  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+}
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };

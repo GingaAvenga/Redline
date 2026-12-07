@@ -5,7 +5,7 @@ import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { drawCar, drawCarDot } from './render-art.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildTrackScene } from './models3d.js';
-import { computeShadowFrustum } from './track3d-math.js';
+import { computeShadowFrustum, evalWheelFx } from './track3d-math.js';
 
 export { drawCar };
 
@@ -278,6 +278,10 @@ export function makeView(cv) {
   });
 
   const projVec = new THREE.Vector3();
+  const _camFwd = new THREE.Vector3();
+  const _camRight = new THREE.Vector3();
+  const _camUp = new THREE.Vector3();
+  let listenerPose = null, audioDbg = null, showAcousticOverlay = false;
 
   function surfaceYAt(s, d = 0) {
     return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
@@ -619,10 +623,13 @@ export function makeView(cv) {
         const lf = R.veh ? R.veh.lf : R.L * 0.30;
         const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
         const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const mass = R.veh ? R.veh.mass : 800;
+        const fzNom = mass * 9.81 * 0.25;
         const anyLock = !!(c?.wheelLock?.[0] || c?.wheelLock?.[1]);
         for (let i = 0; i < 2; i++) {
           if (c?.cornerDmg?.[i]?.detached) continue;
           if (anyLock && !c.wheelLock[i]) continue;
+          if (c?.fz && (c.fz[i] || 0) < fzNom * 0.18) continue;
           const ly = i === 0 ? halfT : -halfT;
           const wx = wq.x + cosA * lf - sinA * ly;
           const wy = wq.y + sinA * lf + cosA * ly;
@@ -992,6 +999,30 @@ export function makeView(cv) {
       updateDynamicShadows(targetX, targetZ, halfW, halfH);
     }
     skyMesh.position.copy(activeCamera.position);
+    if (G && scale > 0) {
+      activeCamera.updateMatrixWorld();
+      activeCamera.getWorldDirection(_camFwd);
+      _camUp.copy(activeCamera.up).applyQuaternion(activeCamera.quaternion).normalize();
+      _camRight.crossVectors(_camFwd, _camUp).normalize();
+      const invS = 1 / scale;
+      const gTgt = tgt || (R && R.cars[0]);
+      const tWorldX = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).x) : (cx0 + targetX * invS);
+      const tWorldY = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).y) : (cy0 + targetZ * invS);
+      listenerPose = {
+        camX: cx0 + activeCamera.position.x * invS,
+        camY: cy0 + activeCamera.position.z * invS,
+        camZ: activeCamera.position.y * invS,
+        targetX: tWorldX,
+        targetY: tWorldY,
+        targetZ: 0,
+        fx: _camFwd.x, fy: _camFwd.z, fz: _camFwd.y,
+        rx: _camRight.x, ry: _camRight.z, rz: _camRight.y,
+        ux: _camUp.x, uy: _camUp.z, uz: _camUp.y,
+        mode: camMode,
+        zoom: cam.zoom,
+        focusCarId: gTgt ? gTgt.id : 0,
+      };
+    }
 
     // Projected screen length of a car to decide overview dot assist
     const carL = (R?.L || 4.8) * scale;
@@ -1001,6 +1032,7 @@ export function makeView(cv) {
     if (R && G) {
       if (carKind !== kind) { clearCars(); carKind = kind; }
       const u = G.hw, carW = R.W || R.L * 0.42;
+      const chance = rate => Math.random() < (1 - Math.exp(-rate * dt));
 
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
@@ -1082,51 +1114,51 @@ export function makeView(cv) {
         }
 
         // Live tire smoke, gravel dust, and fire FX
+        if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           const lf = R.veh ? R.veh.lf : R.L * 0.30;
           const lr = R.veh ? R.veh.lr : R.L * 0.30;
           const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
           const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
-          const peakA = R.alphaPeak || 0.14;
+          const mass = R.veh ? R.veh.mass : 800;
+          const fzNom = mass * 9.81 * 0.25;
           const markW = Math.max(0.24, carW * 0.17);
           const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
           for (let i = 0; i < 4; i++) {
-            if (c.cornerDmg?.[i]?.detached) continue;
+            if (c.cornerDmg?.[i]?.detached) {
+              entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+              continue;
+            }
+            const fz = c.fz ? (c.fz[i] || 0) : fzNom;
+            const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt);
+            entry.wheelSlipT[i] = fx.slipT;
+            if (!fx.mark && fx.smokeRate <= 0) continue;
             const wx = wq.x + cosA * lx[i] - sinA * ly[i];
             const wy = wq.y + sinA * lx[i] + cosA * ly[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
-            const locked = !!(c.wheelLock && c.wheelLock[i]);
-            const absAlpha = Math.abs((c.alpha && c.alpha[i]) || 0);
-            const slipExcess = absAlpha - peakA * 1.08;
-            const rearSpin = i >= 2 && (c.rearSat || 0) > 0.98 && (c.in?.thr || 0) > 0.4;
-            if (locked) {
+            if (fx.mark) {
               addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              if (Math.random() < 0.45) {
-                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * 0.16, 0xf2f4f7, 0.5, 'smoke');
-              }
-            } else if (slipExcess > 0.025 || rearSpin) {
-              if (slipExcess > 0.04 || rearSpin) {
-                addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
-              }
-              const slipInt = Math.min(1, Math.max(0.25, slipExcess / 0.25));
-              if (Math.random() < 0.20 + 0.40 * slipInt) {
-                emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
-              }
+            }
+            if (fx.smokeRate > 0 && chance(fx.smokeRate)) {
+              const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
             }
           }
-          if (c.offTrack && Math.random() < 0.4) {
+          if (c.offTrack && chance(24)) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
           }
+        } else {
+          for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
         }
         if (entry.wheels && c.cornerDmg) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           for (let wi = 0; wi < entry.wheels.length; wi++) {
             const det = !!c.cornerDmg[wi]?.detached;
             entry.wheels[wi].visible = !det;
-            if (det && c.v > 3 && Math.random() < 0.65) {
+            if (det && c.v > 3 && chance(45)) {
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
               const sx = wq.x + cosA * lx - sinA * ly;
@@ -1136,8 +1168,8 @@ export function makeView(cv) {
           }
         }
         if (c.fire > 0) {
-          if (Math.random() < 0.6) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
-          if (c.fire > 0.25 && Math.random() < 0.7) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
+          if (chance(38)) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
+          if (c.fire > 0.25 && chance(45)) emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
         }
       }
 
@@ -1335,6 +1367,84 @@ export function makeView(cv) {
       }
     }
 
+    if (showAcousticOverlay && audioDbg && G) {
+      const m = audioDbg.mic;
+      const mp = m ? projectTo2D((m.x - cx0) * scale, m.z * scale, (m.y - cy0) * scale) : null;
+      const micScr = (mp && mp.vis) ? mp : { x: W * 0.5, y: H * 0.94, vis: false };
+      hg.save();
+      if (Array.isArray(audioDbg.rays)) {
+        for (const r of audioDbg.rays) {
+          const cp = projectTo2D((r.carX - cx0) * scale, r.carZ * scale, (r.carY - cy0) * scale);
+          if (!cp.vis) continue;
+          hg.lineWidth = r.focus ? 2 : 1.1;
+          hg.strokeStyle = r.occludedWalls > 0
+            ? 'rgba(255,95,80,0.72)'
+            : r.forestMeters > 8
+              ? 'rgba(72,216,130,0.72)'
+              : 'rgba(86,204,242,0.68)';
+          hg.setLineDash([]);
+          hg.beginPath();
+          hg.moveTo(cp.x, cp.y);
+          hg.lineTo(micScr.x, micScr.y);
+          hg.stroke();
+
+          if (Array.isArray(r.reflections)) {
+            for (const rf of r.reflections) {
+              const hp = projectTo2D((rf.hitX - cx0) * scale, rf.hitZ * scale, (rf.hitY - cy0) * scale);
+              if (!hp.vis) continue;
+              hg.strokeStyle = 'rgba(245,197,24,0.85)';
+              hg.lineWidth = r.focus ? 1.5 : 1.0;
+              hg.setLineDash([4, 4]);
+              hg.beginPath();
+              hg.moveTo(cp.x, cp.y);
+              hg.lineTo(hp.x, hp.y);
+              hg.lineTo(micScr.x, micScr.y);
+              hg.stroke();
+              hg.setLineDash([]);
+              hg.fillStyle = '#f5c518';
+              hg.beginPath();
+              hg.arc(hp.x, hp.y, 3.2, 0, Math.PI * 2);
+              hg.fill();
+            }
+          }
+        }
+        if (micScr.vis) {
+          hg.fillStyle = '#ffffff';
+          hg.strokeStyle = '#111111';
+          hg.lineWidth = 2;
+          hg.beginPath();
+          hg.arc(micScr.x, micScr.y, 4.5, 0, Math.PI * 2);
+          hg.fill();
+          hg.stroke();
+        }
+      }
+
+      const fd = audioDbg.focusDrivetrain;
+      const fr = Array.isArray(audioDbg.rays) ? (audioDbg.rays.find(x => x.focus) || audioDbg.rays[0]) : null;
+      const rm = audioDbg.reverbMix || { concrete: 0, forest: 0, open: 1 };
+      const lines = [
+        `ACOUSTIC RAYS ${audioDbg.running ? 'LIVE' : 'MUTED'}`,
+        fd ? `G${fd.gear} · ${Math.round(fd.rpm)} RPM · Load ${Math.round(fd.load * 100)}%` : 'Drivetrain idle',
+        fr ? `Delay ${fr.delayMs.toFixed(1)} ms · Dist ${fr.dist.toFixed(0)} m · Occl ${fr.occludedWalls}` : 'No active ray',
+        `Reverb C:${Math.round(rm.concrete * 100)}% F:${Math.round(rm.forest * 100)}% O:${Math.round(rm.open * 100)}%`,
+      ];
+      const bx = Math.max(10, W - 282), by = 10, bw = 272, bh = 66;
+      hg.fillStyle = 'rgba(12,14,18,0.82)';
+      hg.strokeStyle = 'rgba(255,255,255,0.18)';
+      hg.lineWidth = 1;
+      rr(hg, bx, by, bw, bh, 6);
+      hg.fill();
+      hg.stroke();
+      hg.fillStyle = '#e8eef5';
+      hg.font = '600 11px "Titillium Web",monospace';
+      hg.textAlign = 'left';
+      hg.textBaseline = 'top';
+      for (let i = 0; i < lines.length; i++) {
+        hg.fillText(lines[i], bx + 8, by + 6 + i * 14);
+      }
+      hg.restore();
+    }
+
     if (flashT > 0) {
       hg.fillStyle = `rgba(227,38,27,${(flashT / 0.35) * 0.22})`;
       hg.fillRect(0, 0, W, H);
@@ -1359,6 +1469,9 @@ export function makeView(cv) {
       layout();
     },
     getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
+    getListener: () => listenerPose,
+    setAcousticOverlay: on => { showAcousticOverlay = !!on; },
+    setAudioDebug: dbg => { audioDbg = dbg; },
     at: (s, d) => P(s, d || 0),
   };
 }

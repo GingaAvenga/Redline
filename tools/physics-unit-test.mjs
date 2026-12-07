@@ -555,4 +555,55 @@ test('35. Pit-wall nose end-cap near d=wallAbs stops longitudinally without popp
   assert(latDisp < 0.02, `expected no lateral pop at pit-wall nose, latDisp=${latDisp}m`);
 });
 
+test('36. Load-proportionate differential prevents false inside-rear wheelSpin during normal cornering', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 45, in: { thr: 0.65, brk: 0, str: 0.11 } });
+  for (let i = 0; i < 40; i++) stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  assert(c.fz[2] < c.fz[3] * 0.85, `expected inside rear (2) unloaded relative to outside (3), fz=${c.fz}`);
+  assert(c.wheelSpin[2] === false && c.wheelSpin[3] === false, `expected no false rear wheelSpin, got ${c.wheelSpin}`);
+  assert(c.slipPower[2] < spec.mass * 12, `expected low inside-rear slipPower, got ${c.slipPower[2]}`);
+});
+
+test('37. Open-wheel multi-subshape contact keeps simultaneous overlaps & yawResist acts inside solver', () => {
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 0 });
+  const b = makeCar({ x: 0, y: 1.35, theta: 0, vx: 30, vy: -2.0 });
+  const col = collectCarContacts(a, b, 2.5, 1.05, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
+  assert(col && col.points.length >= 2, `expected multi-point manifold across sub-shapes, got ${col?.points?.length}`);
+  const a1 = makeCar({ x: 0, y: 0, theta: 0, vx: 25, vy: 0 }), b1 = makeCar({ x: 4.1, y: 1.5, theta: 0.15, vx: 15, vy: 0 });
+  const a2 = makeCar({ x: 0, y: 0, theta: 0, vx: 25, vy: 0 }), b2 = makeCar({ x: 4.1, y: 1.5, theta: 0.15, vx: 15, vy: 0 });
+  resolveCarCarCollision(a1, b1, 2.3, 1.0, 1320, 1800, 1320, 1800, { yawResist: 1 });
+  resolveCarCarCollision(a2, b2, 2.3, 1.0, 1320, 1800, 1320, 1800, { yawResist: 3 });
+  assert(Math.abs(b2.omega) < Math.abs(b1.omega) * 0.75, `expected yawResist inside solver to reduce omega (${b2.omega} vs ${b1.omega})`);
+});
+
+test('38. No 2cm global airborne cutoff: pitched 2.5cm hop keeps grounded rear tires active', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 35, z: 0.025, pitch: 0.03, vz: 0, in: { thr: 0.7, brk: 0, str: 0.2 } });
+  stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  assert(c.fz[2] > 0 && c.fz[3] > 0, `expected rear wheels grounded during pitched 2.5cm hop, fz=${c.fz}`);
+  assert(c.isAirborne === false, 'car with grounded rear wheels must not be marked airborne');
+  assert(c.axLon > 1.0, `expected active drive acceleration from grounded rear wheels, got axLon=${c.axLon}`);
+});
+
+test('39. Soft touchdown populates grounded fz and spring droop keeps flat 2.5cm GT/stock hop grounded', () => {
+  const gpSpec = buildSpec(TIER.gp);
+  for (const [z0, vz0] of [[0.0005, -0.3], [0.0022, -0.25]]) {
+    const soft = makeCar({ vx: 30, z: z0, vz: vz0, in: { thr: 0.5, brk: 0, str: 0.1 } });
+    stepVehicle(soft, gpSpec, 0.01, { surface: 'asphalt' });
+    assert(soft.z <= 0, `soft landing (${z0}, ${vz0}) must reach z<=0, got ${soft.z}`);
+    assert(soft.isAirborne === false, `soft landing (${z0}, ${vz0}) must not stay airborne`);
+    assert(soft.fz.every(f => f > 0), `soft landing (${z0}, ${vz0}) must populate grounded fz, got ${soft.fz}`);
+  }
+  for (const tier of [TIER.gt3, TIER.cup]) {
+    const spec = buildSpec(tier);
+    const hop = makeCar({ vx: 35, z: 0.025, vz: 0, pitch: 0, roll: 0, in: { thr: 0.4, brk: 0, str: 0.2 } });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    assert(hop.fz.every(f => f > 0), `${tier.id} flat 2.5cm hop must keep droop load on all 4 corners, got ${hop.fz}`);
+    assert(hop.isAirborne === false, `${tier.id} flat 2.5cm hop must stay grounded`);
+    assert(Math.abs(hop.ayLat) > 1.0, `${tier.id} flat 2.5cm hop must keep lateral grip, got ayLat=${hop.ayLat}`);
+  }
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

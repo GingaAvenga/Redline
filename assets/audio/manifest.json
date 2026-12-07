@@ -1,0 +1,513 @@
+{
+  "version": 1,
+  "sampleRate": 24000,
+  "families": {
+    "kart": {
+      "source": "engines/atg-video-1/01_honda_trx520.mr",
+      "tiers": [
+        "kart"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 2400,
+          "off": "kart/2400_off.wav",
+          "on": "kart/2400_on.wav",
+          "offMeta": {
+            "samples": 5245,
+            "durationSec": 0.2185,
+            "cycles": 4,
+            "seamJumpRatio": 0.0011,
+            "rmsRaw": 13884.1
+          },
+          "onMeta": {
+            "samples": 5241,
+            "durationSec": 0.2184,
+            "cycles": 4,
+            "seamJumpRatio": 0.003,
+            "rmsRaw": 12055.4
+          }
+        },
+        {
+          "rpm": 4000,
+          "off": "kart/4000_off.wav",
+          "on": "kart/4000_on.wav",
+          "offMeta": {
+            "samples": 4936,
+            "durationSec": 0.2057,
+            "cycles": 6,
+            "seamJumpRatio": 0.001,
+            "rmsRaw": 10984.5
+          },
+          "onMeta": {
+            "samples": 4939,
+            "durationSec": 0.2058,
+            "cycles": 6,
+            "seamJumpRatio": 0.0161,
+            "rmsRaw": 15467.9
+          }
+        },
+        {
+          "rpm": 5600,
+          "off": "kart/5600_off.wav",
+          "on": "kart/5600_on.wav",
+          "offMeta": {
+            "samples": 5401,
+            "durationSec": 0.225,
+            "cycles": 9,
+            "seamJumpRatio": 0.0064,
+            "rmsRaw": 15733.9
+          },
+          "onMeta": {
+            "samples": 5400,
+            "durationSec": 0.225,
+            "cycles": 9,
+            "seamJumpRatio": 0.0339,
+            "rmsRaw": 16679.4
+          }
+        }
+      ]
+    },
+    "i4": {
+      "source": "engines/atg-video-1/05_honda_vtec.mr",
+      "tiers": [
+        "f4",
+        "nxt"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 2400,
+          "off": "i4/2400_off.wav",
+          "on": "i4/2400_on.wav",
+          "offMeta": {
+            "samples": 4800,
+            "durationSec": 0.2,
+            "cycles": 4,
+            "seamJumpRatio": 0.1254,
+            "rmsRaw": 14450.7
+          },
+          "onMeta": {
+            "samples": 4778,
+            "durationSec": 0.1991,
+            "cycles": 4,
+            "seamJumpRatio": 0.0557,
+            "rmsRaw": 15294.7
+          }
+        },
+        {
+          "rpm": 5200,
+          "off": "i4/5200_off.wav",
+          "on": "i4/5200_on.wav",
+          "offMeta": {
+            "samples": 5538,
+            "durationSec": 0.2308,
+            "cycles": 10,
+            "seamJumpRatio": 0.0306,
+            "rmsRaw": 10326.9
+          },
+          "onMeta": {
+            "samples": 5539,
+            "durationSec": 0.2308,
+            "cycles": 10,
+            "seamJumpRatio": 0.0725,
+            "rmsRaw": 16091.5
+          }
+        },
+        {
+          "rpm": 7800,
+          "off": "i4/7800_off.wav",
+          "on": "i4/7800_on.wav",
+          "offMeta": {
+            "samples": 5170,
+            "durationSec": 0.2154,
+            "cycles": 14,
+            "seamJumpRatio": 0.1135,
+            "rmsRaw": 12643.6
+          },
+          "onMeta": {
+            "samples": 5156,
+            "durationSec": 0.2148,
+            "cycles": 14,
+            "seamJumpRatio": 0.0638,
+            "rmsRaw": 11352.2
+          }
+        }
+      ]
+    },
+    "i6": {
+      "source": "engines/bmw/M52B28.mr",
+      "tiers": [
+        "gt4"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 2100,
+          "off": "i6/2100_off.wav",
+          "on": "i6/2100_on.wav",
+          "offMeta": {
+            "samples": 5487,
+            "durationSec": 0.2286,
+            "cycles": 4,
+            "seamJumpRatio": 0.0323,
+            "rmsRaw": 3980.8
+          },
+          "onMeta": {
+            "samples": 5487,
+            "durationSec": 0.2286,
+            "cycles": 4,
+            "seamJumpRatio": 0.0959,
+            "rmsRaw": 14785.2
+          }
+        },
+        {
+          "rpm": 4400,
+          "off": "i6/4400_off.wav",
+          "on": "i6/4400_on.wav",
+          "offMeta": {
+            "samples": 5236,
+            "durationSec": 0.2182,
+            "cycles": 8,
+            "seamJumpRatio": 0.1886,
+            "rmsRaw": 17090.3
+          },
+          "onMeta": {
+            "samples": 5238,
+            "durationSec": 0.2182,
+            "cycles": 8,
+            "seamJumpRatio": 0.0594,
+            "rmsRaw": 9215.6
+          }
+        },
+        {
+          "rpm": 6800,
+          "off": "i6/6800_off.wav",
+          "on": "i6/6800_on.wav",
+          "offMeta": {
+            "samples": 5082,
+            "durationSec": 0.2117,
+            "cycles": 12,
+            "seamJumpRatio": 0.0496,
+            "rmsRaw": 12388.7
+          },
+          "onMeta": {
+            "samples": 5083,
+            "durationSec": 0.2118,
+            "cycles": 12,
+            "seamJumpRatio": 0.1048,
+            "rmsRaw": 13137.5
+          }
+        }
+      ]
+    },
+    "v6": {
+      "source": "engines/atg-video-2/06_even_fire_v6.mr",
+      "tiers": [
+        "f2",
+        "hyper"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 3200,
+          "off": "v6/3200_off.wav",
+          "on": "v6/3200_on.wav",
+          "offMeta": {
+            "samples": 5400,
+            "durationSec": 0.225,
+            "cycles": 6,
+            "seamJumpRatio": 0.2237,
+            "rmsRaw": 10778.8,
+            "centroidHz": 1007.2,
+            "above300Pct": 47.5
+          },
+          "onMeta": {
+            "samples": 5402,
+            "durationSec": 0.2251,
+            "cycles": 6,
+            "seamJumpRatio": 0.0467,
+            "rmsRaw": 14687.3,
+            "centroidHz": 543.5,
+            "above300Pct": 9.2
+          }
+        },
+        {
+          "rpm": 6000,
+          "off": "v6/6000_off.wav",
+          "on": "v6/6000_on.wav",
+          "offMeta": {
+            "samples": 5281,
+            "durationSec": 0.22,
+            "cycles": 11,
+            "seamJumpRatio": 0.1111,
+            "rmsRaw": 11541.5,
+            "centroidHz": 1048.3,
+            "above300Pct": 85.5
+          },
+          "onMeta": {
+            "samples": 5278,
+            "durationSec": 0.2199,
+            "cycles": 11,
+            "seamJumpRatio": 0.0599,
+            "rmsRaw": 10906.4,
+            "centroidHz": 1559.6,
+            "above300Pct": 88.8
+          }
+        },
+        {
+          "rpm": 8800,
+          "off": "v6/8800_off.wav",
+          "on": "v6/8800_on.wav",
+          "offMeta": {
+            "samples": 5236,
+            "durationSec": 0.2182,
+            "cycles": 16,
+            "seamJumpRatio": 0.3067,
+            "rmsRaw": 12401.7,
+            "centroidHz": 832.1,
+            "above300Pct": 92.0
+          },
+          "onMeta": {
+            "samples": 5240,
+            "durationSec": 0.2183,
+            "cycles": 16,
+            "seamJumpRatio": 0.2139,
+            "rmsRaw": 12490.7,
+            "centroidHz": 808.1,
+            "above300Pct": 65.3
+          }
+        }
+      ]
+    },
+    "stock_v8": {
+      "source": "engines/atg-video-2/07_gm_ls.mr",
+      "tiers": [
+        "late",
+        "truck",
+        "cup"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 1600,
+          "off": "stock_v8/1600_off.wav",
+          "on": "stock_v8/1600_on.wav",
+          "offMeta": {
+            "samples": 5400,
+            "durationSec": 0.225,
+            "cycles": 3,
+            "seamJumpRatio": 0.0633,
+            "rmsRaw": 11231.4
+          },
+          "onMeta": {
+            "samples": 5399,
+            "durationSec": 0.225,
+            "cycles": 3,
+            "seamJumpRatio": 0.0268,
+            "rmsRaw": 11730.4
+          }
+        },
+        {
+          "rpm": 3900,
+          "off": "stock_v8/3900_off.wav",
+          "on": "stock_v8/3900_on.wav",
+          "offMeta": {
+            "samples": 5170,
+            "durationSec": 0.2154,
+            "cycles": 7,
+            "seamJumpRatio": 0.0525,
+            "rmsRaw": 12319.2
+          },
+          "onMeta": {
+            "samples": 5167,
+            "durationSec": 0.2153,
+            "cycles": 7,
+            "seamJumpRatio": 0.0664,
+            "rmsRaw": 13174.2
+          }
+        },
+        {
+          "rpm": 6200,
+          "off": "stock_v8/6200_off.wav",
+          "on": "stock_v8/6200_on.wav",
+          "offMeta": {
+            "samples": 5110,
+            "durationSec": 0.2129,
+            "cycles": 11,
+            "seamJumpRatio": 0.0672,
+            "rmsRaw": 13884.8
+          },
+          "onMeta": {
+            "samples": 5110,
+            "durationSec": 0.2129,
+            "cycles": 11,
+            "seamJumpRatio": 0.1412,
+            "rmsRaw": 15647.0
+          }
+        }
+      ]
+    },
+    "race_v8": {
+      "source": "engines/atg-video-2/08_ferrari_f136_v8.mr",
+      "tiers": [
+        "gt3",
+        "lmp2"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 2000,
+          "off": "race_v8/2000_off.wav",
+          "on": "race_v8/2000_on.wav",
+          "offMeta": {
+            "samples": 5759,
+            "durationSec": 0.24,
+            "cycles": 4,
+            "seamJumpRatio": 0.0521,
+            "rmsRaw": 16773.8
+          },
+          "onMeta": {
+            "samples": 5729,
+            "durationSec": 0.2387,
+            "cycles": 4,
+            "seamJumpRatio": 0.0447,
+            "rmsRaw": 17708.3
+          }
+        },
+        {
+          "rpm": 5200,
+          "off": "race_v8/5200_off.wav",
+          "on": "race_v8/5200_on.wav",
+          "offMeta": {
+            "samples": 5530,
+            "durationSec": 0.2304,
+            "cycles": 10,
+            "seamJumpRatio": 0.0912,
+            "rmsRaw": 12550.3
+          },
+          "onMeta": {
+            "samples": 5532,
+            "durationSec": 0.2305,
+            "cycles": 10,
+            "seamJumpRatio": 0.0321,
+            "rmsRaw": 14016.7
+          }
+        },
+        {
+          "rpm": 8400,
+          "off": "race_v8/8400_off.wav",
+          "on": "race_v8/8400_on.wav",
+          "offMeta": {
+            "samples": 5133,
+            "durationSec": 0.2139,
+            "cycles": 15,
+            "seamJumpRatio": 0.1385,
+            "rmsRaw": 11560.8
+          },
+          "onMeta": {
+            "samples": 5143,
+            "durationSec": 0.2143,
+            "cycles": 15,
+            "seamJumpRatio": 0.0627,
+            "rmsRaw": 11381.0
+          }
+        }
+      ]
+    },
+    "gp_f1": {
+      "source": "engines/atg-video-2/12_ferrari_412_t2.mr",
+      "tiers": [
+        "gp",
+        "indy"
+      ],
+      "sampleRate": 24000,
+      "zones": [
+        {
+          "rpm": 4200,
+          "off": "gp_f1/4200_off.wav",
+          "on": "gp_f1/4200_on.wav",
+          "offMeta": {
+            "samples": 5485,
+            "durationSec": 0.2285,
+            "cycles": 8,
+            "seamJumpRatio": 0.4079,
+            "rmsRaw": 9841.1,
+            "centroidHz": 1037.4,
+            "above300Pct": 47.9
+          },
+          "onMeta": {
+            "samples": 5486,
+            "durationSec": 0.2286,
+            "cycles": 8,
+            "seamJumpRatio": 0.1479,
+            "rmsRaw": 10144.5,
+            "centroidHz": 995.3,
+            "above300Pct": 56.7
+          }
+        },
+        {
+          "rpm": 8400,
+          "off": "gp_f1/8400_off.wav",
+          "on": "gp_f1/8400_on.wav",
+          "offMeta": {
+            "samples": 5134,
+            "durationSec": 0.2139,
+            "cycles": 15,
+            "seamJumpRatio": 0.0891,
+            "rmsRaw": 11747.2,
+            "centroidHz": 879.2,
+            "above300Pct": 80.5
+          },
+          "onMeta": {
+            "samples": 5143,
+            "durationSec": 0.2143,
+            "cycles": 15,
+            "seamJumpRatio": 0.1323,
+            "rmsRaw": 11221.2,
+            "centroidHz": 662.3,
+            "above300Pct": 58.1
+          }
+        },
+        {
+          "rpm": 12200,
+          "off": "gp_f1/12200_off.wav",
+          "on": "gp_f1/12200_on.wav",
+          "offMeta": {
+            "samples": 5192,
+            "durationSec": 0.2163,
+            "cycles": 22,
+            "seamJumpRatio": 0.5776,
+            "rmsRaw": 11001.4,
+            "centroidHz": 1050.1,
+            "above300Pct": 88.6
+          },
+          "onMeta": {
+            "samples": 5193,
+            "durationSec": 0.2164,
+            "cycles": 22,
+            "seamJumpRatio": 0.0872,
+            "rmsRaw": 11597.7,
+            "centroidHz": 885.8,
+            "above300Pct": 55.8
+          }
+        }
+      ]
+    }
+  },
+  "tiers": {
+    "kart": "kart",
+    "f4": "i4",
+    "nxt": "i4",
+    "gt4": "i6",
+    "f2": "v6",
+    "hyper": "v6",
+    "late": "stock_v8",
+    "truck": "stock_v8",
+    "cup": "stock_v8",
+    "gt3": "race_v8",
+    "lmp2": "race_v8",
+    "gp": "gp_f1",
+    "indy": "gp_f1"
+  }
+}
