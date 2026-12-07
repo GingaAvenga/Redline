@@ -244,7 +244,7 @@ export function createAudioEngine() {
   function upgradeVoiceToWorklet(v) {
     if (!ctx || !workletReady || !v || v.src?.kind !== 'osc') return;
     disposeSource(v.src);
-    v.src = createWorkletSource(v.dryMix, v.drivetrain.prof);
+    v.src = createWorkletSource(v.engineIn || v.dryMix, v.drivetrain.prof);
   }
 
   function createVoice(car, tier) {
@@ -264,20 +264,39 @@ export function createAudioEngine() {
     const dryMix = ctx.createGain();
     dryMix.gain.value = prof.vol * (0.44 + h3 * 0.08);
 
-    // Per-car exhaust formant EQ for distinct tonal character across the field
+    // Per-car exhaust formant EQ for subtle tonal character without nasal upper-mid spikes
     const toneEq = ctx.createBiquadFilter();
     toneEq.type = 'peaking';
-    toneEq.frequency.value = 240 + h2 * 880;
-    toneEq.Q.value = 1.2 + h3 * 1.6;
-    toneEq.gain.value = -3.5 + h1 * 8.5;
+    toneEq.frequency.value = 200 + h2 * 320;
+    toneEq.Q.value = 0.9 + h3 * 0.7;
+    toneEq.gain.value = -2.5 + h1 * 4.5;
     dryMix.connect(toneEq);
+
+    // Scoop the 550-950 Hz nasal honk and restore low-end body on the V6 turbo bank (f2, hyper)
+    let engineIn = dryMix;
+    const engineEq = [];
+    if (tier.id === 'f2' || tier.id === 'hyper') {
+      const v6Notch = ctx.createBiquadFilter();
+      v6Notch.type = 'peaking';
+      v6Notch.frequency.value = 720;
+      v6Notch.Q.value = 1.0;
+      v6Notch.gain.value = -6.0;
+      const v6Body = ctx.createBiquadFilter();
+      v6Body.type = 'lowshelf';
+      v6Body.frequency.value = 250;
+      v6Body.gain.value = 4.5;
+      v6Notch.connect(v6Body);
+      v6Body.connect(dryMix);
+      engineIn = v6Notch;
+      engineEq.push(v6Notch, v6Body);
+    }
 
     const bank = customBanks.get(tier.id);
     const src = bank
-      ? createBankSource(dryMix, bank)
+      ? createBankSource(engineIn, bank)
       : workletReady
-        ? createWorkletSource(dryMix, prof)
-        : createFallbackSource(dryMix, prof);
+        ? createWorkletSource(engineIn, prof)
+        : createFallbackSource(engineIn, prof);
 
     // Continuous tire scrub + surface rumble noise
     const tireSrc = ctx.createBufferSource();
@@ -407,6 +426,8 @@ export function createAudioEngine() {
       id: car.id,
       drivetrain,
       src,
+      engineIn,
+      engineEq,
       dryMix,
       toneEq,
       pitchDetune,
@@ -448,6 +469,7 @@ export function createAudioEngine() {
       try {
         v.tireSrc.stop(); v.rumbleSrc.stop(); v.kerbOsc.stop();
         v.squealOsc1.stop(); v.squealOsc2.stop(); v.squealMod.stop();
+        for (const eq of v.engineEq || []) eq.disconnect();
         v.dryMix.disconnect();
         v.directPanner.disconnect();
         for (const r of v.reflSlots) r.panner.disconnect();
@@ -502,7 +524,7 @@ export function createAudioEngine() {
       for (const v of voices.values()) {
         if (v.drivetrain.tierId !== tierId) continue;
         disposeSource(v.src);
-        v.src = createBankSource(v.dryMix, norm);
+        v.src = createBankSource(v.engineIn || v.dryMix, norm);
       }
     }
     return true;
