@@ -889,9 +889,17 @@ function registerDefaultOpenWheelParts() {
 
       // Slender rear crash structure & glowing rain light
       addBox(g, L * 0.09, L * 0.024, W * 0.065, mats.carbon, -L * 0.43, L * 0.066, 0);
-      const rl = new THREE.Mesh(new THREE.BoxGeometry(L * 0.014, L * 0.022, W * 0.032), mats.rainLight);
+      const rlMat = new THREE.MeshStandardMaterial({
+        color: 0xff1a10,
+        emissive: 0xff1100,
+        emissiveIntensity: 1.1,
+        roughness: 0.25,
+      });
+      const rl = new THREE.Mesh(new THREE.BoxGeometry(L * 0.014, L * 0.022, W * 0.032), rlMat);
       rl.position.set(-L * 0.476, L * 0.066, 0);
+      rl.userData.rainLight = true;
       g.add(rl);
+      g.userData.rainLightMesh = rl;
 
       return g;
     });
@@ -1359,9 +1367,12 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     frontEndplates: [],
     steeringWheelPivot: null,
     cornerLinks: null,
+    rainLightMesh: null,
   };
 
   function syncRigRefs() {
+    const flSlot = slots.floor?.children[0];
+    refs.rainLightMesh = flSlot?.userData?.rainLightMesh || null;
     const wSlot = slots.wheels.children[0];
     refs.wheels = wSlot?.userData?.wheels || [];
     refs.frontWheels = wSlot?.userData?.frontWheels || [];
@@ -1418,7 +1429,19 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
   for (const s of OPEN_WHEEL_SLOTS) setPart(s, 'default');
 
-  const brakeLights = addBrakeLights(group, -L * 0.476, L * 0.068, W * 0.22, L);
+  // Single center rear rain/brake light controller (no floating twin tail lights on open-wheel cars)
+  const brakeLights = new THREE.Group();
+  const rlGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xff2818,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
+  const rlGlow = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.02, L * 0.028), 8, 6), rlGlowMat);
+  rlGlow.position.set(-L * 0.482, L * 0.066, 0);
+  brakeLights.add(rlGlow);
+  brakeLights.visible = false;
+  group.add(brakeLights);
   const boostMesh = addBoostMesh(group, -L * 0.49, L * 0.068, L, W);
 
   function setNumber(newNum) {
@@ -1434,7 +1457,19 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     }
   }
 
+  // Wheel tether cables (one per corner, shown when wheel is detached & tethered)
+  const tetherGeo = new THREE.CylinderGeometry(L * 0.004, L * 0.004, 1, 6);
+  const tetherMat = new THREE.MeshStandardMaterial({ color: 0x16161a, roughness: 0.75, metalness: 0.2 });
+  const tetherCables = Array.from({ length: 4 }, () => {
+    const m = new THREE.Mesh(tetherGeo, tetherMat);
+    m.visible = false;
+    group.add(m);
+    return m;
+  });
+
   let drsAngle = 0;
+  let rainFlashPhase = 0;
+  let tetherPhase = 0;
 
   function updateRig(state, dt = 0.016, scale = 1, carLMeters = 4.8) {
     const steer = state?.steer || 0;
@@ -1445,6 +1480,18 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
 
+    // 0. Center rear rain/brake light
+    if (state?.braking !== undefined) brakeLights.visible = !!state.braking;
+    const isBraking = !!(state?.braking || brakeLights.visible);
+    if (refs.rainLightMesh?.material) {
+      if (isBraking) {
+        rainFlashPhase = (rainFlashPhase + dt * 24) % (Math.PI * 2);
+        refs.rainLightMesh.material.emissiveIntensity = 2.6 + 1.8 * (0.5 + 0.5 * Math.sin(rainFlashPhase));
+      } else {
+        refs.rainLightMesh.material.emissiveIntensity = 1.1;
+      }
+    }
+
     // 1. Steering wheel & front uprights
     if (refs.steeringWheelPivot) {
       refs.steeringWheelPivot.rotation.x = steer * 1.15;
@@ -1453,32 +1500,55 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
       refs.frontWheels[i].rotation.y = steerRad;
     }
 
-    // 2. Wheel spin, lockups, suspension heave & articulated wishbones
+    // 2. Wheel spin, lockups, suspension heave, articulated wishbones & tethered axle breaks
+    tetherPhase = (tetherPhase + dt * (2.5 + Math.min(18, Math.abs(v) * 0.35))) % (Math.PI * 2);
     for (let i = 0; i < refs.wheels.length; i++) {
       const wa = refs.wheels[i];
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
-      wa.uprightGroup.visible = !det;
+      const tethered = det && cornerDmg[i]?.tethered !== false;
+      const links = refs.cornerLinks?.[i];
+      const tether = tetherCables[i];
 
-      if (!det) {
-        const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
-        let omega = v / rMeters;
-        if (wheelLock && wheelLock[i]) omega = 0;
-        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
-        wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
-        wa.spinGroup.rotation.z = wa.spinAngle;
+      if (det && tethered) {
+        wa.uprightGroup.visible = true;
+        const side = (i % 2 === 0) ? 1 : -1;
+        const wob = Math.sin(tetherPhase + i * 1.7);
+        const dragBack = -L * (0.04 + 0.015 * Math.sin(tetherPhase * 0.7 + i));
+        wa.uprightGroup.position.set(dragBack, -wa.r * 0.20 + wob * wa.r * 0.04, side * wa.r * 0.14);
+        wa.uprightGroup.rotation.set(0.32 * side + wob * 0.12, 0.22 * side, -0.42 * side + wob * 0.08);
+        if (tether && links?.cfg) {
+          const c = links.cfg;
+          const hubPos = new THREE.Vector3(c.outX + dragBack, wa.baseY - wa.r * 0.20, c.outZ + side * wa.r * 0.14);
+          aimStrut(tether, c.inTopF, hubPos);
+        }
+      } else {
+        wa.uprightGroup.visible = !det;
+        wa.uprightGroup.position.x = 0;
+        wa.uprightGroup.position.z = 0;
+        wa.uprightGroup.rotation.x = 0;
+        wa.uprightGroup.rotation.z = 0;
+        if (tether) tether.visible = false;
+
+        if (!det) {
+          const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
+          let omega = v / rMeters;
+          if (wheelLock && wheelLock[i]) omega = 0;
+          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+          wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
+          wa.spinGroup.rotation.z = wa.spinAngle;
+        }
+
+        // Vertical heave from physics suspension compression
+        const rawComp = comp ? comp[i] || 0 : 0;
+        const dy = Math.max(-wa.r * 0.22, Math.min(wa.r * 0.28, (rawComp - 0.012) * scale * 2.2));
+        wa.uprightGroup.position.y = dy;
       }
 
-      // Vertical heave from physics suspension compression
-      const rawComp = comp ? comp[i] || 0 : 0;
-      const dy = Math.max(-wa.r * 0.22, Math.min(wa.r * 0.28, (rawComp - 0.012) * scale * 2.2));
-      wa.uprightGroup.position.y = dy;
-
       // Articulate wishbones, pushrod & steering tie-rod to upright
-      const links = refs.cornerLinks?.[i];
       if (links) {
         const hideLinks = det;
         const c = links.cfg;
-        const uy = wa.baseY + dy;
+        const uy = wa.baseY + wa.uprightGroup.position.y;
         const steerLocal = c.isFront ? steerRad : 0;
         const cosS = Math.cos(steerLocal), sinS = Math.sin(steerLocal);
         // Upright inner face offset rotated by steering on front
@@ -1513,21 +1583,26 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
       refs.drsFlapPivot.rotation.z = drsAngle;
     }
 
-    // 4. Visual front wing damage
-    if (refs.frontWingPivot) {
-      const dmg = state?.frontAeroLoss || 0;
-      if (dmg <= 0.04) {
+    // 4. Visual front & rear wing damage
+    const frontLoss = state?.frontAeroLoss || 0;
+    const rearLoss = state?.rearAeroLoss || 0;
+    const totalDmg = state?.damage || 0;
+    slots.frontWing.visible = !(frontLoss > 0.35);
+    slots.rearWing.visible = !(rearLoss > 0.35 || totalDmg > 0.78);
+
+    if (refs.frontWingPivot && slots.frontWing.visible) {
+      if (frontLoss <= 0.04) {
         refs.frontWingPivot.rotation.set(0, 0, 0);
         if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = true;
         if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = true;
-      } else if (dmg <= 0.30) {
+      } else if (frontLoss <= 0.30) {
         refs.frontWingPivot.rotation.set(0.08, 0.04, -0.05);
-        if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = dmg < 0.18;
+        if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = frontLoss < 0.18;
         if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = true;
       } else {
         refs.frontWingPivot.rotation.set(0.14, 0.07, -0.10);
         if (refs.frontEndplates[0]) refs.frontEndplates[0].visible = false;
-        if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = dmg < 0.42;
+        if (refs.frontEndplates[1]) refs.frontEndplates[1].visible = frontLoss < 0.42;
       }
     }
   }
@@ -1971,4 +2046,78 @@ export function buildTruckMesh(L) {
   beacon.position.set(L * 0.22, r * 2.45, 0);
   group.add(beacon);
   return { group, beacon };
+}
+
+/* ---------- Part-Shaped Debris Geometries ---------- */
+const _debrisGeoCache = new Map();
+
+function _markSharedGeo(geo) {
+  geo.userData = geo.userData || {};
+  geo.userData.shared = true;
+  return geo;
+}
+
+export function buildDebrisGeometry(kind = 'carbon') {
+  const k = String(kind || 'carbon');
+  if (_debrisGeoCache.has(k)) return _debrisGeoCache.get(k);
+
+  let geo;
+  if (k === 'wing') {
+    geo = buildWingBladeGeo(0.95, 0.28, 0.18, 0.035, 0.10, 0.06, 0.05, 0);
+  } else if (k === 'endplate') {
+    const pos = new Float32Array([
+      -0.22, -0.14, -0.02,   0.26, -0.14, -0.02,   0.18,  0.16, -0.02,  -0.16,  0.14, -0.02,
+      -0.22, -0.14,  0.02,   0.26, -0.14,  0.02,   0.18,  0.16,  0.02,  -0.16,  0.14,  0.02,
+    ]);
+    const idx = [
+      0, 2, 1, 0, 3, 2,  4, 5, 6, 4, 6, 7,
+      0, 1, 5, 0, 5, 4,  1, 2, 6, 1, 6, 5,
+      2, 3, 7, 2, 7, 6,  3, 0, 4, 3, 4, 7,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  } else if (k === 'wishbone') {
+    geo = new THREE.CylinderGeometry(0.028, 0.028, 0.72, 6);
+    geo.rotateZ(Math.PI / 2);
+  } else if (k === 'wheel') {
+    geo = new THREE.CylinderGeometry(0.30, 0.30, 0.24, 12);
+    geo.rotateX(Math.PI / 2);
+  } else if (k === 'body') {
+    const pos = new Float32Array([
+      -0.24, -0.02, -0.14,   0.24,  0.02, -0.12,   0.20,  0.08,  0.14,  -0.22,  0.04,  0.12,
+      -0.24, -0.05, -0.14,   0.24, -0.01, -0.12,   0.20,  0.05,  0.14,  -0.22,  0.01,  0.12,
+    ]);
+    const idx = [
+      0, 1, 2, 0, 2, 3,  4, 6, 5, 4, 7, 6,
+      0, 4, 5, 0, 5, 1,  1, 5, 6, 1, 6, 2,
+      2, 6, 7, 2, 7, 3,  3, 7, 4, 3, 4, 0,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  } else if (k === 'rubber') {
+    geo = new THREE.SphereGeometry(0.08, 5, 4);
+  } else {
+    // 'carbon' splinter (default)
+    const pos = new Float32Array([
+      -0.18, 0.0, -0.05,   0.20, 0.0, 0.0,   -0.08, 0.0, 0.07,
+      -0.02, 0.025, 0.0,
+    ]);
+    const idx = [0, 1, 2,  0, 1, 3,  1, 2, 3,  2, 0, 3];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  }
+
+  _markSharedGeo(geo);
+  _debrisGeoCache.set(k, geo);
+  return geo;
+}
+
+export function getDebrisGeometry(kind = 'carbon') {
+  return buildDebrisGeometry(kind);
 }
