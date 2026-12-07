@@ -9,6 +9,7 @@ import { nodeCost, lapMoney, finishMoney, sectorMoney, fastestLapMoney } from '.
 import { DEFAULT_POLICY, createSeason, seasonStandings, seasonRival, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
 import { createDirector, directShot } from './director.js';
+import { createAudioEngine } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -29,7 +30,7 @@ const KEY = 'redline-v3';
 const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unlocked: ['kart'], lv: {}, ballast: {},
   policy: {}, seasons: {}, trophies: {}, sponsor: { active: null, offers: generateOffers() },
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
-  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
+  mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', audioVol: 0.7, acousticRays: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
 let S = fresh(), migrated = false;
 try {
@@ -93,6 +94,20 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 
 /* ---------- race lifecycle ---------- */
 const view = makeView($('cv'));
+const audio = createAudioEngine();
+let audioOn = false;
+function setAudioOn(on) {
+  audioOn = !!on;
+  audio.setVolume(S.audioVol ?? 0.7);
+  audio.setEnabled(audioOn);
+  $('audio-btn')?.setAttribute('aria-pressed', audioOn);
+}
+function setAcousticRays(on) {
+  S.acousticRays = !!on;
+  view.setAcousticOverlay(S.acousticRays);
+  $('rays-btn')?.setAttribute('aria-pressed', S.acousticRays);
+  save();
+}
 function setCamMode(mode) {
   const m = (mode === 'top' || mode === '2d') ? 'top' : mode === 'ground' ? 'ground' : 'iso';
   view.setCamMode(m);
@@ -125,6 +140,7 @@ function setupRace() {
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
   phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
   view.setTrack(tr); view.resetFx();
+  audio.setTrack(tr, geo(tr));
   showOv('grid'); renderGrid(); hud();
 }
 function startRace() { if (phase !== 'grid') return; phase = 'lights'; lightT = 0; goAt = 3 + Math.random() * .8; view.setFollow(true); showOv('lights'); }
@@ -365,7 +381,7 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
-    else if (a === 'iso' || a === 'top') setCamMode(a);
+    else if (a === 'iso' || a === 'top' || a === 'ground') setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
     else if (a === 'reset') { setTv(false); view.resetCam(); }
@@ -384,7 +400,9 @@ document.addEventListener('keydown', e => {
   else if (k === 'b') toggleBox();
   else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
   else if (k === 't') setTv(!tv);
-  else if (k === 'v') setCamMode(view.getCam().mode === 'top' ? 'iso' : 'top');
+  else if (k === 'v') { const m = view.getCam().mode; setCamMode(m === 'iso' ? 'ground' : m === 'ground' ? 'top' : 'iso'); }
+  else if (k === 'm') setAudioOn(!audioOn);
+  else if (k === 'a') setAcousticRays(!S.acousticRays);
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
   else if (k === ' ' && (phase === 'grid' || phase === 'done')) { e.preventDefault(); phase === 'grid' ? startRace() : setupRace(); }
   else return;
@@ -484,6 +502,10 @@ function syncControls() {
   $('pushlast').value = String(p.pushLast); $('conswear').value = String(p.conserveWear);
   $('astart').checked = S.autoStart;
   $('autoslow').checked = S.autoSlow;
+  if ($('audio-vol')) $('audio-vol').value = String(Math.round((S.audioVol ?? 0.7) * 100));
+  $('audio-btn')?.setAttribute('aria-pressed', audioOn);
+  $('rays-btn')?.setAttribute('aria-pressed', !!S.acousticRays);
+  view.setAcousticOverlay(!!S.acousticRays);
   document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
   updateStratSummary();
 }
@@ -582,6 +604,7 @@ function hud() {
   if (fb) fb.setAttribute('aria-pressed', cm.follow && !tv);
   document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
   document.querySelector('[data-cam="iso"]')?.setAttribute('aria-pressed', cm.mode === 'iso');
+  document.querySelector('[data-cam="ground"]')?.setAttribute('aria-pressed', cm.mode === 'ground');
   document.querySelector('[data-cam="top"]')?.setAttribute('aria-pressed', cm.mode === 'top');
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
@@ -619,7 +642,7 @@ function loop(now) {
       const post = isExciting(R, evs);
       if (post) { slowHold = 2.5; slowReason = post; }
     }
-    handle(evs); view.onEvents(evs, R);
+    handle(evs); view.onEvents(evs, R); audio.onEvents(evs, R);
   }
   if (phase === 'done' && S.autoStart) { doneT -= rawDt; if (doneT <= 0) { setupRace(); startRace(); } }
   if (floaters.length) {
@@ -634,6 +657,8 @@ function loop(now) {
     }
   } else if (tv) $('tvcap').hidden = true;
   view.draw(R, tier().car, floaters, rawDt);
+  audio.update(R, tier(), view.getListener(), phase, lightT, effSpeed, rawDt);
+  if (S.acousticRays) view.setAudioDebug(audio.getDebugState());
   if (R) {
     const tgt = R.cars[view.getCam().targetId] || R.cars[0];
     const thr = Math.round((tgt.in?.thr || 0) * 100);
@@ -659,9 +684,12 @@ document.fonts && document.fonts.ready.then(() => { view.layout(); drawPreview()
 requestAnimationFrame(loop);
 setInterval(save, 5000);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) save();
-  else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); }
+  if (document.hidden) { save(); audio.setSuspended(true); }
+  else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); audio.setSuspended(false); }
 });
+$('audio-btn')?.addEventListener('click', () => setAudioOn(!audioOn));
+$('audio-vol')?.addEventListener('input', e => { S.audioVol = (+e.target.value) / 100; audio.setVolume(S.audioVol); save(); });
+$('rays-btn')?.addEventListener('click', () => setAcousticRays(!S.acousticRays));
 
 window.__redlineDebug = {
   startTestRace(tierId, trackId, opts = {}) {
@@ -675,10 +703,13 @@ window.__redlineDebug = {
     grid(R, Math.random);
     phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = [];
     if (opts.speed) speed = opts.speed;
-    view.setTrack(tr); view.resetFx(); view.setFollow(true); showOv(null); hud();
+    view.setTrack(tr); view.resetFx(); view.setFollow(true); audio.setTrack(tr, geo(tr)); showOv(null); hud();
     return R;
   },
   getTelemetry() { return R ? R.telemetry : null; },
+  getAudio() { return audio.getDebugState(); },
+  setAudio(on) { setAudioOn(on); },
+  setAcousticRays(on) { setAcousticRays(on); },
   getState() { return { phase, t: R ? R.t : 0, tier: S.tier, track: R ? R.track : null, cars: R ? R.cars.length : 0, speed }; },
 };
 

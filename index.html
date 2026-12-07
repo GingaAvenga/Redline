@@ -190,7 +190,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       <div class="fig" id="fig">
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
-        <div class="tvcap" id="tvcap" hidden></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><div class="seg" role="group" aria-label="Camera projection"><button class="btn" data-cam="iso" aria-pressed="true" title="3D isometric view (V)">3D</button><button class="btn" data-cam="top" aria-pressed="false" title="2D top-down view (V)">2D</button></div><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
+        <div class="tvcap" id="tvcap" hidden></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><div class="seg" role="group" aria-label="Camera projection"><button class="btn" data-cam="iso" aria-pressed="true" title="3D isometric view (V)">3D</button><button class="btn" data-cam="ground" aria-pressed="false" title="Trackside chase view (V)">Chase</button><button class="btn" data-cam="top" aria-pressed="false" title="2D top-down view (V)">2D</button></div><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>
@@ -213,6 +213,9 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
             <button class="btn" data-speed="1">1×</button><button class="btn" data-speed="2">2×</button><button class="btn" data-speed="5">5×</button><button class="btn" data-speed="10">10×</button>
           </div>
           <label class="chk"><input type="checkbox" id="autoslow"> Auto-slow</label>
+          <button class="btn" id="audio-btn" aria-pressed="false" title="Toggle 3D acoustic audio (M)">Sound</button>
+          <label class="chk" title="Audio volume"><input type="range" id="audio-vol" min="0" max="100" step="5" value="70" aria-label="Audio volume"></label>
+          <button class="btn" id="rays-btn" aria-pressed="false" title="Show acoustic ray tracing overlay (A)">Rays</button>
           <span class="polnote" id="slownote" hidden></span>
         </div>
         <div class="stats">
@@ -242,7 +245,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
             </div>
           </div>
         </details>
-        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV · V 3D/2D · Space start</p>
+        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV · V 3D/Chase/2D · M sound · A rays · Space start</p>
       </div>
     </section>
     <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>

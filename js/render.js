@@ -278,6 +278,10 @@ export function makeView(cv) {
   });
 
   const projVec = new THREE.Vector3();
+  const _camFwd = new THREE.Vector3();
+  const _camRight = new THREE.Vector3();
+  const _camUp = new THREE.Vector3();
+  let listenerPose = null, audioDbg = null, showAcousticOverlay = false;
 
   function surfaceYAt(s, d = 0) {
     return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
@@ -995,6 +999,30 @@ export function makeView(cv) {
       updateDynamicShadows(targetX, targetZ, halfW, halfH);
     }
     skyMesh.position.copy(activeCamera.position);
+    if (G && scale > 0) {
+      activeCamera.updateMatrixWorld();
+      activeCamera.getWorldDirection(_camFwd);
+      _camUp.copy(activeCamera.up).applyQuaternion(activeCamera.quaternion).normalize();
+      _camRight.crossVectors(_camFwd, _camUp).normalize();
+      const invS = 1 / scale;
+      const gTgt = tgt || (R && R.cars[0]);
+      const tWorldX = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).x) : (cx0 + targetX * invS);
+      const tWorldY = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).y) : (cy0 + targetZ * invS);
+      listenerPose = {
+        camX: cx0 + activeCamera.position.x * invS,
+        camY: cy0 + activeCamera.position.z * invS,
+        camZ: activeCamera.position.y * invS,
+        targetX: tWorldX,
+        targetY: tWorldY,
+        targetZ: 0,
+        fx: _camFwd.x, fy: _camFwd.z, fz: _camFwd.y,
+        rx: _camRight.x, ry: _camRight.z, rz: _camRight.y,
+        ux: _camUp.x, uy: _camUp.z, uz: _camUp.y,
+        mode: camMode,
+        zoom: cam.zoom,
+        focusCarId: gTgt ? gTgt.id : 0,
+      };
+    }
 
     // Projected screen length of a car to decide overview dot assist
     const carL = (R?.L || 4.8) * scale;
@@ -1339,6 +1367,84 @@ export function makeView(cv) {
       }
     }
 
+    if (showAcousticOverlay && audioDbg && G) {
+      const m = audioDbg.mic;
+      const mp = m ? projectTo2D((m.x - cx0) * scale, m.z * scale, (m.y - cy0) * scale) : null;
+      const micScr = (mp && mp.vis) ? mp : { x: W * 0.5, y: H * 0.94, vis: false };
+      hg.save();
+      if (Array.isArray(audioDbg.rays)) {
+        for (const r of audioDbg.rays) {
+          const cp = projectTo2D((r.carX - cx0) * scale, r.carZ * scale, (r.carY - cy0) * scale);
+          if (!cp.vis) continue;
+          hg.lineWidth = r.focus ? 2 : 1.1;
+          hg.strokeStyle = r.occludedWalls > 0
+            ? 'rgba(255,95,80,0.72)'
+            : r.forestMeters > 8
+              ? 'rgba(72,216,130,0.72)'
+              : 'rgba(86,204,242,0.68)';
+          hg.setLineDash([]);
+          hg.beginPath();
+          hg.moveTo(cp.x, cp.y);
+          hg.lineTo(micScr.x, micScr.y);
+          hg.stroke();
+
+          if (Array.isArray(r.reflections)) {
+            for (const rf of r.reflections) {
+              const hp = projectTo2D((rf.hitX - cx0) * scale, rf.hitZ * scale, (rf.hitY - cy0) * scale);
+              if (!hp.vis) continue;
+              hg.strokeStyle = 'rgba(245,197,24,0.85)';
+              hg.lineWidth = r.focus ? 1.5 : 1.0;
+              hg.setLineDash([4, 4]);
+              hg.beginPath();
+              hg.moveTo(cp.x, cp.y);
+              hg.lineTo(hp.x, hp.y);
+              hg.lineTo(micScr.x, micScr.y);
+              hg.stroke();
+              hg.setLineDash([]);
+              hg.fillStyle = '#f5c518';
+              hg.beginPath();
+              hg.arc(hp.x, hp.y, 3.2, 0, Math.PI * 2);
+              hg.fill();
+            }
+          }
+        }
+        if (micScr.vis) {
+          hg.fillStyle = '#ffffff';
+          hg.strokeStyle = '#111111';
+          hg.lineWidth = 2;
+          hg.beginPath();
+          hg.arc(micScr.x, micScr.y, 4.5, 0, Math.PI * 2);
+          hg.fill();
+          hg.stroke();
+        }
+      }
+
+      const fd = audioDbg.focusDrivetrain;
+      const fr = Array.isArray(audioDbg.rays) ? (audioDbg.rays.find(x => x.focus) || audioDbg.rays[0]) : null;
+      const rm = audioDbg.reverbMix || { concrete: 0, forest: 0, open: 1 };
+      const lines = [
+        `ACOUSTIC RAYS ${audioDbg.running ? 'LIVE' : 'MUTED'}`,
+        fd ? `G${fd.gear} · ${Math.round(fd.rpm)} RPM · Load ${Math.round(fd.load * 100)}%` : 'Drivetrain idle',
+        fr ? `Delay ${fr.delayMs.toFixed(1)} ms · Dist ${fr.dist.toFixed(0)} m · Occl ${fr.occludedWalls}` : 'No active ray',
+        `Reverb C:${Math.round(rm.concrete * 100)}% F:${Math.round(rm.forest * 100)}% O:${Math.round(rm.open * 100)}%`,
+      ];
+      const bx = Math.max(10, W - 282), by = 10, bw = 272, bh = 66;
+      hg.fillStyle = 'rgba(12,14,18,0.82)';
+      hg.strokeStyle = 'rgba(255,255,255,0.18)';
+      hg.lineWidth = 1;
+      rr(hg, bx, by, bw, bh, 6);
+      hg.fill();
+      hg.stroke();
+      hg.fillStyle = '#e8eef5';
+      hg.font = '600 11px "Titillium Web",monospace';
+      hg.textAlign = 'left';
+      hg.textBaseline = 'top';
+      for (let i = 0; i < lines.length; i++) {
+        hg.fillText(lines[i], bx + 8, by + 6 + i * 14);
+      }
+      hg.restore();
+    }
+
     if (flashT > 0) {
       hg.fillStyle = `rgba(227,38,27,${(flashT / 0.35) * 0.22})`;
       hg.fillRect(0, 0, W, H);
@@ -1363,6 +1469,9 @@ export function makeView(cv) {
       layout();
     },
     getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
+    getListener: () => listenerPose,
+    setAcousticOverlay: on => { showAcousticOverlay = !!on; },
+    setAudioDebug: dbg => { audioDbg = dbg; },
     at: (s, d) => P(s, d || 0),
   };
 }
