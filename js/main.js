@@ -122,7 +122,7 @@ if (!new URLSearchParams(location.search).get('cam') && S.camMode === 'top') vie
 let tv = null;
 function setTv(on) {
   tv = on ? createDirector() : null; S.tvCam = !!on; save();
-  if (!on) $('tvcap').hidden = true;
+  if (!on) { $('tvcap').hidden = true; view?.setFocusGroup?.([]); }
 }
 if (S.tvCam) tv = createDirector();
 const SPEEDS = [1, 2, 5, 10];
@@ -657,6 +657,7 @@ function loop(now) {
     if (tv.id !== null && !view.getCam().follow) setTv(false); // the viewer grabbed the camera
     else {
       view.cutTo(directShot(tv, R, rawDt));
+      view.setFocusGroup(tv.focusIds);
       const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;
     }
   } else if (tv) $('tvcap').hidden = true;
