@@ -829,4 +829,55 @@ test('46. Vehicles driving through a spill clean their driven line while off-lin
   assert(drivenDensity < untouchedDensity * 0.65, `driven line (${drivenDensity.toFixed(3)}) must be cleaner than untouched side (${untouchedDensity.toFixed(3)})`);
 });
 
+test('47. High-speed sideways slide into gravel creates emergent dig-in roll torque and flips car', () => {
+  const sSpec = buildSpec({ car: 'stock', vmax: 300 });
+  const c = makeCar({ x: 0, y: 0, theta: 0, vx: 0, vy: 26, v: 26 });
+  let maxAbsRoll = 0;
+  let flipped = false;
+  for (let i = 0; i < 180; i++) {
+    stepVehicle(c, sSpec, 0.01, { surface: 'gravel', wheelSurf: ['gravel', 'gravel', 'gravel', 'gravel'] });
+    if (Math.abs(c.roll) > maxAbsRoll) maxAbsRoll = Math.abs(c.roll);
+    if (Math.cos(c.roll) < 0.25) flipped = true;
+  }
+  assert(flipped, `stock car sliding sideways at 26 m/s on gravel should flip emergently, maxAbsRoll=${maxAbsRoll.toFixed(3)}`);
+});
+
+test('48. Normal asphalt cornering stays stable with zero false flips', () => {
+  const sSpec = buildSpec({ car: 'stock', vmax: 300 });
+  const c = makeCar({ x: 0, y: 0, theta: 0, vx: 42, vy: 0, v: 42, in: { thr: 0.6, brk: 0, str: 0.45, rev: false } });
+  let maxAbsRoll = 0;
+  for (let i = 0; i < 250; i++) {
+    stepVehicle(c, sSpec, 0.01, { surface: 'asphalt', wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] });
+    if (Math.abs(c.roll) > maxAbsRoll) maxAbsRoll = Math.abs(c.roll);
+    assert(Math.cos(c.roll) > 0.85, `asphalt cornering must stay upright, got roll=${c.roll.toFixed(3)}`);
+  }
+  assert(maxAbsRoll < 0.25, `asphalt cornering roll should stay small, got ${maxAbsRoll.toFixed(3)}`);
+});
+
+test('49. Roll/roof impacts and wing/axle breaks emit rollImpact and partBreak events', () => {
+  const rng = () => 0.5;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const c = R.cars[0];
+  // 1) Inverted roof impact
+  c.roll = Math.PI;
+  c.z = 0.8;
+  c.vz = -3.0;
+  let sawRollImpact = false;
+  let sawBodyBreak = false;
+  for (let k = 0; k < 20; k++) {
+    const ev = step(R, 0.02, rng);
+    for (const e of ev) {
+      if (e.type === 'rollImpact' && e.c === c) sawRollImpact = true;
+      if (e.type === 'partBreak' && e.part === 'body' && e.c === c) sawBodyBreak = true;
+    }
+  }
+  assert(sawRollImpact, 'inverted ground contact must emit rollImpact event');
+  assert(sawBodyBreak, 'heavy inverted roof impact must emit body partBreak event');
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

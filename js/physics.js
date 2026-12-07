@@ -91,10 +91,12 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.rollRate === undefined) c.rollRate = 0;
   if (c.isAirborne === undefined) c.isAirborne = false;
   if (c.landImp === undefined) c.landImp = 0;
+  c.rollImp = 0;
   if (c.interlockT === undefined) c.interlockT = 0;
   if (c.steerBias === undefined) c.steerBias = 0;
   if (c.latGripPen === undefined) c.latGripPen = 0;
   if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
+  if (c.rearAeroLoss === undefined) c.rearAeroLoss = 0;
   if (c.puncture === undefined) c.puncture = 0;
 
   const inp = c.in || {};
@@ -151,7 +153,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const Fdrag = q * spec.CdA * dragScale;
   const Fdown = q * spec.ClA * downforceScale;
   const FdownF = Fdown * spec.aeroBal * (1 - clamp(c.frontAeroLoss, 0, 1));
-  const FdownR = Fdown * (1 - spec.aeroBal);
+  const FdownR = Fdown * (1 - spec.aeroBal) * (1 - clamp(c.rearAeroLoss, 0, 1));
 
   // Banking normal & lateral gravity component
   const bankRad = env.bankRad || 0;
@@ -373,9 +375,15 @@ export function stepVehicle(c, spec, h, env = {}) {
   const hs = h * 0.25;
   let groundedWheels = 0;
   let scrapeDragSum = 0, scrapeMzSum = 0;
+  const roofH = spec.openWheel ? 0.52 : 0.72;
+  let roofFricImpulse = 0;
+  let digLatImpulse = 0;
   for (let sub = 0; sub < 4; sub++) {
+    const cosP = Math.cos(c.pitch);
+    const cosR = Math.cos(c.roll);
     const sinP = Math.sin(c.pitch);
     const sinR = Math.sin(c.roll);
+    const inverted = cosR < 0.25 || cosP < 0.25;
     for (let i = 0; i < 4; i++) {
       const groundZ_i = wheelZ ? (wheelZ[i] || 0) : kerbOff;
       _zCorner[i] = spec.rideH + c.z + _lx[i] * sinP + _ly[i] * sinR - groundZ_i;
@@ -387,33 +395,40 @@ export function stepVehicle(c, spec, h, env = {}) {
     let sumFz = 0, sumPitchM = 0, sumRollM = 0;
     let maxFloorPen = 0;
     groundedWheels = 0;
-    for (let i = 0; i < 4; i++) {
-      const comp = Math.max(0, spec.rideH - _zCorner[i]);
-      c.comp[i] = comp;
-      let fz = 0;
-      if (c.cornerDmg?.[i]?.detached) {
-        c.bottomImp = Math.max(c.bottomImp, 0.8);
-      } else if (_zCorner[i] <= spec.rideH) {
-        groundedWheels++;
-        const bumpEx = Math.max(0, comp - spec.bumpGap);
-        const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
-        fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
-      } else {
-        const fDroop = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
-        if (fDroop > 0) fz = fDroop;
+    if (!inverted) {
+      for (let i = 0; i < 4; i++) {
+        const comp = Math.max(0, spec.rideH - _zCorner[i]);
+        c.comp[i] = comp;
+        let fz = 0;
+        if (c.cornerDmg?.[i]?.detached) {
+          c.bottomImp = Math.max(c.bottomImp, 0.8);
+        } else if (_zCorner[i] <= spec.rideH) {
+          groundedWheels++;
+          const bumpEx = Math.max(0, comp - spec.bumpGap);
+          const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
+          fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
+        } else {
+          const fDroop = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
+          if (fDroop > 0) fz = fDroop;
+        }
+        if (_zCorner[i] <= 0) {
+          const pen = -_zCorner[i];
+          if (pen > maxFloorPen) maxFloorPen = pen;
+          const floorGain = wheelZ && wheelZ[i] > 0.01 ? 0.65 : 4.0;
+          fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * floorGain + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
+          if (-_vzCorner[i] > 0.45 && !(wheelZ && wheelZ[i] > 0.01)) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
+        }
+        c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
+        sumFz += fz;
+        // Positive fz at front (_lx > 0) pitches nose UP (+pitch); at left (_ly > 0) rolls right-side DOWN (+roll)
+        sumPitchM += fz * _lx[i];
+        sumRollM += fz * _ly[i];
       }
-      if (_zCorner[i] <= 0) {
-        const pen = -_zCorner[i];
-        if (pen > maxFloorPen) maxFloorPen = pen;
-        const floorGain = wheelZ && wheelZ[i] > 0.01 ? 0.65 : 4.0;
-        fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * floorGain + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
-        if (-_vzCorner[i] > 0.45 && !(wheelZ && wheelZ[i] > 0.01)) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
+    } else {
+      for (let i = 0; i < 4; i++) {
+        c.fz[i] = 0;
+        c.comp[i] = 0;
       }
-      c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
-      sumFz += fz;
-      // Positive fz at front (_lx > 0) pitches nose UP (+pitch); at left (_ly > 0) rolls right-side DOWN (+roll)
-      sumPitchM += fz * _lx[i];
-      sumRollM += fz * _ly[i];
     }
     if (floorKerbH) {
       for (let k = 0; k < 3; k++) {
@@ -437,28 +452,64 @@ export function stepVehicle(c, spec, h, env = {}) {
         }
       }
     }
+    // Emergent surface dig-in: high-speed sideways slide onto soft deformable surfaces (gravel, dirt, grass)
+    let digRollM = 0;
+    const absVLat = Math.abs(vLat);
+    const vSpeed = Math.hypot(vLon, vLat);
+    if (!inverted && absVLat > 4.0 && absVLat / Math.max(1, vSpeed) > 0.35) {
+      const digSign = -Math.sign(vLat);
+      const leadStart = vLat > 0 ? 0 : 1;
+      for (let i = leadStart; i < 4; i += 2) {
+        if (c.cornerDmg?.[i]?.detached) continue;
+        if (_zCorner[i] > spec.rideH + 0.05) continue;
+        const wSurf = c.wheelSurf[i];
+        const digK = wSurf === 'gravel' ? 1.35 : (wSurf === 'dirt' ? 0.95 : (wSurf === 'grass' ? 0.75 : 0));
+        if (digK > 0) {
+          const fLoad = Math.min(c.fz[i] > 0 ? c.fz[i] : _fStat[i], m * GRAV * 0.85);
+          const fDig = digK * fLoad * Math.min(1.6, (absVLat - 4.0) / 8.0);
+          digRollM += digSign * fDig * spec.hcg;
+          sumFz += fDig * 0.22;
+          digLatImpulse += digSign * (fDig * 0.25 / m) * hs;
+        }
+      }
+    }
     // Inertial weight transfer moments: braking (axLon < 0) pitches nose DOWN (-pitch); left turn (ayLat > 0) rolls right (+roll)
     const pitchTransfer = spec.mass * axLon * spec.hcg;
     const rollTransfer = spec.mass * ayLat * spec.hcg;
     const az = (sumFz - FzNormal - Fdown) / spec.mass;
     const pitchAcc = (sumPitchM + pitchTransfer) / spec.Iy;
-    const rollAcc = (sumRollM + rollTransfer) / spec.Ix;
+    const rollAcc = (sumRollM + rollTransfer + digRollM) / spec.Ix;
     const prevZ = c.z;
     let landed = false;
     let hardLand = false;
     c.vz = (c.vz || 0) + az * hs;
     c.z += c.vz * hs;
-    const landThreshold = avgGroundZ > 0 ? avgGroundZ + 0.015 : 0;
-    if (prevZ > landThreshold && c.z <= avgGroundZ) {
-      const impactV = Math.max(0, -c.vz);
-      c.z = avgGroundZ;
-      landed = true;
-      if (impactV > 0.4) {
-        hardLand = true;
-        c.landImp = Math.max(c.landImp, impactV);
-        if (impactV > 1.3) c.bottomImp = Math.max(c.bottomImp, impactV);
-        c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
-        c.vz = impactV > 1.8 ? impactV * 0.22 : c.vz * 0.5;
+    if (inverted && c.z <= roofH) {
+      const roofImpV = Math.max(0, -c.vz);
+      c.z = roofH;
+      if (roofImpV > 0.35) {
+        c.rollImp = Math.max(c.rollImp || 0, roofImpV);
+        c.vz = roofImpV > 0.8 ? roofImpV * 0.25 : 0;
+      } else if (c.vz < 0) {
+        c.vz = 0;
+      }
+      roofFricImpulse += 0.65 * GRAV * hs;
+      c.rollRate *= Math.exp(-3.5 * hs);
+      c.pitchRate *= Math.exp(-3.5 * hs);
+      c.omega *= Math.exp(-2.5 * hs);
+    } else {
+      const landThreshold = avgGroundZ > 0 ? avgGroundZ + 0.015 : 0;
+      if (prevZ > landThreshold && c.z <= avgGroundZ) {
+        const impactV = Math.max(0, -c.vz);
+        c.z = avgGroundZ;
+        landed = true;
+        if (impactV > 0.4) {
+          hardLand = true;
+          c.landImp = Math.max(c.landImp, impactV);
+          if (impactV > 1.3) c.bottomImp = Math.max(c.bottomImp, impactV);
+          c.omega += (vLat >= 0 ? 1 : -1) * Math.min(1.4, impactV * 0.22);
+          c.vz = impactV > 1.8 ? impactV * 0.22 : c.vz * 0.5;
+        }
       }
     }
     if (maxFloorPen > 0 && c.vz < 0) {
@@ -467,9 +518,12 @@ export function stepVehicle(c, spec, h, env = {}) {
     }
     c.pitchRate = (c.pitchRate + pitchAcc * hs) * Math.exp(-0.4 * hs);
     c.rollRate = (c.rollRate + rollAcc * hs) * Math.exp(-0.4 * hs);
-    const maxTilt = c.out || c.isAirborne || sumFz <= 0 ? 1.35 : 0.85;
-    c.pitch = clamp(c.pitch + c.pitchRate * hs, -maxTilt, maxTilt);
-    c.roll = clamp(c.roll + c.rollRate * hs, -maxTilt, maxTilt);
+    c.pitch += c.pitchRate * hs;
+    c.roll += c.rollRate * hs;
+    if (c.pitch > Math.PI) c.pitch -= Math.PI * 2;
+    else if (c.pitch < -Math.PI) c.pitch += Math.PI * 2;
+    if (c.roll > Math.PI) c.roll -= Math.PI * 2;
+    else if (c.roll < -Math.PI) c.roll += Math.PI * 2;
     if (hardLand || (landed && sub === 3)) {
       const sinP2 = Math.sin(c.pitch), sinR2 = Math.sin(c.roll);
       for (let i = 0; i < 4; i++) {
@@ -484,6 +538,18 @@ export function stepVehicle(c, spec, h, env = {}) {
   }
   c._suspInit = true;
   c.isAirborne = c.z > avgGroundZ && c.landImp === 0 && (c.fz[0] <= 0 && c.fz[1] <= 0 && c.fz[2] <= 0 && c.fz[3] <= 0);
+  if (digLatImpulse !== 0) {
+    vx += -sinT * digLatImpulse;
+    vy += cosT * digLatImpulse;
+  }
+  if (roofFricImpulse > 0) {
+    const sp = Math.hypot(vx, vy);
+    if (sp > 0.05) {
+      const drop = Math.min(sp, roofFricImpulse);
+      vx -= (vx / sp) * drop;
+      vy -= (vy / sp) * drop;
+    }
+  }
   if (scrapeDragSum > 0 && Math.abs(vLon) > 0.2) {
     const dvScrape = -Math.sign(vLon) * Math.min(Math.abs(vLon) * 0.4, (scrapeDragSum / m) * h);
     vx += dvScrape * cosT;
