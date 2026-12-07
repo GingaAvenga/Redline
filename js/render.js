@@ -688,10 +688,13 @@ export function makeView(cv) {
     const w = toWorld(q.x, q.y, m.s || 0, m.d || 0);
     let mesh;
     if (m.kind === 'skid') {
+      const ang = m.a ?? q.a;
+      const sx = Math.max(0.14, m.len * scale * 1.9);
       mesh = new THREE.Mesh(skidGeo, skidMat);
-      mesh.rotation.y = -(m.a ?? q.a);
-      mesh.scale.set(Math.max(0.14, m.len * scale * 1.9), 1, Math.max(0.07, m.w * scale * 1.4));
-      mesh.position.set(w.x, w.y + 0.003, w.z);
+      mesh.rotation.y = -ang;
+      mesh.scale.set(sx, 1, Math.max(0.07, m.w * scale * 1.4));
+      // Trail behind the contact patch so marks never protrude ahead of the tire
+      mesh.position.set(w.x - Math.cos(ang) * sx * 0.5, w.y + 0.003, w.z - Math.sin(ang) * sx * 0.5);
       mesh.renderOrder = 16;
     } else {
       mesh = new THREE.Mesh(scorchGeo, scorchMat);
