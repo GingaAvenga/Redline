@@ -57,6 +57,10 @@ try {
   }
   if (!TIER[S.tier]) S.tier = 'kart';
 } catch (e) { }
+if (DEV) {
+  const qTier = new URLSearchParams(location.search).get('tier');
+  if (qTier && TIER[qTier]) { if (!S.unlocked.includes(qTier)) S.unlocked.push(qTier); S.tier = qTier; }
+}
 S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
 

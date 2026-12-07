@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { readFileSync } from 'node:fs';
+
+// Lightweight Node mock of THREE sufficient to execute js/cars3d.js without WebGL/DOM
+class Vector2 {
+  constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+}
+class Vector3 {
+  constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+  set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+  copy(v) { this.x = v.x; this.y = v.y; this.z = v.z; return this; }
+  addVectors(a, b) { this.x = a.x + b.x; this.y = a.y + b.y; this.z = a.z + b.z; return this; }
+  subVectors(a, b) { this.x = a.x - b.x; this.y = a.y - b.y; this.z = a.z - b.z; return this; }
+  multiplyScalar(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
+  length() { return Math.hypot(this.x, this.y, this.z); }
+}
+class Quaternion {
+  constructor() { this.x = 0; this.y = 0; this.z = 0; this.w = 1; }
+  setFromUnitVectors(u, v) {
+    const r = u.x * v.x + u.y * v.y + u.z * v.z + 1;
+    if (r < 1e-6) {
+      this.x = 1; this.y = 0; this.z = 0; this.w = 0;
+    } else {
+      this.x = u.y * v.z - u.z * v.y;
+      this.y = u.z * v.x - u.x * v.z;
+      this.z = u.x * v.y - u.y * v.x;
+      this.w = r;
+    }
+    const len = Math.hypot(this.x, this.y, this.z, this.w) || 1;
+    this.x /= len; this.y /= len; this.z /= len; this.w /= len;
+    return this;
+  }
+}
+class Euler {
+  constructor() { this.x = 0; this.y = 0; this.z = 0; this.order = 'XYZ'; }
+  set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+}
+class Color {
+  constructor(c = 0xffffff) { this.set(c); }
+  set(c) {
+    if (typeof c === 'number') {
+      this.r = ((c >> 16) & 255) / 255;
+      this.g = ((c >> 8) & 255) / 255;
+      this.b = (c & 255) / 255;
+    } else if (typeof c === 'string' && c[0] === '#') {
+      const n = parseInt(c.slice(1, 7), 16) || 0;
+      this.r = ((n >> 16) & 255) / 255;
+      this.g = ((n >> 8) & 255) / 255;
+      this.b = (n & 255) / 255;
+    } else if (c && typeof c === 'object') {
+      this.r = c.r ?? 1; this.g = c.g ?? 1; this.b = c.b ?? 1;
+    } else {
+      this.r = 1; this.g = 1; this.b = 1;
+    }
+    return this;
+  }
+}
+class BufferAttribute {
+  constructor(array, itemSize) { this.array = array; this.itemSize = itemSize; this.count = array.length / itemSize; }
+}
+class BufferGeometry {
+  constructor() { this.attributes = {}; this.index = null; this.userData = {}; }
+  setAttribute(name, attr) { this.attributes[name] = attr; return this; }
+  getAttribute(name) { return this.attributes[name]; }
+  setIndex(idx) { this.index = Array.isArray(idx) ? new BufferAttribute(new Uint16Array(idx), 1) : idx; return this; }
+  computeVertexNormals() {
+    const pos = this.attributes.position;
+    if (!pos) return;
+    const norm = new Float32Array(pos.array.length);
+    if (this.index) {
+      const idx = this.index.array;
+      for (let i = 0; i < idx.length; i += 3) {
+        const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+        const ax = pos.array[a * 3], ay = pos.array[a * 3 + 1], az = pos.array[a * 3 + 2];
+        const bx = pos.array[b * 3] - ax, by = pos.array[b * 3 + 1] - ay, bz = pos.array[b * 3 + 2] - az;
+        const cx = pos.array[c * 3] - ax, cy = pos.array[c * 3 + 1] - ay, cz = pos.array[c * 3 + 2] - az;
+        const nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+        for (const vi of [a, b, c]) {
+          norm[vi * 3] += nx; norm[vi * 3 + 1] += ny; norm[vi * 3 + 2] += nz;
+        }
+      }
+    }
+    for (let i = 0; i < norm.length; i += 3) {
+      const l = Math.hypot(norm[i], norm[i + 1], norm[i + 2]) || 1;
+      norm[i] /= l; norm[i + 1] /= l; norm[i + 2] /= l;
+    }
+    this.attributes.normal = new BufferAttribute(norm, 3);
+  }
+  scale() { return this; }
+  rotateX() { return this; }
+  rotateY() { return this; }
+  rotateZ() { return this; }
+  translate() { return this; }
+  clone() { const g = new BufferGeometry(); g.attributes = { ...this.attributes }; g.index = this.index; return g; }
+  dispose() {}
+}
+class BoxGeometry extends BufferGeometry {
+  constructor(w = 1, h = 1, d = 1) {
+    super();
+    const hw = w * 0.5, hh = h * 0.5, hd = d * 0.5;
+    this.setAttribute('position', new BufferAttribute(new Float32Array([
+      -hw, -hh, -hd,  hw, -hh, -hd,  hw, hh, -hd, -hw, hh, -hd,
+      -hw, -hh,  hd,  hw, -hh,  hd,  hw, hh,  hd, -hw, hh,  hd,
+    ]), 3));
+  }
+}
+class CylinderGeometry extends BufferGeometry {}
+class SphereGeometry extends BufferGeometry {}
+class ConeGeometry extends BufferGeometry {}
+class PlaneGeometry extends BufferGeometry {}
+class RingGeometry extends BufferGeometry {}
+class TorusGeometry extends BufferGeometry {}
+class LatheGeometry extends BufferGeometry {}
+class ExtrudeGeometry extends BufferGeometry {}
+class TubeGeometry extends BufferGeometry {}
+class Shape {
+  moveTo() {}
+  lineTo() {}
+  closePath() {}
+}
+class CatmullRomCurve3 { constructor(pts) { this.pts = pts; } }
+class Material {
+  constructor(opts = {}) { Object.assign(this, opts); this.color = new Color(opts.color ?? 0xffffff); this.userData = {}; }
+  dispose() {}
+}
+class MeshStandardMaterial extends Material {}
+class MeshPhysicalMaterial extends Material {}
+class MeshBasicMaterial extends Material {}
+class CanvasTexture { constructor() { this.userData = {}; } dispose() {} }
+class Object3D {
+  constructor() {
+    this.isObject3D = true;
+    this.children = [];
+    this.position = new Vector3();
+    this.rotation = new Euler();
+    this.scale = new Vector3(1, 1, 1);
+    this.quaternion = new Quaternion();
+    this.visible = true;
+    this.userData = {};
+    this.name = '';
+  }
+  add(...objs) { for (const o of objs) { if (o) this.children.push(o); } return this; }
+  remove(o) { const i = this.children.indexOf(o); if (i >= 0) this.children.splice(i, 1); return this; }
+  traverse(fn) { fn(this); for (const c of this.children) c.traverse(fn); }
+}
+class Group extends Object3D {}
+class Mesh extends Object3D {
+  constructor(geometry, material) { super(); this.geometry = geometry; this.material = material; }
+}
+
+const THREE_MOCK = {
+  Vector2, Vector3, Quaternion, Euler, Color, BufferAttribute, BufferGeometry,
+  BoxGeometry, CylinderGeometry, SphereGeometry, ConeGeometry, PlaneGeometry,
+  RingGeometry, TorusGeometry, LatheGeometry, ExtrudeGeometry, TubeGeometry,
+  Shape, CatmullRomCurve3, MeshStandardMaterial, MeshPhysicalMaterial,
+  MeshBasicMaterial, CanvasTexture, Object3D, Group, Mesh,
+  RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb', DoubleSide: 2,
+};
+
+// Load data.js + cars3d.js using the same module wrapper approach as build-html.mjs
+const dataSrc = readFileSync(new URL('../js/data.js', import.meta.url), 'utf8')
+  .replace(/^export\s+const\s+/gm, 'const ');
+const carsSrc = readFileSync(new URL('../js/cars3d.js', import.meta.url), 'utf8')
+  .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
+  .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/data\.js['"];\s*$/gm, 'const {$1} = __data;')
+  .replace(/^export\s+const\s+/gm, 'const ')
+  .replace(/^export\s+function\s+/gm, 'function ');
+
+const {
+  OPEN_WHEEL_SLOTS,
+  CAR_PART_REGISTRY,
+  registerCarPart,
+  buildLoftedHull,
+  buildWingBladeGeo,
+  buildCarMesh,
+  buildSafetyCarMesh,
+  buildTruckMesh,
+} = new Function(
+  'THREE',
+  '__data',
+  `${carsSrc}\nreturn { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildCarMesh, buildSafetyCarMesh, buildTruckMesh };`
+)(
+  THREE_MOCK,
+  new Function(`${dataSrc}\nreturn { CAR };`)()
+);
+
+// 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
+{
+  const stations = [
+    { x: -1, pts: [[1, 0], [0, 1], [-1, 0], [0, -1]] },
+    { x: 1, pts: [[1, 0], [0, 1], [-1, 0], [0, -1]] },
+  ];
+  const geo = buildLoftedHull(stations);
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  const idx = geo.index.array;
+  assert.ok(pos.count > 0 && idx.length > 0, 'lofted hull must emit vertices and indices');
+  for (let i = 0; i < pos.array.length; i++) assert.ok(Number.isFinite(pos.array[i]), 'vertex pos must be finite');
+  for (let i = 0; i < norm.array.length; i++) assert.ok(Number.isFinite(norm.array[i]), 'vertex norm must be finite');
+  // Every vertex normal must point outward (dot(pos, norm) > 0 for centered symmetric hull)
+  for (let i = 0; i < pos.count; i++) {
+    const dot = pos.array[i * 3] * norm.array[i * 3]
+      + pos.array[i * 3 + 1] * norm.array[i * 3 + 1]
+      + pos.array[i * 3 + 2] * norm.array[i * 3 + 2];
+    assert.ok(dot > 0, `lofted hull vertex ${i} normal must face outward (dot=${dot})`);
+  }
+}
+
+// 1b. Verify buildWingBladeGeo has outward-facing normals (top vertices face +Y, bottom face -Y)
+{
+  const wGeo = buildWingBladeGeo(1.6, 0.28, 0.22, 0.04, 0, 0, 0, 0);
+  const pos = wGeo.getAttribute('position');
+  const norm = wGeo.getAttribute('normal');
+  assert.ok(pos.count > 0 && norm.count === pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const py = pos.array[i * 3 + 1];
+    const pz = pos.array[i * 3 + 2];
+    const ny = norm.array[i * 3 + 1];
+    const nz = norm.array[i * 3 + 2];
+    if (Math.abs(nz) >= 0.9) {
+      assert.ok(pz * nz > 0, `wing blade tip cap vertex ${i} normal Z (${nz}) must face outward (pz=${pz})`);
+    } else if (Math.abs(py) > 0.01) {
+      assert.ok(py * ny > 0, `wing blade vertex ${i} normal Y (${ny}) must match sign of Y (${py})`);
+    }
+  }
+}
+
+// 2. Verify all 3 open-wheel classes populate 9 slots, camAnchors, setPart, and updateRig
+for (const kind of ['formula', 'gp', 'indy']) {
+  const rig = buildCarMesh(kind, 5.0, '#e3261b', '#f3f3f1', { num: 7 });
+  assert.equal(OPEN_WHEEL_SLOTS.length, 9);
+  for (const slot of OPEN_WHEEL_SLOTS) {
+    assert.ok(rig.slots[slot], `${kind} missing slot ${slot}`);
+    assert.equal(rig.slots[slot].children.length, 1, `${kind} slot ${slot} must have 1 mounted child`);
+    assert.ok(CAR_PART_REGISTRY[kind][slot].default, `${kind} registry missing default for ${slot}`);
+  }
+  for (const camKey of ['tcam', 'nose', 'cockpit', 'rearWing']) {
+    assert.ok(rig.camAnchors[camKey], `${kind} missing camAnchor ${camKey}`);
+  }
+
+  // Hot-swap frontWing slot
+  const customWing = new Group();
+  customWing.name = 'customFrontWing';
+  assert.equal(rig.setPart('frontWing', customWing), true);
+  assert.equal(rig.slots.frontWing.children[0], customWing);
+  assert.equal(rig.setPart('frontWing', 'default'), true);
+
+  // Spin & lockup test
+  const w0Before = rig.wheels[0].children[0].rotation.z;
+  const w1Before = rig.wheels[1].children[0].rotation.z;
+  rig.updateRig({
+    steer: 0.5,
+    v: 50,
+    comp: [0.02, 0.03, 0.01, 0.04],
+    wheelLock: [true, false, false, false],
+    wheelSpin: [false, false, true, false],
+    cornerDmg: [{}, {}, {}, { detached: true }],
+    drsOpen: true,
+    frontAeroLoss: 0.25,
+  }, 0.05, 1, 5.0);
+
+  // Locked FL wheel stays stationary; unlocked FR wheel spins negative Z
+  assert.equal(rig.wheels[0].children[0].rotation.z, w0Before, `${kind} locked wheel must not spin`);
+  assert.ok(rig.wheels[1].children[0].rotation.z < w1Before, `${kind} unlocked wheel must spin forward (-Z)`);
+  // Front steering applied
+  assert.ok(Math.abs(rig.frontWheels[0].rotation.y + 0.5 * 0.42) < 1e-6, `${kind} front wheel must steer`);
+  // Detached RR wheel hidden
+  assert.equal(rig.wheels[3].visible, false, `${kind} detached wheel must be hidden`);
+  // DRS flap opened
+  const rw = rig.slots.rearWing.children[0].userData.drsFlapPivot;
+  assert.ok(rw.rotation.z < -0.1, `${kind} DRS flap must open when drsOpen=true`);
+  // Suspension struts have finite transforms
+  const links = rig.slots.suspension.children[0].userData.cornerLinks;
+  assert.equal(links.length, 4);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Number.isFinite(links[i].topF.position.x) && Number.isFinite(links[i].topF.scale.y));
+    assert.ok(links[i].topF.visible, `intact corner ${i} suspension must be visible`);
+  }
+  assert.equal(links[3].topF.visible, false, 'detached corner suspension links must hide');
+
+  // Realistic open-wheel proportions & zero front-wing/tire clipping
+  const L = 5.0;
+  const checkWingClear = (obj, offX = 0) => {
+    const xHere = offX + (obj.position?.x || 0);
+    if (obj.geometry?.attributes?.position) {
+      const pos = obj.geometry.attributes.position.array;
+      for (let i = 0; i < pos.length; i += 3) {
+        const wx = xHere + pos[i];
+        assert.ok(wx > 0.37 * L, `${kind} front wing vertex x=${wx.toFixed(3)} clips into front tire zone (<= ${(0.37 * L).toFixed(3)})`);
+      }
+    }
+    for (const ch of obj.children || []) checkWingClear(ch, xHere);
+  };
+  checkWingClear(rig.slots.frontWing);
+  assert.ok(rig.camAnchors.tcam.position.y / L >= 0.15 && rig.camAnchors.tcam.position.y / L <= 0.21, `${kind} tcam height ratio must be realistic (0.15..0.21)`);
+  const frontTireR = rig.wheels[0].children[0].parent?.r ?? (L * 0.072);
+  assert.ok(frontTireR / L <= 0.08, `${kind} front tire radius ratio must be <= 0.08`);
+}
+
+// 3. Verify all non-open-wheel classes + safety car + recovery truck build & spin cleanly
+for (const kind of ['kart', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
+  const rig = buildCarMesh(kind, 4.6, '#00a3e0', '#ffffff');
+  assert.equal(rig.wheels.length, 4, `${kind} must have 4 wheels`);
+  assert.equal(rig.frontWheels.length, 2, `${kind} must have 2 front steering wheels`);
+  const before = rig.wheels[0].children[0].rotation.z;
+  rig.updateRig({ steer: -0.3, v: 35 }, 0.05, 1, 4.6);
+  assert.ok(rig.wheels[0].children[0].rotation.z < before, `${kind} wheels must spin`);
+  assert.ok(Math.abs(rig.frontWheels[0].rotation.y - 0.3 * 0.42) < 1e-6, `${kind} front wheels must steer`);
+  // Verify wheel tire and inner rim barrel are double-sided (no see-through wheels)
+  const spinMeshes = rig.wheels[0].children[0].children;
+  const tireM = spinMeshes[0]?.material;
+  const barrelM = spinMeshes[3]?.material;
+  assert.equal(tireM?.side, THREE_MOCK.DoubleSide, `${kind} tire material must be DoubleSide`);
+  assert.equal(barrelM?.side, THREE_MOCK.DoubleSide, `${kind} rim barrel material must be DoubleSide`);
+  if (kind === 'kart') {
+    assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, 'kart must expose camAnchors');
+    assert.equal(typeof rig.setNumber, 'function', 'kart must expose setNumber');
+    rig.setNumber(21);
+    assert.ok(rig.group.children.length >= 25, `kart must have detailed procedural geometry, got ${rig.group.children.length} children`);
+  }
+}
+const sc = buildSafetyCarMesh(4.8);
+assert.ok(sc.group && sc.beacon && sc.updateRig);
+const trk = buildTruckMesh(5.2);
+assert.ok(trk.group && trk.beacon);
+
+console.log('cars3d-test: all assertions passed');

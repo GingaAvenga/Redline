@@ -407,8 +407,55 @@ export function geo(t) {
     else { taper(wallPos, minClear); taper(wallNeg, minClear); }
   }
 
+  // Per-segment apex/exit kerbs (matching render-art.js) & longitudinal end tapers
+  const kerbL = new Uint8Array(N); // side = -1
+  const kerbR = new Uint8Array(N); // side = +1
+  const kerbEndL = new Uint8Array(N);
+  const kerbEndR = new Uint8Array(N);
+  if (t.type !== 'oval') {
+    const turnDir = new Int8Array(N);
+    for (let i = 0; i < N; i++) {
+      const dAng = wrapA(ang[(i + 1) % N] - ang[(i - 1 + N) % N]);
+      turnDir[i] = Math.abs(dAng) > 1e-4 ? Math.sign(dAng) : 0;
+    }
+    const inPitCorridor = (sPos, side) => {
+      if (side !== pit.side) return false;
+      const sr = ((((sPos + L * 0.5) % L) + L) % L) - L * 0.5;
+      return sr >= pit.entryStartS - 4 && sr <= pit.exitEndS + 4;
+    };
+    for (let i = 0; i < N; i++) {
+      const dir = turnDir[i];
+      if (cn[i] >= 0.45 && dir !== 0 && !inPitCorridor(i * ds, dir)) {
+        if (dir < 0) kerbL[i] = 1;
+        else kerbR[i] = 1;
+      }
+      const prev1 = (i - 1 + N) % N;
+      const prev2 = (i - 2 + N) % N;
+      if (cn[i] >= 0.22 && cn[i] < 0.6 && cn[prev1] >= 0.4 && cn[prev2] > cn[i]) {
+        const exitDir = turnDir[prev1] || turnDir[prev2] || dir;
+        if (exitDir !== 0 && !inPitCorridor(i * ds, -exitDir)) {
+          if (-exitDir < 0 && !kerbL[i]) kerbL[i] = 2;
+          else if (-exitDir > 0 && !kerbR[i]) kerbR[i] = 2;
+        }
+      }
+    }
+    const computeEndTaper = (kArr, endArr) => {
+      const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
+      for (let i = 0; i < N; i++) {
+        if (!kArr[i]) continue;
+        let df = 0, db = 0;
+        while (df < N && kArr[(i + df + 1) % N]) df++;
+        while (db < N && kArr[(i - db - 1 + N) % N]) db++;
+        const frac = Math.min(1, (Math.min(df, db) + 0.5) / taperSegs);
+        endArr[i] = Math.round(frac * 255);
+      }
+    };
+    computeEndTaper(kerbL, kerbEndL);
+    computeEndTaper(kerbR, kerbEndR);
+  }
+
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
@@ -467,6 +514,59 @@ export function pitOffsetAt(G, sRel) {
   return fastD + (edgeD - fastD) * b;
 }
 
+export function kerbColliderAt(G, s, d, segIdx, out = null) {
+  const res = out || { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
+  if (!G || G.type === 'oval' || !G.kerbL || !G.kerbR) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
+  const side = d >= 0 ? 1 : -1;
+  const kerbKind = side < 0 ? G.kerbL[segIdx] : G.kerbR[segIdx];
+  const dIn = G.hw - 0.15;
+  const u = (Math.abs(d) - dIn) / 1.50;
+  if (!kerbKind || u < 0 || u > 1) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
+  const peakH = kerbKind === 1 ? 0.055 : 0.042;
+  const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
+  const taper = endArr ? endArr[segIdx] / 255 : 1;
+
+  let ramp = 1;
+  let dRampDu = 0;
+  if (u < 0.28) {
+    ramp = u / 0.28;
+    dRampDu = 1 / 0.28;
+  } else if (u > 0.82) {
+    const drop = 1 - ((u - 0.82) / 0.18) * 0.90;
+    if (drop > 0.10) {
+      ramp = drop;
+      dRampDu = -0.90 / 0.18;
+    } else {
+      ramp = 0.10;
+      dRampDu = 0;
+    }
+  }
+
+  const kRib = (Math.PI * 2) / 0.85;
+  const ribAmp = 0.010;
+  const onRib = u >= 0.18 && u <= 0.85;
+  const rib = onRib ? ribAmp * (0.5 + 0.5 * Math.sin(s * kRib)) : 0;
+  const dRibDs = onRib ? ribAmp * 0.5 * kRib * Math.cos(s * kRib) : 0;
+
+  const h = (peakH * ramp + rib * ramp) * taper;
+  res.h = h;
+  res.dhDd = side * ((peakH + rib) * dRampDu / 1.50) * taper;
+  res.dhDs = (dRibDs * ramp) * taper;
+  res.active = h > 1e-5;
+  res.kind = kerbKind;
+  return res;
+}
+
+export function kerbHeightAt(G, s, d, segIdx) {
+  return kerbColliderAt(G, s, d, segIdx).h;
+}
+
 export function surfaceAt(G, s, d, segIdx, inPit = false) {
   const { L, hw, pit, gravelSide } = G;
   const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
@@ -474,8 +574,24 @@ export function surfaceAt(G, s, d, segIdx, inPit = false) {
     return 'pit';
   }
   if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
-  if (Math.abs(d) <= hw) return 'asphalt';
-  if (Math.abs(d) <= hw + 1.5) return 'kerb';
+  const absD = Math.abs(d);
+  if (absD <= hw - 0.15) return 'asphalt';
+  if (absD <= hw + 1.35) {
+    const hasKerb = G.type !== 'oval' && (d < 0 ? G.kerbL?.[segIdx] : G.kerbR?.[segIdx]);
+    if (hasKerb) return 'kerb';
+    if (absD <= hw) return 'asphalt';
+  }
   if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';
   return 'grass';
+}
+
+export function surfaceHeightAt(G, s, d, segIdx, surf, trackType) {
+  if (surf === 'kerb') return kerbHeightAt(G, s, d, segIdx);
+  if (surf === 'grass') return -0.008 + 0.020 * Math.sin(s * 1.15 + d * 0.7) + 0.010 * Math.cos(s * 2.9 - d * 1.4);
+  if (surf === 'gravel') return -0.018 + 0.022 * Math.sin(s * 2.4 + d * 1.3) + 0.014 * Math.cos(s * 5.1 + d * 2.1);
+  if (surf === 'dirt') return -0.006 + 0.015 * Math.sin(s * 1.9 + d * 1.1);
+  const amp = trackType === 'street' ? 0.008 : trackType === 'oval' ? 0.003 : 0.004;
+  const undul = amp * (0.6 * Math.sin(s * 0.21) + 0.4 * Math.sin(s * 0.67 + 1.3));
+  const crown = G ? 0.003 * (1 - Math.min(1, (d / Math.max(1, G.hw)) ** 2)) : 0;
+  return undul + crown;
 }

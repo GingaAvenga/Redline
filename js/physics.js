@@ -7,9 +7,10 @@ export const GRAV = 9.81;
 export const SURFACE = {
   asphalt: { mu: 1.00, crr: 0.015 },
   pit:     { mu: 0.96, crr: 0.016 },
-  kerb:    { mu: 0.90, crr: 0.025 },
-  grass:   { mu: 0.42, crr: 0.085 },
-  gravel:  { mu: 0.48, crr: 0.320 },
+  kerb:    { mu: 0.86, crr: 0.028 },
+  dirt:    { mu: 0.56, crr: 0.145 },
+  grass:   { mu: 0.42, crr: 0.095 },
+  gravel:  { mu: 0.46, crr: 0.340 },
 };
 
 export const VEH = {
@@ -104,8 +105,25 @@ export function stepVehicle(c, spec, h, env = {}) {
 
   const surf = SURFACE[env.surface] || SURFACE.asphalt;
   const muScale = env.muScale ?? 1;
-  const muSurf = surf.mu * muScale;
-  const crrSurf = surf.crr;
+  const wheelSurf = env.wheelSurf;
+  const wheelMu = env.wheelMu;
+  const wheelCrr = env.wheelCrr;
+  const wheelZ = env.wheelZ;
+  const wheelSlopeD = env.wheelSlopeD;
+  const wheelSlopeS = env.wheelSlopeS;
+  const floorKerbH = env.floorKerbH;
+  const trackNx = env.trackNx ?? 0;
+  const trackNy = env.trackNy ?? 1;
+  const trackTx = env.trackTx ?? trackNy;
+  const trackTy = env.trackTy ?? -trackNx;
+  const avgGroundZ = wheelZ ? 0.25 * (wheelZ[0] + wheelZ[1] + wheelZ[2] + wheelZ[3]) : 0;
+  const maxGroundZ = wheelZ ? Math.max(wheelZ[0], wheelZ[1], wheelZ[2], wheelZ[3]) : 0;
+  if (!c.wheelSurf) c.wheelSurf = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+  if (!c.wheelGroundZ) c.wheelGroundZ = [0, 0, 0, 0];
+  for (let i = 0; i < 4; i++) {
+    c.wheelSurf[i] = wheelSurf ? (wheelSurf[i] || env.surface || 'asphalt') : (env.surface || 'asphalt');
+    c.wheelGroundZ[i] = wheelZ ? (wheelZ[i] || 0) : 0;
+  }
 
   const m = spec.mass;
   const Iz = spec.Iz;
@@ -120,6 +138,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   // Vertical / airborne state (4-corner suspension integrates z, pitch, roll below)
   c.landImp = 0;
   c.bottomImp = 0;
+  c.kerbScrape = 0;
   if (c.interlockT > 0) c.interlockT = Math.max(0, c.interlockT - h);
 
   const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
@@ -231,8 +250,11 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.bottomImp = Math.max(c.bottomImp, 0.8);
     }
     const isFront = i < 2;
+    const s_i = (wheelSurf && SURFACE[wheelSurf[i]]) || surf;
+    const muSurf_i = s_i.mu * muScale * (wheelMu ? wheelMu[i] : 1);
+    const crr_i = s_i.crr + (wheelCrr ? wheelCrr[i] : 0);
     const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
-    const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
+    const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf_i * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
     const split = braking ? (isFront ? spec.brakeBias * 0.5 : (1 - spec.brakeBias) * 0.5) : _driveSplit[i];
     const FxReq_i = FxReq * split;
     const maxFx_i = mu_i * fz_i;
@@ -288,15 +310,29 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.slipPower[i] = Math.abs(Fy_i) * vSlipLat;
       _sat[i] = maxFx_i > 0 ? Math.hypot(FxReq_i, Fy_i) / maxFx_i : (Math.abs(FxReq_i) > 1 ? 1 : 0);
     }
-    const FxW_i = isFront ? (Fx_i * cosD - Fy_i * sinD) : Fx_i;
-    const FyW_i = isFront ? (Fx_i * sinD + Fy_i * cosD) : Fy_i;
+    let fxK = 0, fyK = 0;
+    if (fz_i > 0 && (wheelSlopeD || wheelSlopeS)) {
+      const slD = wheelSlopeD ? (wheelSlopeD[i] || 0) : 0;
+      const slS = wheelSlopeS ? (wheelSlopeS[i] || 0) : 0;
+      if (slD !== 0 || slS !== 0) {
+        const maxBevelF = 0.35 * m * GRAV * 0.25;
+        const fTrackS = clamp(-fz_i * slS * 0.55, -maxBevelF, maxBevelF);
+        const fTrackD = clamp(-fz_i * slD * 0.55, -maxBevelF, maxBevelF);
+        const wxK = fTrackS * trackTx + fTrackD * trackNx;
+        const wyK = fTrackS * trackTy + fTrackD * trackNy;
+        fxK = wxK * cosT + wyK * sinT;
+        fyK = -wxK * sinT + wyK * cosT;
+      }
+    }
+    const Froll_i = crr_i * fz_i * (Math.abs(vLon) > 0.05 ? Math.sign(vLon) : 0);
+    const FxW_i = (isFront ? (Fx_i * cosD - Fy_i * sinD) : Fx_i) - Froll_i + fxK;
+    const FyW_i = (isFront ? (Fx_i * sinD + Fy_i * cosD) : Fy_i) + fyK;
     FxTotal += FxW_i;
     FyTotal += FyW_i;
     Mz += _lx[i] * FyW_i - _ly[i] * FxW_i;
   }
 
-  const Froll = crrSurf * sumFzW;
-  FxTotal -= Fdrag * (v > 0.01 ? vLon / v : 0) + Froll * Math.sign(vLon);
+  FxTotal -= Fdrag * (v > 0.01 ? vLon / v : 0);
 
   if (c.puncture > 0 && sumFzW > 0 && v > 0.5) {
     const wobble = Math.sin((c.x + c.y) * 1.5) * m * 1.2 * Math.min(1, c.puncture) * Math.min(1, v / 5);
@@ -335,11 +371,14 @@ export function stepVehicle(c, spec, h, env = {}) {
   _fStat[0] = fStatF; _fStat[1] = fStatF; _fStat[2] = fStatR; _fStat[3] = fStatR;
   const kerbOff = env.surface === 'kerb' ? 0.015 * Math.sin((c.x + c.y) * 3.5) : 0;
   const hs = h * 0.25;
+  let groundedWheels = 0;
+  let scrapeDragSum = 0, scrapeMzSum = 0;
   for (let sub = 0; sub < 4; sub++) {
     const sinP = Math.sin(c.pitch);
     const sinR = Math.sin(c.roll);
     for (let i = 0; i < 4; i++) {
-      _zCorner[i] = spec.rideH + c.z + _lx[i] * sinP + _ly[i] * sinR - kerbOff;
+      const groundZ_i = wheelZ ? (wheelZ[i] || 0) : kerbOff;
+      _zCorner[i] = spec.rideH + c.z + _lx[i] * sinP + _ly[i] * sinR - groundZ_i;
       _vzCorner[i] = (c.vz || 0) + _lx[i] * c.pitchRate + _ly[i] * c.rollRate;
     }
     const arbF = (_zCorner[0] - _zCorner[1]) * spec.kArb;
@@ -347,6 +386,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     _arbSign[0] = -arbF; _arbSign[1] = arbF; _arbSign[2] = -arbR; _arbSign[3] = arbR;
     let sumFz = 0, sumPitchM = 0, sumRollM = 0;
     let maxFloorPen = 0;
+    groundedWheels = 0;
     for (let i = 0; i < 4; i++) {
       const comp = Math.max(0, spec.rideH - _zCorner[i]);
       c.comp[i] = comp;
@@ -354,8 +394,9 @@ export function stepVehicle(c, spec, h, env = {}) {
       if (c.cornerDmg?.[i]?.detached) {
         c.bottomImp = Math.max(c.bottomImp, 0.8);
       } else if (_zCorner[i] <= spec.rideH) {
+        groundedWheels++;
         const bumpEx = Math.max(0, comp - spec.bumpGap);
-        const fBump = bumpEx * spec.bumpK * (1 + bumpEx * 20);
+        const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
         fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
       } else {
         const fDroop = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
@@ -364,14 +405,37 @@ export function stepVehicle(c, spec, h, env = {}) {
       if (_zCorner[i] <= 0) {
         const pen = -_zCorner[i];
         if (pen > maxFloorPen) maxFloorPen = pen;
-        fz += pen * spec.bumpK * 4 + Math.max(0, -_vzCorner[i]) * spec.cSusp * 2;
-        if (-_vzCorner[i] > 0.35) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
+        const floorGain = wheelZ && wheelZ[i] > 0.01 ? 0.65 : 4.0;
+        fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * floorGain + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
+        if (-_vzCorner[i] > 0.45 && !(wheelZ && wheelZ[i] > 0.01)) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
       }
       c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
       sumFz += fz;
       // Positive fz at front (_lx > 0) pitches nose UP (+pitch); at left (_ly > 0) rolls right-side DOWN (+roll)
       sumPitchM += fz * _lx[i];
       sumRollM += fz * _ly[i];
+    }
+    if (floorKerbH) {
+      for (let k = 0; k < 3; k++) {
+        const fkH = floorKerbH[k];
+        if (!(fkH > 0.002)) continue;
+        const lxK = k === 0 ? spec.lf * 1.12 : 0;
+        const lyK = k === 0 ? 0 : (k === 1 ? halfT * 0.82 : -halfT * 0.82);
+        const floorZ = spec.rideH + c.z + lxK * sinP + lyK * sinR;
+        const pen = fkH - floorZ;
+        if (pen > 0) {
+          const vzK = (c.vz || 0) + lxK * c.pitchRate + lyK * c.rollRate;
+          const fFloor = clamp(pen * spec.bumpK * 0.55 + Math.max(0, -vzK) * spec.cSusp * 0.8, 0, m * GRAV * 0.9);
+          sumFz += fFloor;
+          sumPitchM += fFloor * lxK;
+          sumRollM += fFloor * lyK;
+          if (pen > maxFloorPen) maxFloorPen = pen;
+          c.kerbScrape = Math.max(c.kerbScrape, pen / 0.015);
+          const fDragK = 0.22 * fFloor;
+          scrapeDragSum += fDragK * 0.25;
+          if (Math.abs(vLon) > 0.2) scrapeMzSum += -lyK * fDragK * 0.25 * Math.sign(vLon);
+        }
+      }
     }
     // Inertial weight transfer moments: braking (axLon < 0) pitches nose DOWN (-pitch); left turn (ayLat > 0) rolls right (+roll)
     const pitchTransfer = spec.mass * axLon * spec.hcg;
@@ -384,9 +448,10 @@ export function stepVehicle(c, spec, h, env = {}) {
     let hardLand = false;
     c.vz = (c.vz || 0) + az * hs;
     c.z += c.vz * hs;
-    if (prevZ > 0 && c.z <= 0) {
+    const landThreshold = avgGroundZ > 0 ? avgGroundZ + 0.015 : 0;
+    if (prevZ > landThreshold && c.z <= avgGroundZ) {
       const impactV = Math.max(0, -c.vz);
-      c.z = 0;
+      c.z = avgGroundZ;
       landed = true;
       if (impactV > 0.4) {
         hardLand = true;
@@ -409,7 +474,8 @@ export function stepVehicle(c, spec, h, env = {}) {
       const sinP2 = Math.sin(c.pitch), sinR2 = Math.sin(c.roll);
       for (let i = 0; i < 4; i++) {
         if (c.cornerDmg?.[i]?.detached) continue;
-        const zC = spec.rideH + _lx[i] * sinP2 + _ly[i] * sinR2 - kerbOff;
+        const groundZ_i = wheelZ ? (wheelZ[i] || 0) : kerbOff;
+        const zC = spec.rideH + c.z + _lx[i] * sinP2 + _ly[i] * sinR2 - groundZ_i;
         const fL = _fStat[i] + (spec.rideH - zC) * spec.kSusp;
         if (fL > c.fz[i]) c.fz[i] = fL;
       }
@@ -417,7 +483,13 @@ export function stepVehicle(c, spec, h, env = {}) {
     }
   }
   c._suspInit = true;
-  c.isAirborne = c.z > 0 && c.landImp === 0 && (c.fz[0] <= 0 && c.fz[1] <= 0 && c.fz[2] <= 0 && c.fz[3] <= 0);
+  c.isAirborne = c.z > avgGroundZ && c.landImp === 0 && (c.fz[0] <= 0 && c.fz[1] <= 0 && c.fz[2] <= 0 && c.fz[3] <= 0);
+  if (scrapeDragSum > 0 && Math.abs(vLon) > 0.2) {
+    const dvScrape = -Math.sign(vLon) * Math.min(Math.abs(vLon) * 0.4, (scrapeDragSum / m) * h);
+    vx += dvScrape * cosT;
+    vy += dvScrape * sinT;
+    c.omega += (scrapeMzSum / Iz) * h;
+  }
   c.ayLat = ayLat;
 
   c.theta += c.omega * h;

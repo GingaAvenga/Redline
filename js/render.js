@@ -23,17 +23,17 @@ function disposeObject(obj) {
   const seenGeo = new Set(), seenMat = new Set(), seenTex = new Set();
   obj.traverse(child => {
     if (child.userData && child.userData.shared) return;
-    if (child.geometry && !seenGeo.has(child.geometry)) {
+    if (child.geometry && !child.geometry.userData?.shared && !seenGeo.has(child.geometry)) {
       seenGeo.add(child.geometry);
       child.geometry.dispose();
     }
     if (child.material) {
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (!m || seenMat.has(m)) continue;
+        if (!m || m.userData?.shared || seenMat.has(m)) continue;
         seenMat.add(m);
         for (const k of ['map', 'bumpMap', 'roughnessMap', 'normalMap']) {
-          if (m[k] && !seenTex.has(m[k])) { seenTex.add(m[k]); m[k].dispose(); }
+          if (m[k] && !m[k].userData?.shared && !seenTex.has(m[k])) { seenTex.add(m[k]); m[k].dispose(); }
         }
         m.dispose();
       }
@@ -201,7 +201,7 @@ export function makeView(cv) {
   scene.add(rim);
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
-  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
+  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.08, 2200);
   let camMode = 'iso';
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
@@ -227,9 +227,9 @@ export function makeView(cv) {
   let trackObj = null, trackGroup = null;
   let pitTeamKey = '';
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
-  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, truckMeshes = [];
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
-  let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
+  let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
   let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
@@ -276,6 +276,37 @@ export function makeView(cv) {
     color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
+  const spillGeo = new THREE.PlaneGeometry(2, 2);
+  spillGeo.rotateX(-Math.PI / 2);
+  const makeSpillTex = isGravel => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 6, 64, 64, 60);
+    gr.addColorStop(0, isGravel ? 'rgba(182,162,128,0.52)' : 'rgba(98,74,48,0.56)');
+    gr.addColorStop(0.65, isGravel ? 'rgba(168,148,116,0.24)' : 'rgba(84,62,38,0.26)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 128);
+    let seed = isGravel ? 1337 : 4242;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    for (let k = 0; k < (isGravel ? 160 : 120); k++) {
+      const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 56;
+      const x = 64 + Math.cos(a) * r, y = 64 + Math.sin(a) * r;
+      const sz = isGravel ? (1.2 + rnd() * 2.6) : (1.5 + rnd() * 3.2);
+      g.fillStyle = isGravel
+        ? (rnd() > 0.45 ? 'rgba(204,186,154,0.85)' : 'rgba(136,118,92,0.85)')
+        : (rnd() > 0.5 ? 'rgba(112,86,58,0.78)' : 'rgba(66,48,30,0.82)');
+      g.beginPath();
+      g.arc(x, y, sz, 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+  const gravelSpillTex = makeSpillTex(true);
+  const dirtSpillTex = makeSpillTex(false);
 
   const projVec = new THREE.Vector3();
   const _camFwd = new THREE.Vector3();
@@ -313,8 +344,8 @@ export function makeView(cv) {
     const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
     const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
     const carPxAt1 = Math.max(0.08, (carL * scale) / worldPerPxAt1);
-    const wantPx = 0.16 * Math.min(W, H);
-    return Math.max(14, Math.min(90, wantPx / carPxAt1));
+    const wantPx = 0.42 * Math.min(W, H);
+    return Math.max(24, Math.min(220, wantPx / carPxAt1));
   }
 
   function wantFollowZoom() {
@@ -438,6 +469,8 @@ export function makeView(cv) {
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
     for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
+    for (const m of spillMeshes.values()) { fxGroup.remove(m); m.material.dispose(); }
+    spillMeshes.clear();
     marks = []; debris = []; parts = []; rings = [];
   }
 
@@ -453,7 +486,7 @@ export function makeView(cv) {
       if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
     }
     carMeshes.clear();
-    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; }
+    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; scUpdateRig = null; }
     if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
     for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
     truckMeshes = [];
@@ -722,6 +755,29 @@ export function makeView(cv) {
         for (let i = 0; i < 3; i++) {
           emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.18, 0x26282c, 0.42, 'smoke');
         }
+      } else if (e.type === 'spill' || e.type === 'spillKick') {
+        const isGrv = e.kind === 'gravel';
+        const col = isGrv ? 0xc8b28e : 0x7d6245;
+        const hexCol = isGrv ? '#b8a484' : '#6b533b';
+        const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
+        const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
+        const nPuff = e.type === 'spill' ? 3 : 2;
+        for (let i = 0; i < nPuff; i++) {
+          emit(wx, wy, e.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, col, 0.42, 'smoke');
+        }
+        if (Math.random() < (e.type === 'spill' ? 0.8 : 0.45)) {
+          const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.4);
+          spawnDebris(wx, wy, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'rubber', hexCol, carW * 0.55);
+        }
+      } else if (e.type === 'kerbScrape') {
+        const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
+        const dirA = Number.isFinite(e.c?.theta) ? e.c.theta : q.a;
+        const nSp = Math.min(6, Math.max(4, Math.round(3 + (e.imp || 0.5) * 3)));
+        for (let i = 0; i < nSp; i++) {
+          const spread = (Math.random() - 0.5) * 0.55;
+          const sp = Math.max(u * 2.2, (e.c?.v || 20) * 0.35) * (0.7 + Math.random() * 0.6);
+          emit(q.x, q.y, e.s, -Math.cos(dirA + spread) * sp, -Math.sin(dirA + spread) * sp, carW * 0.065, 0xffe484, 0.20, 'spark');
+        }
       }
     }
   }
@@ -961,6 +1017,7 @@ export function makeView(cv) {
     const halfH = baseHalfH / cam.zoom;
     const halfW = halfH * aspect;
 
+    const carL = (R?.L || 4.8) * scale;
     const targetX = cam.panX + sx, targetZ = cam.panY + sz;
     if (camMode === 'ground' && G) {
       scene.fog = horizonFog;
@@ -973,8 +1030,8 @@ export function makeView(cv) {
       const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
       const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
       const sideX = -dirZ, sideZ = dirX;
-      const distBack = Math.max(2.2, 14 * scale);
-      const camH = Math.max(0.55, 2.6 * scale);
+      const distBack = Math.max(carL * 2.2, 8.5 * scale);
+      const camH = Math.max(carL * 0.56, 2.0 * scale);
       perspCamera.position.set(
         gw.x - dirX * distBack + sideX * distBack * 0.16,
         gw.y + camH,
@@ -1025,7 +1082,6 @@ export function makeView(cv) {
     }
 
     // Projected screen length of a car to decide overview dot assist
-    const carL = (R?.L || 4.8) * scale;
     const carScreenPx = carL * (H / (halfH * 2));
     const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
 
@@ -1037,7 +1093,7 @@ export function makeView(cv) {
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
         if (!entry) {
-          const built = buildCarMesh(kind, carL, c.c1, c.c2);
+          const built = buildCarMesh(kind, carL, c.c1, c.c2, { num: c.num });
           const mesh = built.group || built;
           const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
           // Contact shadow sits slightly above asphalt (never buried underneath!)
@@ -1056,15 +1112,20 @@ export function makeView(cv) {
             mat2: built.mat2,
             c1: c.c1,
             c2: c.c2,
+            num: c.num,
             brakeLights: built.brakeLights,
             boostMesh: built.boostMesh,
             frontWheels: built.frontWheels || [],
             wheels: built.wheels || [],
+            updateRig: built.updateRig || null,
+            setNumber: built.setNumber || null,
+            camAnchors: built.camAnchors || null,
           };
           carMeshes.set(c.id, entry);
         }
         if (entry.c1 !== c.c1 && entry.mat1) { entry.mat1.color.set(c.c1); entry.c1 = c.c1; }
         if (entry.c2 !== c.c2 && entry.mat2) { entry.mat2.color.set(c.c2); entry.c2 = c.c2; }
+        if (entry.num !== c.num && entry.setNumber) { entry.setNumber(c.num); entry.num = c.num; }
 
         const wq = carWorldPose(c);
         const w = toWorld(wq.x, wq.y, c.s, c.d);
@@ -1097,9 +1158,28 @@ export function makeView(cv) {
           entry.shadow.material.opacity = airFade;
         }
 
-        // Live front-wheel steering angle
-        const steerRad = -(c.in?.str || 0) * 0.42;
-        for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
+        // Live rig animation (steering, wheel spin, suspension, DRS/AA flap, wing damage)
+        if (entry.updateRig) {
+          const sNorm = ((c.s % G.L) + G.L) % G.L;
+          const sIdx = Math.floor(sNorm / G.ds) % G.N;
+          const drsOpen = c.boost === 'DRS' || (
+            kind === 'gp' && !!R.feat?.aa && R.sc <= 0 && c.pitT <= 0 && !c.out && !c.braking &&
+            G.cn[sIdx] < 0.08 && (c.v || 0) > 45
+          );
+          entry.updateRig({
+            steer: c.in?.str || 0,
+            v: c.v || 0,
+            comp: c.comp,
+            wheelLock: c.wheelLock,
+            wheelSpin: c.wheelSpin,
+            cornerDmg: c.cornerDmg,
+            drsOpen,
+            frontAeroLoss: c.frontAeroLoss || 0,
+          }, dt, scale, R.L || 4.8);
+        } else {
+          const steerRad = -(c.in?.str || 0) * 0.42;
+          for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
+        }
 
         if (entry.brakeLights) {
           entry.brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
@@ -1146,6 +1226,15 @@ export function makeView(cv) {
               const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
               emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
             }
+            const ws = c.wheelSurf?.[i];
+            if (ws === 'gravel' && Math.random() < 0.45) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * 0.18, 0xc8b28e, 0.48, 'smoke');
+              if (Math.random() < 0.25) spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * u * 1.6, (Math.random() - 0.5) * u * 1.6, 'rubber', '#b8a484', carW * 0.45);
+            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.35) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, 0x7d6847, 0.44, 'smoke');
+            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.22) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.5, (Math.random() - 0.5) * u * 0.5, carW * 0.11, 0x9b8669, 0.34, 'smoke');
+            }
           }
           if (c.offTrack && chance(24)) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
@@ -1181,6 +1270,7 @@ export function makeView(cv) {
           scBeacon = sb.beacon || null;
           scFrontWheels = sb.frontWheels || [];
           scBrakeLights = sb.brakeLights || null;
+          scUpdateRig = sb.updateRig || null;
           scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
           scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
@@ -1206,8 +1296,12 @@ export function makeView(cv) {
           scShadow.renderOrder = 17;
           scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
         }
-        const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
-        for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        if (scUpdateRig) {
+          scUpdateRig({ steer: sc ? (sc.in?.str || 0) : 0, v: sc ? (sc.v || 0) : 0 }, dt, scale, (R.L || 4.8) * 1.05);
+        } else {
+          const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
+          for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        }
         if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
         if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (Math.floor(fxT * 8) % 2) ? 3.5 : 0.4;
       } else {
@@ -1235,6 +1329,43 @@ export function makeView(cv) {
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
         } else {
           tm.mesh.visible = false;
+        }
+      }
+
+      // Sync dynamic dirt/gravel spill patches on track
+      const spills = R.spills || [];
+      const activeSpillIds = new Set();
+      for (let i = 0; i < spills.length; i++) {
+        const sp = spills[i];
+        activeSpillIds.add(sp.id);
+        let mesh = spillMeshes.get(sp.id);
+        if (!mesh) {
+          const mat = new THREE.MeshBasicMaterial({
+            map: sp.kind === 'gravel' ? gravelSpillTex : dirtSpillTex,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -1,
+          });
+          mesh = new THREE.Mesh(spillGeo, mat);
+          const w = toWorld(sp.wx, sp.wy, sp.s, sp.d);
+          mesh.position.set(w.x, w.y + 0.0055, w.z);
+          mesh.rotation.y = (sp.seed || 0) * 0.628;
+          mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+          mesh.renderOrder = 16;
+          fxGroup.add(mesh);
+          spillMeshes.set(sp.id, mesh);
+        }
+        mesh.material.opacity = Math.min(0.88, 0.18 + sp.amount * 0.72);
+        mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+      }
+      for (const [id, mesh] of spillMeshes.entries()) {
+        if (!activeSpillIds.has(id)) {
+          fxGroup.remove(mesh);
+          mesh.material.dispose();
+          spillMeshes.delete(id);
         }
       }
 
