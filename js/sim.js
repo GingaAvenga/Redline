@@ -2,7 +2,7 @@
 // driver: it reads the track (geometry.js), plans a speed, picks a lateral target (racing line,
 // passing lane, defence) and works throttle, brake and steering. Positions are also kept in track
 // coordinates: race distance p (laps), arc length s and lateral offset d (meters from the centreline).
-import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt, surfaceHeightAt } from './geometry.js';
+import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt, surfaceHeightAt, kerbColliderAt } from './geometry.js';
 import { buildSpec, maxCornerSpeedTrig, stepVehicle, resolveCarCarCollision, resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './physics.js';
 import { CAR } from './data.js';
 
@@ -559,7 +559,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   // Held unforced-error timer under wear, kerbs, or heavy pressure
   const underPressure = c.mode === 'push' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING';
   if (R.sc <= 0 && c.pitState === 'none' && c.recState === 'NORMAL' && c.errT <= 0 && c.errCool <= 0) {
-    const errStress = (c.wear > 0.55 ? (c.wear - 0.55) * 1.5 : 0) + (c.surface === 'kerb' ? 0.5 : 0) + (underPressure ? 0.4 : 0);
+    const errStress = (c.wear > 0.55 ? (c.wear - 0.55) * 1.5 : 0) + (c.surface === 'kerb' ? 0.12 : 0) + (underPressure ? 0.4 : 0);
     if (errStress > 0 && (cn > 0.18 || G.cn[idx(G, c.s + R.L * 3)] > 0.20)) {
       const pErr = (1 - (c.drv?.consistency ?? 0.6)) * (c.st.safe || 1) * errStress * 0.015;
       if (rng() < pErr) {
@@ -994,6 +994,10 @@ const _wSurf = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
 const _wMu = new Float64Array(4);
 const _wCrr = new Float64Array(4);
 const _wZ = new Float64Array(4);
+const _wSlopeD = new Float64Array(4);
+const _wSlopeS = new Float64Array(4);
+const _floorKerbH = new Float64Array(3);
+const _kCol = { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
 
 function wrapDs(ds, L) {
   let d = ds % L;
@@ -1071,6 +1075,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   if (!c.tireDirt) c.tireDirt = [0, 0, 0, 0];
   if (!c.tireDirtKind) c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
   c.spillCool = Math.max(0, (c.spillCool || 0) - h);
+  c.kerbSparkCool = Math.max(0, (c.kerbSparkCool || 0) - h);
 
   const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
   const seg0 = c.segIdx;
@@ -1090,7 +1095,17 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     const seg_i = Math.floor(s_i / G.ds) % G.N;
 
     const surf_i = surfaceAt(G, s_i, d_i, seg_i, pitActive);
-    let gz_i = surfaceHeightAt(G, s_i, d_i, seg_i, surf_i, trackType);
+    let gz_i;
+    if (surf_i === 'kerb') {
+      kerbColliderAt(G, s_i, d_i, seg_i, _kCol);
+      gz_i = _kCol.h;
+      _wSlopeD[i] = _kCol.dhDd;
+      _wSlopeS[i] = _kCol.dhDs;
+    } else {
+      gz_i = surfaceHeightAt(G, s_i, d_i, seg_i, surf_i, trackType);
+      _wSlopeD[i] = 0;
+      _wSlopeS[i] = 0;
+    }
     let muMult = 1.0;
     let crrAdd = 0.0;
 
@@ -1151,23 +1166,48 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     }
   }
 
+  if (pitActive || Math.abs(c.d) < G.hw - 2.5) {
+    _floorKerbH[0] = 0; _floorKerbH[1] = 0; _floorKerbH[2] = 0;
+  } else {
+    for (let k = 0; k < 3; k++) {
+      const lxK = k === 0 ? lf * 1.12 : 0;
+      const lyK = k === 0 ? 0 : (k === 1 ? halfT * 0.82 : -halfT * 0.82);
+      const dxK = cosT * lxK - sinT * lyK;
+      const dyK = sinT * lxK + cosT * lyK;
+      const sK = ((c.s + dxK * tx + dyK * ty) % G.L + G.L) % G.L;
+      const dK = c.d + dxK * nx + dyK * ny;
+      const segK = Math.floor(sK / G.ds) % G.N;
+      _floorKerbH[k] = kerbColliderAt(G, sK, dK, segK, _kCol).h;
+    }
+  }
+
   stepVehicle(c, R.veh, h, {
     surface: surf,
     wheelSurf: _wSurf,
     wheelMu: _wMu,
     wheelCrr: _wCrr,
     wheelZ: _wZ,
+    wheelSlopeD: _wSlopeD,
+    wheelSlopeS: _wSlopeS,
+    floorKerbH: _floorKerbH,
     muScale: pace.muScale,
     powerScale: pace.powerScale,
     dragScale: pace.dragScale,
     downforceScale: pace.downforceScale,
     bankRad: G.bank[c.segIdx],
     bankSign: Math.sign(G.signedK[c.segIdx]),
+    trackTx: tx,
+    trackTy: ty,
     trackNx: nx,
     trackNy: ny,
     kappa: G.ks[c.segIdx],
     speedLimit: (c.pitState === 'lane' || c.pitState === 'exit') ? (R.carKind === 'kart' ? 16.7 : 22.2) : 0,
   });
+
+  if (c.kerbScrape > 0.20 && c.v > 12 && c.kerbSparkCool <= 0) {
+    ev.push({ type: 'kerbScrape', c, s: c.s, d: c.d, imp: c.kerbScrape });
+    c.kerbSparkCool = 0.09;
+  }
 
   const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
   if (wRes.hit && wRes.imp > R.veh.mass * 7.2 && c.cornerDmg) {
@@ -1211,7 +1251,9 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   c.yaw = wrapA(c.theta - proj.heading);
   c.yawV = c.omega;
   c.surface = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
-  c.offTrack = c.pitState === 'none' && !R.street && (R.oval ? Math.abs(c.d) > G.hw * 1.45 : Math.abs(c.d) > G.hw);
+  const onKerbSide = G.type !== 'oval' && (c.d < 0 ? G.kerbL?.[c.segIdx] : G.kerbR?.[c.segIdx]);
+  const trackLim = onKerbSide ? G.hw + 0.45 : G.hw;
+  c.offTrack = c.pitState === 'none' && !R.street && (R.oval ? Math.abs(c.d) > G.hw * 1.45 : Math.abs(c.d) > trackLim);
   if (R.feat.drs && R.drsZones.length && !c.out && !c.done && c.pitState === 'none' && deltaS > 0) {
     const prevF = prevS / G.L, curF = c.s / G.L;
     for (let zi = 0; zi < R.drsZones.length; zi++) {
@@ -1257,10 +1299,21 @@ function stepCar(R, c, pace, act, h, rng, ev) {
 function think(R, c, act, rng, lim) {
   const G = R.G;
   const look = c.s + R.L * (2.6 + c.drv.skill * 1.2);
-  const lookCn = G.cn[idx(G, look)];
+  const lookIdx = idx(G, look);
+  const lookCn = G.cn[lookIdx];
+  const baseLine = lineAt(G, look);
+  const kerbLim = G.hw - R.W * 0.14;
   let tgt = R.sc > 0
-    ? lineAt(G, look)
-    : lineAt(G, look) + c.drv.lineBias * G.hw * (lookCn > 0.2 ? 1.0 : 0.55) + c.wanderD;
+    ? baseLine
+    : baseLine + c.drv.lineBias * G.hw * (lookCn > 0.2 ? 1.0 : 0.55) + c.wanderD;
+  if (R.sc <= 0 && !R.oval && !R.street) {
+    const kerbHug = 0.88 + 0.10 * (c.drv?.aggression ?? 0.55);
+    if (G.kerbL?.[lookIdx] && baseLine < -G.hw * 0.32) {
+      tgt = Math.min(tgt, -kerbLim * kerbHug);
+    } else if (G.kerbR?.[lookIdx] && baseLine > G.hw * 0.32) {
+      tgt = Math.max(tgt, kerbLim * kerbHug);
+    }
+  }
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
   const aSafe = safeBrakeA(R), buf = followBuf(R, c);
   const passScan = c.p < 0.35 ? R.L * 6 : Math.max(R.L * 6, R.L * 4 + c.v * 1.15);
@@ -1287,7 +1340,9 @@ function think(R, c, act, rng, lim) {
   }
 
   // Check lateral overlap first for SIDE_BY_SIDE discipline
-  let lo = -lim, hi = lim, beside = false, besideAhead = false;
+  let lo = (!R.oval && !R.street && G.kerbL?.[lookIdx]) ? -kerbLim : -lim;
+  let hi = (!R.oval && !R.street && G.kerbR?.[lookIdx]) ? kerbLim : lim;
+  let beside = false, besideAhead = false;
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);

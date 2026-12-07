@@ -367,20 +367,57 @@ export function pitOffsetAt(G, sRel) {
   return fastD + (edgeD - fastD) * b;
 }
 
-export function kerbHeightAt(G, s, d, segIdx) {
-  if (!G || G.type === 'oval' || !G.kerbL || !G.kerbR) return 0;
+export function kerbColliderAt(G, s, d, segIdx, out = null) {
+  const res = out || { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
+  if (!G || G.type === 'oval' || !G.kerbL || !G.kerbR) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
   const side = d >= 0 ? 1 : -1;
   const kerbKind = side < 0 ? G.kerbL[segIdx] : G.kerbR[segIdx];
-  if (!kerbKind) return 0;
   const dIn = G.hw - 0.15;
   const u = (Math.abs(d) - dIn) / 1.50;
-  if (u < 0 || u > 1) return 0;
-  const peakH = kerbKind === 1 ? 0.068 : 0.052;
-  const ramp = u < 0.25 ? u / 0.25 : u <= 0.78 ? 1 : Math.max(0.18, 1 - ((u - 0.78) / 0.22) * 0.82);
-  const rib = (u >= 0.18 && u <= 0.85) ? 0.014 * (0.5 + 0.5 * Math.sin(s * ((Math.PI * 2) / 0.85))) : 0;
+  if (!kerbKind || u < 0 || u > 1) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
+  const peakH = kerbKind === 1 ? 0.055 : 0.042;
   const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
   const taper = endArr ? endArr[segIdx] / 255 : 1;
-  return (peakH * ramp + rib * ramp) * taper;
+
+  let ramp = 1;
+  let dRampDu = 0;
+  if (u < 0.28) {
+    ramp = u / 0.28;
+    dRampDu = 1 / 0.28;
+  } else if (u > 0.82) {
+    const drop = 1 - ((u - 0.82) / 0.18) * 0.90;
+    if (drop > 0.10) {
+      ramp = drop;
+      dRampDu = -0.90 / 0.18;
+    } else {
+      ramp = 0.10;
+      dRampDu = 0;
+    }
+  }
+
+  const kRib = (Math.PI * 2) / 0.85;
+  const ribAmp = 0.010;
+  const onRib = u >= 0.18 && u <= 0.85;
+  const rib = onRib ? ribAmp * (0.5 + 0.5 * Math.sin(s * kRib)) : 0;
+  const dRibDs = onRib ? ribAmp * 0.5 * kRib * Math.cos(s * kRib) : 0;
+
+  const h = (peakH * ramp + rib * ramp) * taper;
+  res.h = h;
+  res.dhDd = side * ((peakH + rib) * dRampDu / 1.50) * taper;
+  res.dhDs = (dRibDs * ramp) * taper;
+  res.active = h > 1e-5;
+  res.kind = kerbKind;
+  return res;
+}
+
+export function kerbHeightAt(G, s, d, segIdx) {
+  return kerbColliderAt(G, s, d, segIdx).h;
 }
 
 export function surfaceAt(G, s, d, segIdx, inPit = false) {

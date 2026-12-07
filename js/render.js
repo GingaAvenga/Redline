@@ -762,6 +762,15 @@ export function makeView(cv) {
           const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.4);
           spawnDebris(wx, wy, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'rubber', hexCol, carW * 0.55);
         }
+      } else if (e.type === 'kerbScrape') {
+        const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
+        const dirA = Number.isFinite(e.c?.theta) ? e.c.theta : q.a;
+        const nSp = Math.min(6, Math.max(4, Math.round(3 + (e.imp || 0.5) * 3)));
+        for (let i = 0; i < nSp; i++) {
+          const spread = (Math.random() - 0.5) * 0.55;
+          const sp = Math.max(u * 2.2, (e.c?.v || 20) * 0.35) * (0.7 + Math.random() * 0.6);
+          emit(q.x, q.y, e.s, -Math.cos(dirA + spread) * sp, -Math.sin(dirA + spread) * sp, carW * 0.065, 0xffe484, 0.20, 'spark');
+        }
       }
     }
   }

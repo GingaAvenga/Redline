@@ -964,14 +964,14 @@ function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut, colA, 
   }
 
   const totalW = widthIn + widthOut;
-  const dFracs = [-widthIn, -widthIn + totalW * 0.25, -widthIn + totalW * 0.78, widthOut];
+  const dFracs = [-widthIn, -widthIn + totalW * 0.28, -widthIn + totalW * 0.82, widthOut];
   const prof = new Array(n);
   for (let i = 0; i < n; i++) {
     const taper = Math.min(1, Math.min(i, n - 1 - i) / 2.2);
     const hHere = kerbH * (0.15 + 0.85 * taper);
-    const rib = (i % 2 === 0) ? 1.0 : 0.84;
+    const rib = (i % 2 === 0) ? 1.0 : 0.86;
     const y0 = yArr[i];
-    const ys = [y0 - 0.002, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.005];
+    const ys = [y0 + 0.0005, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.003];
     const row = new Array(4);
     for (let k = 0; k < 4; k++) {
       const d = dFracs[k] * miters[i];
@@ -1663,7 +1663,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
-  const kerbH = Math.max(0.032, 0.13 * scale);
+  const kerbH = Math.max(0.004, 0.068 * scale);
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
   const kerbCenterOffset = G.hw + 0.60;
 

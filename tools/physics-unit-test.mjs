@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { geo, pose, kerbHeightAt } from '../js/geometry.js';
+import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
 import { newRace, grid, step, addSpill } from '../js/sim.js';
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
@@ -568,8 +568,8 @@ test('36. kerbHeightAt returns 0 on asphalt/straights, >0.04m on apex kerb with 
   const sApex = apexIdx * G.ds;
   assert.equal(kerbHeightAt(G, sApex, 0, apexIdx), 0, 'asphalt center must have 0 kerb height');
   const hs = [0, 0.2125, 0.425, 0.6375].map(off => kerbHeightAt(G, sApex + off, apexSide * (G.hw + 0.55), apexIdx));
-  assert(Math.min(...hs) > 0.04, `apex kerb crest must be > 0.04m, got ${Math.min(...hs)}`);
-  assert(Math.max(...hs) - Math.min(...hs) > 0.008, `sawtooth kerb ribs must vary along s, got ${hs.join(', ')}`);
+  assert(Math.min(...hs) > 0.032, `apex kerb crest must be > 0.032m, got ${Math.min(...hs)}`);
+  assert(Math.max(...hs) - Math.min(...hs) > 0.005, `sawtooth kerb ribs must vary along s, got ${hs.join(', ')}`);
   const straightIdx = G.kerbL.findIndex((v, i) => v === 0 && G.kerbR[i] === 0);
   assert(straightIdx >= 0);
   assert.equal(kerbHeightAt(G, straightIdx * G.ds, G.hw + 0.55, straightIdx), 0, 'straight without kerb must be 0');
@@ -642,6 +642,104 @@ test('39. Gravel off-track picks up tireDirt, deposits spill on track, and traff
   c2.vx = Math.cos(pSp.a) * 45; c2.vy = Math.sin(pSp.a) * 45; c2.v = 45;
   for (let k = 0; k < 4; k++) step(R, 0.05, rng);
   assert(sp2.amount < amtBefore, `traffic driving over spill must sweep amount down (${amtBefore} -> ${sp2.amount})`);
+});
+
+test('40. Monza GP cars actively ride apex/exit kerbs cleanly without retiring', () => {
+  let seed = 31;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Aggressive', rng);
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'push' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  // Place cars approaching the first apex kerb
+  let firstKerbIdx = -1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 || G.kerbR[i] === 1) { firstKerbIdx = i; break; }
+  }
+  assert(firstKerbIdx >= 0, 'Monza must have an apex kerb');
+  const sStart = ((firstKerbIdx * G.ds - 95) % G.L + G.L) % G.L;
+  const p0 = pose(G, sStart, 0);
+  for (let i = 0; i < 4; i++) {
+    const c = R.cars[i];
+    const si = ((sStart - i * 14) % G.L + G.L) % G.L;
+    const pi = pose(G, si, 0);
+    c.p = 1 + si / G.L; c.s = si; c.d = 0; c.segIdx = Math.floor(si / G.ds) % G.N;
+    c.x = pi.x; c.y = pi.y; c.theta = pi.a;
+    c.vx = Math.cos(pi.a) * 65; c.vy = Math.sin(pi.a) * 65; c.v = 65;
+  }
+  let sawKerbWheel = false, maxKerbZ = 0;
+  for (let k = 0; k < 400; k++) {
+    step(R, 0.05, rng);
+    for (let i = 0; i < 4; i++) {
+      const c = R.cars[i];
+      if (c.wheelSurf && c.wheelSurf.includes('kerb')) {
+        sawKerbWheel = true;
+        maxKerbZ = Math.max(maxKerbZ, ...(c.wheelGroundZ || [0]));
+      }
+    }
+  }
+  assert(sawKerbWheel, 'at least one car must ride its wheels onto a kerb');
+  assert(maxKerbZ > 0.015, `expected wheelGroundZ > 0.015m on kerb, got ${maxKerbZ}`);
+  for (let i = 0; i < 4; i++) assert(!R.cars[i].out, `car ${i} must stay in race after kerb riding`);
+});
+
+test('41. 3D kerb collider generates bevel slopes, lateral deflection, and underbody floor scrape', () => {
+  const G = geo(TRACKS.monza);
+  let apexIdx = -1, apexSide = 1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 && G.kerbEndL[i] === 255) { apexIdx = i; apexSide = -1; break; }
+    if (G.kerbR[i] === 1 && G.kerbEndR[i] === 255) { apexIdx = i; apexSide = 1; break; }
+  }
+  assert(apexIdx >= 0, 'Monza must have a full-height apex kerb');
+  const sApex = apexIdx * G.ds;
+
+  const inner = kerbColliderAt(G, sApex, apexSide * (G.hw - 0.15 + 0.18), apexIdx);
+  assert(inner.active && inner.h > 0.01, `inner bevel must be active, got h=${inner.h}`);
+  assert(Math.sign(inner.dhDd) === apexSide, `inner bevel dhDd must point outward (sign=${apexSide}), got ${inner.dhDd}`);
+
+  const crestA = kerbColliderAt(G, sApex, apexSide * (G.hw + 0.55), apexIdx);
+  const crestB = kerbColliderAt(G, sApex + 0.425, apexSide * (G.hw + 0.55), apexIdx);
+  assert.equal(crestA.dhDd, 0, 'crest plateau must have 0 lateral slope');
+  assert(Math.abs(crestA.dhDs) > 0.01 && Math.sign(crestA.dhDs) !== Math.sign(crestB.dhDs),
+    `crest rumble dhDs must oscillate along s, got ${crestA.dhDs}, ${crestB.dhDs}`);
+
+  const outer = kerbColliderAt(G, sApex, apexSide * (G.hw - 0.15 + 1.38), apexIdx);
+  assert(Math.sign(outer.dhDd) === -apexSide, `outer bevel dhDd must point inward (sign=${-apexSide}), got ${outer.dhDd}`);
+
+  // Left inner kerb bevel pushes car away from +d (negative vy when theta=0, trackNx=0, trackNy=1)
+  const spec = buildSpec(TIER.gp);
+  const cRamp = makeCar({ vx: 35, theta: 0, in: { thr: 0.2, brk: 0, str: 0, rev: false } });
+  for (let i = 0; i < 16; i++) {
+    stepVehicle(cRamp, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['kerb', 'asphalt', 'kerb', 'asphalt'],
+      wheelZ: [0.028, 0, 0.028, 0],
+      wheelSlopeD: [0.13, 0, 0.13, 0],
+      wheelSlopeS: [0, 0, 0, 0],
+      trackTx: 1, trackTy: 0, trackNx: 0, trackNy: 1,
+    });
+  }
+  assert(!cRamp.isAirborne, 'car climbing 0.028m kerb bevel must stay grounded');
+  assert(cRamp.vy < -0.02, `left inner kerb bevel must deflect car toward track center (vy < -0.02), got ${cRamp.vy}`);
+
+  // Low GP car under aero load straddling a 0.06m kerb crest triggers underbody floor scrape & extra drag
+  const cScrape = makeCar({ vx: 65, z: -0.015, theta: 0, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  const cCtrl = makeCar({ vx: 65, z: -0.015, theta: 0, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  let maxScrape = 0;
+  for (let i = 0; i < 8; i++) {
+    stepVehicle(cScrape, spec, 0.01, {
+      surface: 'asphalt',
+      floorKerbH: [0.060, 0.060, 0],
+    });
+    stepVehicle(cCtrl, spec, 0.01, { surface: 'asphalt' });
+    maxScrape = Math.max(maxScrape, cScrape.kerbScrape || 0);
+  }
+  assert(Number.isFinite(cScrape.v) && !cScrape.isAirborne, 'floor scrape must stay finite and grounded');
+  assert(maxScrape > 0.2, `expected kerbScrape > 0.2 on low GP plank hit, got ${maxScrape}`);
+  assert(cScrape.v < cCtrl.v - 0.02, `floor scrape must slow car vs control (${cScrape.v} vs ${cCtrl.v})`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);
