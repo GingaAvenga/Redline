@@ -542,6 +542,13 @@ export function aimStrut(mesh, pA, pB) {
   mesh.scale.y = len;
 }
 
+export function addPillar(group, x0, y0, z0, x1, y1, z1, radius, mat) {
+  const m = makeStrut(mat, radius);
+  aimStrut(m, new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+  group.add(m);
+  return m;
+}
+
 export function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
   const m = setShadow(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
   m.position.set(x, y, z);

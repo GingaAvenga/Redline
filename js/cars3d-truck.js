@@ -11,6 +11,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addPillar,
 } from './cars3d-geom.js';
 
 export function registerTruckParts() {
@@ -62,10 +63,10 @@ export function registerTruckParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Body-colored A-pillars, B-pillars, and rear cab corner pillars framing the glass
+    // Flush aimed A-pillars and rear cab corner pillars following exact cab tumblehome
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.140, L * 0.016, W * 0.028, mat1, L * 0.115, (cabBaseY + cabTopY) * 0.51, sgn * W * 0.368, sgn * 0.18, 0, -0.68);
-      addBox(g, L * 0.034, cabTopY - cabBaseY, W * 0.032, mat1, -L * 0.115, (cabBaseY + cabTopY) * 0.50, sgn * W * 0.372, sgn * 0.16, 0, 0);
+      addPillar(g, L * 0.170, cabBaseY + L * 0.004, sgn * W * 0.385, L * 0.048, cabTopY * 0.985, sgn * W * 0.348, L * 0.0090, mat1);
+      addPillar(g, -L * 0.118, cabBaseY + L * 0.004, sgn * W * 0.398, -L * 0.118, cabTopY * 0.975, sgn * W * 0.348, L * 0.0110, mat1);
     }
 
     // Recessed pickup bed with painted side rails and dark tonneau cover

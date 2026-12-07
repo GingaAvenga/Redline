@@ -11,6 +11,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addPillar,
 } from './cars3d-geom.js';
 
 export function buildSafetyCarRig(L, buildCarMesh) {
@@ -129,8 +130,8 @@ export function buildTruckMesh(L) {
   group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations), matCab)));
 
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.10, L * 0.016, W * 0.026, matCab, L * 0.25, L * 0.222, sgn * W * 0.378, sgn * 0.16, 0, -0.82);
-    addBox(group, L * 0.032, L * 0.105, W * 0.030, matCab, L * 0.055, L * 0.222, sgn * W * 0.382);
+    addPillar(group, L * 0.278, L * 0.172, sgn * W * 0.390, L * 0.218, L * 0.268, sgn * W * 0.354, L * 0.0090, matCab);
+    addPillar(group, L * 0.050, L * 0.172, sgn * W * 0.402, L * 0.050, L * 0.268, sgn * W * 0.358, L * 0.0105, matCab);
   }
 
   // Dark hazard stripe along cab sides

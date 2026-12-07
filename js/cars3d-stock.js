@@ -11,6 +11,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addPillar,
 } from './cars3d-geom.js';
 
 export function registerStockParts() {
@@ -63,11 +64,11 @@ export function registerStockParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Body-colored A-pillars, B-pillars, and broad NASCAR C-pillars
+    // Flush aimed A-pillars, B-pillars, and fastback C-pillars following exact greenhouse tumblehome
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.155, L * 0.015, W * 0.028, mat1, L * 0.142, L * 0.220, sgn * W * 0.366, sgn * 0.20, 0, -0.60);
-      addBox(g, L * 0.020, L * 0.095, W * 0.018, mats.carbon, -L * 0.045, L * 0.222, sgn * W * 0.376, sgn * 0.22, 0, 0);
-      addBox(g, L * 0.175, L * 0.028, W * 0.052, mat1, -L * 0.265, L * 0.216, sgn * W * 0.364, sgn * 0.20, 0, 0.36);
+      addPillar(g, L * 0.198, L * 0.168, sgn * W * 0.376, L * 0.072, L * 0.260, sgn * W * 0.340, L * 0.0090, mat1);
+      addPillar(g, -L * 0.045, L * 0.174, sgn * W * 0.400, -L * 0.045, L * 0.270, sgn * W * 0.348, L * 0.0075, mats.carbon);
+      addPillar(g, -L * 0.345, L * 0.180, sgn * W * 0.365, -L * 0.195, L * 0.248, sgn * W * 0.340, L * 0.0125, mat1);
       // NASCAR roof flaps
       addBox(g, L * 0.055, L * 0.005, W * 0.11, mats.carbon, -L * 0.09, L * 0.281, sgn * W * 0.12);
     }

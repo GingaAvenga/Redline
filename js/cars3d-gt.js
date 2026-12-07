@@ -12,6 +12,7 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addPillar,
 } from './cars3d-geom.js';
 
 export function registerGtParts() {
@@ -150,11 +151,11 @@ export function registerGtParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Body-colored A-pillars, B-pillars, and sculpted fastback C-pillars framing the glass
+    // Flush aimed A-pillars, B-pillars, and fastback C-pillars following exact glass tumblehome
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.155, L * 0.014, W * 0.024, mat1, L * 0.118, L * 0.206, sgn * W * 0.354, sgn * 0.22, 0, -0.58);
-      addBox(g, L * 0.016, L * 0.088, W * 0.018, mats.carbon, -L * 0.060, L * 0.208, sgn * W * 0.362, sgn * 0.24, 0, 0);
-      addBox(g, L * 0.165, L * 0.024, W * 0.040, mat1, -L * 0.255, L * 0.204, sgn * W * 0.348, sgn * 0.22, 0, 0.34);
+      addPillar(g, L * 0.178, L * 0.160, sgn * W * 0.365, L * 0.052, L * 0.246, sgn * W * 0.324, L * 0.0085, mat1);
+      addPillar(g, -L * 0.055, L * 0.164, sgn * W * 0.392, -L * 0.055, L * 0.252, sgn * W * 0.330, L * 0.0070, mats.carbon);
+      addPillar(g, -L * 0.335, L * 0.168, sgn * W * 0.345, -L * 0.195, L * 0.228, sgn * W * 0.320, L * 0.0110, mat1);
     }
 
     // Center roof accent stripe
