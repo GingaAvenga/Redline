@@ -94,23 +94,34 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   R.inMax = insideLimits(G, R.veh, W);
   R.kCenter = new Float64Array(G.N);
+  const rawKc = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) {
+    const a = (i - 1 + G.N) % G.N, b = (i + 1) % G.N;
+    rawKc[i] = wrapA(G.ang[b] - G.ang[a]) / (2 * G.ds);
+  }
+  const gw5 = [1, 4, 6, 4, 1];
   for (let i = 0; i < G.N; i++) {
     let kc = 0;
-    for (let j = -2; j <= 2; j++) {
-      const a = (i + j - 1 + G.N) % G.N, b = (i + j + 1 + G.N) % G.N;
-      kc += wrapA(G.ang[b] - G.ang[a]) / (2 * G.ds);
-    }
-    R.kCenter[i] = kc / 5;
+    for (let j = -2; j <= 2; j++) kc += rawKc[(i + j + G.N) % G.N] * gw5[j + 2];
+    R.kCenter[i] = kc / 16;
   }
   R.kLocal = new Float64Array(G.N);
   R.lockLim = new Float64Array(G.N);
   R.alphaPeak = R.veh.alphaPeak ?? (pacejkaPeakDeg(R.veh) * Math.PI / 180);
+  const rawKLoc = new Float64Array(G.N);
   for (let i = 0; i < G.N; i++) {
     const jNext = (i + 1) % G.N, jPrev = (i - 1 + G.N) % G.N;
     const headA = Math.atan2(G.ry[jNext] - G.ry[i], G.rx[jNext] - G.rx[i]);
     const headB = Math.atan2(G.ry[i] - G.ry[jPrev], G.rx[i] - G.rx[jPrev]);
-    R.kLocal[i] = Math.max(G.ks[i], Math.abs(wrapA(headA - headB)) / G.ds);
+    rawKLoc[i] = Math.abs(wrapA(headA - headB)) / G.ds;
     R.lockLim[i] = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
+  }
+  const gw3 = [1, 2, 1];
+  for (let i = 0; i < G.N; i++) {
+    let kl = 0;
+    for (let j = -1; j <= 1; j++) kl += rawKLoc[(i + j + G.N) % G.N] * gw3[j + 1];
+    const kTight = kl / 4;
+    R.kLocal[i] = kTight > 0.022 ? Math.max(G.ks[i], kTight) : G.ks[i];
   }
   const pc = mkCar(player, true, 0, player.st);
   Object.assign(pc, { mode: player.mode || 'normal', baseMode: player.mode || 'normal', auto: !!player.auto, thr: player.thr ?? .65, tires: player.tires || 4, ballast: player.ballast || 1, policy: player.policy || null });
@@ -535,7 +546,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
   const planTgt = clamp(lineAt(G, c.s) + (c.laneOffTgt || 0), -lim, lim);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
   const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
-  const muBase = muPlan * 0.74 * drvMargin * drvMargin;
+  const muBase = muPlan * 0.77 * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
   let lastKEff = 0;
   const capAt = k => {
@@ -659,7 +670,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
     }
   }
   if (c.vdSmooth <= 0) c.vdSmooth = vd;
-  else c.vdSmooth += (vd - c.vdSmooth) * (vd < c.vdSmooth ? 0.90 : 0.25);
+  else c.vdSmooth += (vd - c.vdSmooth) * (vd < c.vdSmooth ? 0.90 : 0.28);
   c.vd = c.vdSmooth;
   return c.vdSmooth;
 }
@@ -747,16 +758,26 @@ function pedals(R, c, vd, pace, rng) {
   c.frontSatSmooth = (c.frontSatSmooth || 0) + (rawSat - (c.frontSatSmooth || 0)) * satAlpha;
   if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
   const vErr = vd - c.v;
+  const vdDropRaw = Math.max(0, ((c.vdPrev ?? vd) - vd) / 0.05);
+  c.vdPrev = vd;
+  c.vdDropSmooth = (c.vdDropSmooth || 0) + (vdDropRaw - (c.vdDropSmooth || 0)) * 0.25;
+  const aCoast = (0.5 * 1.225 * (R.veh.CdA || 0.9) * pace.dragScale * c.v * c.v) / R.veh.mass + 0.15 * 9.81;
+  const hardZone = c.vdDropSmooth > Math.max(4.5, aCoast * 2.2) || (c.ahead && c.aheadGap < R.L * 2.2 && c.v > c.ahead.v + 1.5);
+  const coastBand = hardZone ? 0.50 : clamp(1.15 + aCoast * 0.32, 1.25, 2.8);
   if (vErr > 0.55) {
     c.inCmd.thr = 1.0;
     c.inCmd.brk = 0;
-  } else if (vErr >= -0.35) {
-    c.inCmd.thr = clamp((vErr + 0.35) / 0.90, 0, 1);
+  } else if (vErr >= -0.25) {
+    c.inCmd.thr = clamp((vErr + 0.25) / 0.80, 0, 1);
+    c.inCmd.brk = 0;
+  } else if (vErr >= -coastBand) {
+    // Natural lift-off / coast band: let aero drag and corner scrub trim small overspeed without stabbing brakes
+    c.inCmd.thr = 0;
     c.inCmd.brk = 0;
   } else {
     c.inCmd.thr = 0;
     // Feed-forward downforce-aware threshold braking around live front tire grip capacity
-    const rawDemand = clamp((-vErr - 0.35) / Math.max(1.2, R.k * 0.022), 0, 1);
+    const rawDemand = clamp((-vErr - coastBand) / Math.max(1.2, R.k * 0.022), 0, 1);
     const fzF = (c.fz && (c.fz[0] + c.fz[1]) > 1)
       ? (c.fz[0] + c.fz[1])
       : (R.veh.mass * 9.81 * R.veh.wf + 0.5 * 1.225 * (R.veh.ClA || 0) * pace.downforceScale * c.v * c.v * R.veh.aeroBal * (1 - clamp(c.frontAeroLoss || 0, 0, 1)));
@@ -1272,6 +1293,7 @@ function think(R, c, act, rng, lim) {
   const closing = !!A && (c.v > A.v + 0.35 || c.vFree > A.v * 1.003);
   const laneBlocked = !A && (passing || c.intent === 'DRAFTING' || c.intent === 'SWITCHBACK');
 
+  const brakingHold = (c.in.brk || 0) > 0.22 && (c.passSideT > 0 || passing || c.intent === 'DRAFTING');
   if (haz && c.reactT <= 0) {
     const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
     wantD = leftClr >= rightClr ? Math.max(-lim, haz.d - R.W * 1.8) : Math.min(lim, haz.d + R.W * 1.8);
@@ -1285,7 +1307,7 @@ function think(R, c, act, rng, lim) {
     c.intent = 'CLEAN_AIR';
   } else if (R.sc > 0) {
     c.intent = 'CLEAN_AIR'; // no overtaking under the safety car
-  } else if (c.intentT <= 0 || laneBlocked || (c.p >= 0.35 && c.intentT <= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && ag <= pullOutGap)) {
+  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || (c.p >= 0.35 && c.intentT <= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && ag <= pullOutGap))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (A && ag < passScan) {
       const defWide = A.intent === 'DEFENDING' || A.defT > 0 || (best > .25 && Math.abs(A.d - apex) > R.W * 0.9);
