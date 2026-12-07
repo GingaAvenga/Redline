@@ -1786,13 +1786,14 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const VN = vTrack.N, sub = vTrack.sub;
   const trackWallGeos = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale), wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
 
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
       const pts = [], ys = [];
       for (let vi = 0; vi < VN; vi++) {
-        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        const dM = side * ((side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]) + wallHalfThickM);
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.asphaltClearance(wx, wy) <= 0.25) continue;
@@ -1819,7 +1820,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       };
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
-        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        const dM = side * ((side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]) + wallHalfThickM);
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.pitClearance(wx, wy) <= 1.4 || clearance.asphaltClearance(wx, wy) <= 0.25) {
@@ -1842,8 +1843,6 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   } else {
     for (const side of [-1, 1]) {
       addTrackSideWalls(side, i => {
-        if ((G.cn[i] || 0) < 0.5) return false;
-        if ((G.signedK[i] >= 0 ? -1 : 1) !== side) return false;
         if (G.wallFromOsm && (G.wallFromOsm[i] & (side > 0 ? 1 : 2))) return false;
         return !profile.inPitCorridor(i * G.ds, side, 10);
       }, false);
@@ -2032,18 +2031,20 @@ function buildTrees(ctx, treeList, osmBuildingsBox) {
     for (const b of osmBuildingsBox) if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
     return false;
   };
-  if (!isStreet && treeList.length < 45) {
+  if (!isStreet && treeList.length < 140) {
     const rng = mulberry32(hashStr(T.id || 'trees'));
-    const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(60, (bx1 - bx0) * 0.25), groveCenters = [];
-    for (let g = 0; g < 18 && groveCenters.length < 10; g++) {
+    const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(80, (bx1 - bx0) * 0.35), groveCenters = [];
+    for (let g = 0; g < 36 && groveCenters.length < 22; g++) {
       const gx = bx0 - pad + rng() * (bx1 - bx0 + pad * 2), gy = by0 - pad + rng() * (by1 - by0 + pad * 2);
-      if (clearance.asphaltClearance(gx, gy) > G.hw * 2.5 && !overlapsBuilding(gx, gy, 10)) groveCenters.push([gx, gy]);
+      if (clearance.asphaltClearance(gx, gy) > G.hw * 2.2 && clearance.pitClearance(gx, gy) > 4.0 && !overlapsBuilding(gx, gy, 10) && !ctx.isCamForeground(gx, gy)) groveCenters.push([gx, gy]);
     }
     for (const [gx, gy] of groveCenters) {
-      const count = 4 + Math.floor(rng() * 5);
+      const count = 5 + Math.floor(rng() * 7);
       for (let t = 0; t < count; t++) {
-        const a = rng() * Math.PI * 2, rad = 4 + rng() * 18, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
-        if (clearance.asphaltClearance(tx, ty) > G.hw * 1.4 && !overlapsBuilding(tx, ty, 5)) treeList.push({ wx: tx, wy: ty, r: 3.4 + rng() * 2.6, ci: Math.floor(rng() * 3) });
+        const a = rng() * Math.PI * 2, rad = 3.5 + rng() * 20, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
+        if (clearance.asphaltClearance(tx, ty) > G.hw * 1.4 && clearance.pitClearance(tx, ty) > 3.0 && !overlapsBuilding(tx, ty, 5) && !ctx.isCamForeground(tx, ty)) {
+          treeList.push({ wx: tx, wy: ty, r: 2.4 + rng() * 3.2, ci: Math.floor(rng() * 3) });
+        }
       }
     }
   }
@@ -2099,6 +2100,212 @@ function buildTrees(ctx, treeList, osmBuildingsBox) {
 }
 
 /* ---------- Monaco Port Hercule Quays, Pontoons & Luxury Superyachts ---------- */
+function buildChaseScenery(ctx, osmBuildingsBox) {
+  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, isCamForeground } = ctx;
+  const overlapsBuilding = (mx, my, padM) => {
+    for (const b of osmBuildingsBox) if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
+    return false;
+  };
+
+  // 1. Distant rolling horizon hills / terrain silhouette ring outside circuit bounds
+  const [bx0, by0, bx1, by1] = G.bounds;
+  const cxM = (bx0 + bx1) * 0.5, cyM = (by0 + by1) * 0.5;
+  const spanM = Math.max(220, bx1 - bx0, by1 - by0);
+  const centerW = toWorld(cxM, cyM);
+  const hillBaseCol = new THREE.Color(theme.grass || '#3a5a32').lerp(new THREE.Color(theme.canopy?.[0] || '#2b4726'), 0.45);
+  const hillPeakCol = new THREE.Color(theme.canopy?.[1] || '#385730').lerp(new THREE.Color(theme.bg || '#7e9bb0'), 0.35);
+  const hillGeos = [];
+  const hillSegs = 72;
+  const ringConfigs = [
+    { rIn: spanM * 0.85 * scale, rOut: spanM * 1.45 * scale, hBase: 8 * scale, hAmp: 14 * scale, phase: 0.4 },
+    { rIn: spanM * 1.38 * scale, rOut: spanM * 2.25 * scale, hBase: 18 * scale, hAmp: 24 * scale, phase: 1.9 },
+  ];
+  for (const rc of ringConfigs) {
+    const pos = [], col = [], idx = [];
+    for (let i = 0; i <= hillSegs; i++) {
+      const a = (i / hillSegs) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const wave = 0.5 + 0.3 * Math.sin(a * 5 + rc.phase) + 0.2 * Math.cos(a * 9 - rc.phase * 1.3);
+      const hPeak = Math.max(0.8, rc.hBase + rc.hAmp * wave);
+      const rMid = (rc.rIn + rc.rOut) * 0.5;
+      // Inner base, ridge peak, outer base
+      pos.push(centerW.x + ca * rc.rIn, -0.05, centerW.z + sa * rc.rIn);
+      col.push(hillBaseCol.r, hillBaseCol.g, hillBaseCol.b);
+      pos.push(centerW.x + ca * rMid, hPeak, centerW.z + sa * rMid);
+      col.push(hillPeakCol.r, hillPeakCol.g, hillPeakCol.b);
+      pos.push(centerW.x + ca * rc.rOut, -0.05, centerW.z + sa * rc.rOut);
+      col.push(hillBaseCol.r, hillBaseCol.g, hillBaseCol.b);
+      if (i < hillSegs) {
+        const b0 = i * 3, b1 = (i + 1) * 3;
+        idx.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+        idx.push(b0 + 1, b1 + 1, b0 + 2, b0 + 2, b1 + 1, b1 + 2);
+      }
+    }
+    const hg = new THREE.BufferGeometry();
+    hg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    hg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    hg.setIndex(idx);
+    hg.computeVertexNormals();
+    hillGeos.push(hg);
+  }
+  if (hillGeos.length) {
+    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), makeStdMat(0xffffff, 0.96, 0.0, { vertexColors: true }));
+    hillMesh.receiveShadow = false;
+    hillMesh.castShadow = false;
+    group.add(hillMesh);
+  }
+
+  // 2. Catch-fencing posts + top rail above barriers
+  const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
+  const wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
+  const fenceH = Math.max(0.22, (isOval ? 2.4 : 2.1) * scale);
+  const fencePosts = [], fenceRails = [], boards = [], tireStacks = [];
+  const stepFence = Math.max(1, Math.floor(8 / Math.max(1, G.ds)));
+  const sides = isOval ? [-G.pitSide] : [-1, 1];
+  for (const side of sides) {
+    for (let i = 0; i < N; i += stepFence) {
+      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
+      if (isStreet && side === G.pitSide && profile.inPitCorridor(i * G.ds, G.pitSide, 6)) continue;
+      const vi = (i * vTrack.sub) % vTrack.N;
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dM = side * (dWall + wallHalfThickM);
+      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+      if (clearance.asphaltClearance(wx, wy) <= 0.4 || clearance.pitClearance(wx, wy) <= 1.6) continue;
+      if (isCamForeground(wx, wy)) continue;
+      const w = toWorld(wx, wy);
+      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]);
+      fencePosts.push({ x: w.x, y: yBase + wallH, z: w.z, yaw });
+      fenceRails.push({ x: w.x, y: yBase + wallH + fenceH * 0.55, z: w.z, yaw });
+
+      // Trackside sponsor / marshal boards every 3rd fence post on straights/approaches
+      if ((i / stepFence) % 3 === 0 && !isOval) {
+        const dBoard = side * (dWall + wallHalfThickM + 1.1);
+        const bx = vTrack.cx[vi] + vTrack.nx[vi] * dBoard;
+        const by = vTrack.cy[vi] + vTrack.ny[vi] * dBoard;
+        if (clearance.asphaltClearance(bx, by) > 1.5 && clearance.pitClearance(bx, by) > 2.2 && !overlapsBuilding(bx, by, 2) && !isCamForeground(bx, by)) {
+          const bw = toWorld(bx, by);
+          boards.push({ x: bw.x, y: yBase, z: bw.z, yaw, ci: (i + (side > 0 ? 1 : 0)) % 4 });
+        }
+      }
+    }
+  }
+
+  // 3. Tire barrier stacks at corner outsides
+  if (!isOval) {
+    const stepTire = Math.max(1, Math.floor(4 / Math.max(1, G.ds)));
+    for (let i = 0; i < N; i += stepTire) {
+      if ((G.cn[i] || 0) < 0.65) continue;
+      const side = G.signedK[i] >= 0 ? -1 : 1;
+      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
+      const vi = (i * vTrack.sub) % vTrack.N;
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dM = side * (dWall - 0.35);
+      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+      if (clearance.asphaltClearance(wx, wy) <= 0.8 || clearance.pitClearance(wx, wy) <= 1.6) continue;
+      if (isCamForeground(wx, wy)) continue;
+      const w = toWorld(wx, wy);
+      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      tireStacks.push({ x: w.x, y: yBase, z: w.z, red: (Math.floor(i / stepTire) % 2) === 0 });
+    }
+  }
+
+  // 4. Floodlight / timing towers around circuit perimeter
+  const towers = [];
+  const towerStep = Math.max(1, Math.floor(N / 8));
+  for (let i = 0; i < N; i += towerStep) {
+    const side = (i % 2 === 0) ? 1 : -1;
+    const vi = (i * vTrack.sub) % vTrack.N;
+    const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+    const dM = side * (dWall + 6.5);
+    const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+    const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+    if (clearance.asphaltClearance(wx, wy) <= G.hw * 1.5 || clearance.pitClearance(wx, wy) <= 4.0) continue;
+    if (overlapsBuilding(wx, wy, 4) || isCamForeground(wx, wy)) continue;
+    const w = toWorld(wx, wy);
+    const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+    const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]) + (side > 0 ? Math.PI : 0);
+    towers.push({ x: w.x, y: yBase, z: w.z, yaw });
+  }
+
+  const dummy = new THREE.Object3D();
+  if (fencePosts.length) {
+    const postGeo = new THREE.CylinderGeometry(0.03 * scale, 0.04 * scale, fenceH, 5);
+    postGeo.translate(0, fenceH * 0.5, 0);
+    const postInst = new THREE.InstancedMesh(postGeo, makeStdMat(0x8c949e, 0.5, 0.6), fencePosts.length);
+    for (let i = 0; i < fencePosts.length; i++) {
+      const p = fencePosts[i];
+      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      postInst.setMatrixAt(i, dummy.matrix);
+    }
+    group.add(postInst);
+
+    const railLen = Math.max(0.5, 8.2 * scale);
+    const railGeo = new THREE.BoxGeometry(0.02 * scale, fenceH * 0.72, railLen);
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x6f7985, roughness: 0.65, metalness: 0.45, transparent: true, opacity: 0.34, depthWrite: false });
+    const railInst = new THREE.InstancedMesh(railGeo, railMat, fenceRails.length);
+    for (let i = 0; i < fenceRails.length; i++) {
+      const p = fenceRails[i];
+      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      railInst.setMatrixAt(i, dummy.matrix);
+    }
+    group.add(railInst);
+  }
+
+  if (boards.length) {
+    const bW = Math.max(0.35, 3.6 * scale), bH = Math.max(0.14, 1.05 * scale), bT = Math.max(0.03, 0.14 * scale);
+    const boardGeo = new THREE.BoxGeometry(bT, bH, bW);
+    boardGeo.translate(0, bH * 0.5, 0);
+    const boardInst = setShadow(new THREE.InstancedMesh(boardGeo, makeStdMat(0xffffff, 0.55, 0.1), boards.length), true, true);
+    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0x1f5ea8), new THREE.Color(0xe6b422), new THREE.Color(0x23272e)];
+    for (let i = 0; i < boards.length; i++) {
+      const b = boards[i];
+      dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, b.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      boardInst.setMatrixAt(i, dummy.matrix);
+      boardInst.setColorAt(i, boardCols[b.ci]);
+    }
+    if (boardInst.instanceColor) boardInst.instanceColor.needsUpdate = true;
+    group.add(boardInst);
+  }
+
+  if (tireStacks.length) {
+    const tR = Math.max(0.08, 0.36 * scale), tH = Math.max(0.14, 0.95 * scale);
+    const tireGeo = new THREE.CylinderGeometry(tR, tR * 1.04, tH, 8);
+    tireGeo.translate(0, tH * 0.5, 0);
+    const tireInst = setShadow(new THREE.InstancedMesh(tireGeo, makeStdMat(0xffffff, 0.85, 0.05), tireStacks.length), true, true);
+    const cRed = new THREE.Color(0xc8322c), cWhite = new THREE.Color(0xe9ecf0);
+    for (let i = 0; i < tireStacks.length; i++) {
+      const t = tireStacks[i];
+      dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      tireInst.setMatrixAt(i, dummy.matrix);
+      tireInst.setColorAt(i, t.red ? cRed : cWhite);
+    }
+    if (tireInst.instanceColor) tireInst.instanceColor.needsUpdate = true;
+    group.add(tireInst);
+  }
+
+  if (towers.length) {
+    const towH = Math.max(1.2, 14.0 * scale), poleR = Math.max(0.05, 0.24 * scale);
+    const poleGeo = new THREE.CylinderGeometry(poleR * 0.7, poleR, towH, 6);
+    poleGeo.translate(0, towH * 0.5, 0);
+    const poleInst = setShadow(new THREE.InstancedMesh(poleGeo, makeStdMat(0x525a63, 0.55, 0.5), towers.length), true, true);
+    const headGeo = new THREE.BoxGeometry(Math.max(0.12, 0.5 * scale), Math.max(0.1, 0.65 * scale), Math.max(0.28, 2.2 * scale));
+    const headInst = new THREE.InstancedMesh(headGeo, makeStdMat(0xf5f7fa, 0.3, 0.2, { emissive: 0xfff3d6, emissiveIntensity: 0.45 }), towers.length);
+    for (let i = 0; i < towers.length; i++) {
+      const t = towers[i];
+      dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      poleInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(t.x, t.y + towH, t.z); dummy.rotation.set(0, t.yaw, 0.25); dummy.updateMatrix();
+      headInst.setMatrixAt(i, dummy.matrix);
+    }
+    group.add(poleInst);
+    group.add(headInst);
+  }
+}
+
 function buildMonacoHarbor(ctx, osmBuildingsBox) {
   const { T, toWorld, scale, group } = ctx;
   if (T.id !== 'monaco') return null;
@@ -2489,6 +2696,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
+  buildChaseScenery(ctx, osmBuildingsBox);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
 
   function setPitTeams(cars) {

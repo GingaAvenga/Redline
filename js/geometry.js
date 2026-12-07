@@ -405,6 +405,10 @@ export function geo(t) {
     };
     if (t.type === 'oval') taper(pitSide > 0 ? wallPos : wallNeg, minClear);
     else { taper(wallPos, minClear); taper(wallNeg, minClear); }
+    for (let i = 0; i < N; i++) {
+      if ((wallFromOsm[i] & 1) && (osmPos[i] === Infinity || Math.abs(wallPos[i] - osmPos[i]) > 0.8)) wallFromOsm[i] &= ~1;
+      if ((wallFromOsm[i] & 2) && (osmNeg[i] === Infinity || Math.abs(wallNeg[i] - osmNeg[i]) > 0.8)) wallFromOsm[i] &= ~2;
+    }
   }
 
   // Per-segment apex/exit kerbs (matching render-art.js) & longitudinal end tapers
