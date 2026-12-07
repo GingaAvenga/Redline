@@ -233,7 +233,9 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
 
 // 7. Regression checks for js/render.js camera, fog, shadow frustum, and dot-assist
 {
-  const renderSrc = fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8');
+  const renderSrc = ['render.js', 'render-fx.js', 'render-hud.js']
+    .map(f => fs.readFileSync(new URL(`../js/${f}`, import.meta.url), 'utf8'))
+    .join('\n');
   assert.ok(renderSrc.includes("camMode !== 'ground' && carScreenPx < 5.5"), 'ground mode must disable useDotAssist');
   assert.ok(renderSrc.includes('const horizonFog = new THREE.Fog('), 'horizonFog must be defined');
   assert.ok(renderSrc.includes('scene.fog = horizonFog;'), 'ground mode must restore horizonFog');
@@ -248,7 +250,9 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(renderSrc.includes('camera.position.set(targetX, CAM_DIST, targetZ);'), 'top-down 2D mode must place camera directly overhead');
 
   // Regression checks for pit box clearance, isotropic ribbon UVs, and textured OSM surfaces
-  const modelsSrc = fs.readFileSync(new URL('../js/models3d.js', import.meta.url), 'utf8');
+  const modelsSrc = ['models3d.js', 'textures3d.js', 'geo3d.js', 'scenery3d.js']
+    .map(f => fs.readFileSync(new URL(`../js/${f}`, import.meta.url), 'utf8'))
+    .join('\n');
   assert.ok(modelsSrc.includes('uv[i * 4 + 3] = wSeg * invTile;'), 'flat ribbons must use isotropic meter-based V UVs');
   assert.ok(modelsSrc.includes('map: createOsmGrassTexture(theme), bumpMap: grassBump'), 'OSM grass polygons must use lazy textured grass + bump');
   assert.ok(modelsSrc.includes('map: createRoofTexture('), 'OSM building roofs must use procedural roof texture');

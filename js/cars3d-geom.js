@@ -1,0 +1,855 @@
+// Shared 3D car materials, cel shading, pure-math geometry primitives, wheels, and debris.
+import * as THREE from 'three';
+
+/* ---------- Lazy Shared Assets & Scratch Math (bundler-safe: no top-level THREE/document) ---------- */
+let _shared = null;
+let _scratch = null;
+
+export function getScratch() {
+  if (!_scratch) {
+    _scratch = {
+      up: new THREE.Vector3(0, 1, 0),
+      dir: new THREE.Vector3(),
+      mid: new THREE.Vector3(),
+      q: new THREE.Quaternion(),
+    };
+  }
+  return _scratch;
+}
+
+export function setShadow(obj, cast = true, recv = true) {
+  obj.castShadow = cast;
+  obj.receiveShadow = recv;
+  return obj;
+}
+
+export function markShared(obj) {
+  if (obj) {
+    obj.userData = obj.userData || {};
+    obj.userData.shared = true;
+  }
+  return obj;
+}
+
+export function makeStdMat(color, roughness = 0.6, metalness = 0.1, extra = null) {
+  return new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness }, extra));
+}
+
+export function makePaintMat(color) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: 0.30,
+    metalness: 0.30,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.18,
+  });
+  mat.customProgramCacheKey = () => 'redline-cel-paint-v2';
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+      {
+        float dl = max(reflectedLight.directDiffuse.r, max(reflectedLight.directDiffuse.g, reflectedLight.directDiffuse.b));
+        if (dl > 0.001) {
+          float cel = 0.22 + smoothstep(0.16, 0.30, dl) * 0.44 + smoothstep(0.56, 0.74, dl) * 0.34;
+          reflectedLight.directDiffuse *= mix(1.0, cel / dl, 0.36);
+        }
+        float rim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.2);
+        reflectedLight.indirectSpecular += vec3(0.88, 0.94, 1.0) * rim * 0.13;
+      }`
+    );
+  };
+  return mat;
+}
+
+export function colorLuma(col) {
+  const c = new THREE.Color(col);
+  return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+}
+
+export function makeCanvasTexture(sizeW, sizeH, drawFn, repeatX = 1, repeatY = 1, srgb = true) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = sizeW;
+  c.height = sizeH;
+  const ctx = c.getContext('2d');
+  if (ctx) drawFn(ctx, sizeW, sizeH);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  if (repeatX !== 1 || repeatY !== 1) tex.repeat.set(repeatX, repeatY);
+  if (srgb && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+export function getSharedAssets() {
+  if (_shared) return _shared;
+
+  // 1. Carbon-fiber 2x2 twill weave (map + bump)
+  const carbonMap = markShared(makeCanvasTexture(128, 128, (ctx, W, H) => {
+    ctx.fillStyle = '#181c23';
+    ctx.fillRect(0, 0, W, H);
+    const cell = 8;
+    for (let y = 0; y < H; y += cell) {
+      for (let x = 0; x < W; x += cell) {
+        const phase = ((x / cell + y / cell) | 0) % 4;
+        ctx.fillStyle = phase < 2 ? '#232934' : '#12151b';
+        ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+        if (phase === 0) {
+          ctx.fillStyle = 'rgba(255,255,255,0.06)';
+          ctx.fillRect(x + 1, y + 1, cell - 2, 2);
+        }
+      }
+    }
+  }, 4, 4, true));
+
+  const carbonBump = markShared(makeCanvasTexture(128, 128, (ctx, W, H) => {
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, W, H);
+    const cell = 8;
+    for (let y = 0; y < H; y += cell) {
+      for (let x = 0; x < W; x += cell) {
+        const phase = ((x / cell + y / cell) | 0) % 4;
+        ctx.fillStyle = phase < 2 ? '#b4b4b4' : '#525252';
+        ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      }
+    }
+  }, 4, 4, false));
+
+  // 2. Tire tread & rubber micro-grain (map + bump)
+  const tireMap = markShared(makeCanvasTexture(256, 128, (ctx, W, H) => {
+    ctx.fillStyle = '#17191d';
+    ctx.fillRect(0, 0, W, H);
+    // Subtle circumferential grooves & wear sheen bands
+    ctx.fillStyle = '#111216';
+    for (const yFrac of [0.22, 0.38, 0.62, 0.78]) {
+      ctx.fillRect(0, Math.round(H * yFrac) - 2, W, 4);
+    }
+    // Micro-sipe & rubber grain
+    for (let x = 0; x < W; x += 16) {
+      ctx.fillStyle = 'rgba(255,255,255,0.03)';
+      ctx.fillRect(x, 0, 2, H);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(x + 4, 4, 3, 18);
+      ctx.fillRect(x + 4, H - 22, 3, 18);
+    }
+  }, 2, 1, true));
+
+  const tireBump = markShared(makeCanvasTexture(256, 128, (ctx, W, H) => {
+    ctx.fillStyle = '#909090';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#383838';
+    for (const yFrac of [0.22, 0.38, 0.62, 0.78]) {
+      ctx.fillRect(0, Math.round(H * yFrac) - 2, W, 4);
+    }
+    ctx.fillStyle = '#585858';
+    for (let x = 0; x < W; x += 16) {
+      ctx.fillRect(x + 4, 4, 3, 18);
+      ctx.fillRect(x + 4, H - 22, 3, 18);
+    }
+  }, 2, 1, false));
+
+  // 3. Sidewall compound ring textures (red, yellow, white, gray)
+  const makeSidewallTex = accentHex => markShared(makeCanvasTexture(256, 256, (ctx, W, H) => {
+    const cx = W * 0.5, cy = H * 0.5;
+    ctx.fillStyle = '#16181c';
+    ctx.fillRect(0, 0, W, H);
+    // Subtle radial sidewall mold ribs
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 66, cy + Math.sin(a) * 66);
+      ctx.lineTo(cx + Math.cos(a) * 118, cy + Math.sin(a) * 118);
+      ctx.stroke();
+    }
+    // Broken compound stripe arcs so rotation is crystal clear
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 10;
+    for (let i = 0; i < 3; i++) {
+      const a0 = i * ((Math.PI * 2) / 3) + 0.16;
+      const a1 = a0 + (Math.PI * 2) / 3 - 0.34;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 94, a0, a1);
+      ctx.stroke();
+    }
+    // Inner bead ring
+    ctx.strokeStyle = 'rgba(220,226,236,0.18)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 72, 0, Math.PI * 2);
+    ctx.stroke();
+  }, 1, 1, true));
+
+  const sidewallMats = {
+    red: markShared(makeStdMat(0xffffff, 0.82, 0.05, { map: makeSidewallTex('#e3261b') })),
+    yellow: markShared(makeStdMat(0xffffff, 0.82, 0.05, { map: makeSidewallTex('#f5c518') })),
+    white: markShared(makeStdMat(0xffffff, 0.82, 0.05, { map: makeSidewallTex('#e8ecf2') })),
+    gray: markShared(makeStdMat(0xffffff, 0.85, 0.04, { map: makeSidewallTex('#5d6470') })),
+  };
+
+  // Unit-length airfoil-flattened strut geometry along +Y (len = 1, centered at origin)
+  const unitStrutGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 8, 1);
+  unitStrutGeo.scale(1.35, 1, 0.62);
+  markShared(unitStrutGeo);
+
+  const sharedMats = {
+    carbon: markShared(makeStdMat(0xffffff, 0.44, 0.24, {
+      map: carbonMap,
+      bumpMap: carbonBump,
+      bumpScale: 0.004,
+    })),
+    tire: markShared(makeStdMat(0xffffff, 0.86, 0.04, {
+      map: tireMap,
+      bumpMap: tireBump,
+      bumpScale: 0.008,
+      side: THREE.DoubleSide,
+    })),
+    rim: markShared(makeStdMat(0x8e99a8, 0.30, 0.85)),
+    rimDark: markShared(makeStdMat(0x232832, 0.34, 0.72, { side: THREE.DoubleSide })),
+    rotor: markShared(makeStdMat(0x8e98a6, 0.38, 0.85)),
+    caliper: markShared(makeStdMat(0xd92b22, 0.35, 0.35)),
+    exhaust: markShared(makeStdMat(0x7c8594, 0.28, 0.88)),
+    titanium: markShared(makeStdMat(0xb6c0cc, 0.32, 0.78)),
+    rainLight: markShared(new THREE.MeshStandardMaterial({
+      color: 0xff2218,
+      emissive: 0xff1100,
+      emissiveIntensity: 2.2,
+      roughness: 0.25,
+    })),
+    glass: markShared(new THREE.MeshPhysicalMaterial({
+      color: 0x0d1624,
+      roughness: 0.08,
+      metalness: 0.2,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    })),
+    aeroscreen: markShared(new THREE.MeshPhysicalMaterial({
+      color: 0xcbe4ff,
+      roughness: 0.06,
+      metalness: 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })),
+  };
+
+  _shared = {
+    carbonMap,
+    carbonBump,
+    tireMap,
+    tireBump,
+    sidewallMats,
+    unitStrutGeo,
+    mats: sharedMats,
+  };
+  return _shared;
+}
+
+export function makeNumberDecalMaterial(num, bgColor) {
+  if (typeof document === 'undefined') {
+    return makeStdMat(colorLuma(bgColor) > 0.45 ? 0x11151d : 0xf6f8fc, 0.35, 0.1, {
+      transparent: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+  }
+  const lightBg = colorLuma(bgColor) > 0.45;
+  const textFill = lightBg ? '#10141c' : '#f8fafc';
+  const outline = lightBg ? 'rgba(255,255,255,0.65)' : 'rgba(10,12,18,0.75)';
+  const tex = makeCanvasTexture(128, 128, (ctx, W, H) => {
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = 'italic 900 78px "Titillium Web", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 12;
+    const txt = String(num ?? 7);
+    ctx.strokeText(txt, W * 0.5, H * 0.54);
+    ctx.fillStyle = textFill;
+    ctx.fillText(txt, W * 0.5, H * 0.54);
+  }, 1, 1, true);
+  if (tex) {
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    roughness: 0.32,
+    metalness: 0.08,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+}
+
+/* ---------- Pure-Math Sculpted Geometry Helpers ---------- */
+/**
+ * Loft an indexed closed hull along X from ordered cross-section stations.
+ * Each station: { x, pts: [[y, z], ...] } with identical ring length K >= 3,
+ * ordered clockwise when viewed from +X toward -X (top -> +Z -> bottom -> -Z).
+ */
+export function buildLoftedHull(stations, opts = {}) {
+  const capFront = opts.capFront !== false;
+  const capRear = opts.capRear !== false;
+  const S = stations.length;
+  const K = stations[0].pts.length;
+  const ringVerts = S * K;
+  const extraCaps = (capFront ? K + 1 : 0) + (capRear ? K + 1 : 0);
+  const totalV = ringVerts + extraCaps;
+
+  const pos = new Float32Array(totalV * 3);
+  const uv = new Float32Array(totalV * 2);
+  const indices = [];
+
+  const xMin = stations[0].x;
+  const xSpan = Math.max(1e-5, stations[S - 1].x - xMin);
+
+  for (let s = 0; s < S; s++) {
+    const st = stations[s];
+    const u = (st.x - xMin) / xSpan;
+    for (let k = 0; k < K; k++) {
+      const idx = s * K + k;
+      const [y, z] = st.pts[k];
+      pos[idx * 3] = st.x;
+      pos[idx * 3 + 1] = y;
+      pos[idx * 3 + 2] = z;
+      uv[idx * 2] = u;
+      uv[idx * 2 + 1] = k / K;
+    }
+  }
+
+  for (let s = 0; s < S - 1; s++) {
+    for (let k = 0; k < K; k++) {
+      const kn = (k + 1) % K;
+      const i00 = s * K + k;
+      const i01 = s * K + kn;
+      const i10 = (s + 1) * K + k;
+      const i11 = (s + 1) * K + kn;
+      indices.push(i00, i01, i11);
+      indices.push(i00, i11, i10);
+    }
+  }
+
+  let vCursor = ringVerts;
+  const addCap = (st, dirSign) => {
+    let cy = 0, cz = 0;
+    for (let k = 0; k < K; k++) {
+      cy += st.pts[k][0];
+      cz += st.pts[k][1];
+    }
+    cy /= K;
+    cz /= K;
+    const centerIdx = vCursor++;
+    pos[centerIdx * 3] = st.x;
+    pos[centerIdx * 3 + 1] = cy;
+    pos[centerIdx * 3 + 2] = cz;
+    uv[centerIdx * 2] = 0.5;
+    uv[centerIdx * 2 + 1] = 0.5;
+
+    const rimStart = vCursor;
+    for (let k = 0; k < K; k++) {
+      const [y, z] = st.pts[k];
+      const vi = vCursor++;
+      pos[vi * 3] = st.x;
+      pos[vi * 3 + 1] = y;
+      pos[vi * 3 + 2] = z;
+      uv[vi * 2] = 0.5 + z * 0.5;
+      uv[vi * 2 + 1] = 0.5 + y * 0.5;
+    }
+    for (let k = 0; k < K; k++) {
+      const kn = (k + 1) % K;
+      if (dirSign > 0) indices.push(centerIdx, rimStart + k, rimStart + kn);
+      else indices.push(centerIdx, rimStart + kn, rimStart + k);
+    }
+  };
+
+  if (capFront) addCap(stations[0], -1);
+  if (capRear) addCap(stations[S - 1], 1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Helper to generate an oval/superellipse/chamfered cross-section ring of K points
+ * ordered clockwise looking from +X toward -X: top -> +Z -> bottom -> -Z.
+ */
+export function makeFacetedRing(yBot, yTop, hwBot, hwTop, cz = 0, shoulderFrac = 0.72, topCrown = 0.06) {
+  const h = yTop - yBot;
+  const yMid = yBot + h * shoulderFrac;
+  const yLow = yBot + h * 0.20;
+  const yCrown = yTop + h * topCrown;
+  return [
+    [yCrown, cz],
+    [yTop, cz + hwTop * 0.68],
+    [yMid, cz + hwTop],
+    [yLow, cz + hwBot],
+    [yBot, cz],
+    [yLow, cz - hwBot],
+    [yMid, cz - hwTop],
+    [yTop, cz - hwTop * 0.68],
+  ];
+}
+
+/**
+ * Lofted cambered airfoil wing blade along Z span (-span/2 .. +span/2).
+ * Built with stations along Z mapped into buildLoftedHull-style ring or direct indexed buffer.
+ */
+export function buildWingBladeGeo(span, chordRoot, chordTip, thick, sweep = 0, camber = 0.08, aoa = 0.08, dihedral = 0) {
+  const spanSegs = 8;
+  const profPts = 10;
+  const S = spanSegs + 1;
+  const ringVerts = S * profPts;
+  const capVerts = 2 * (profPts + 1);
+  const pos = new Float32Array((ringVerts + capVerts) * 3);
+  const uv = new Float32Array((ringVerts + capVerts) * 2);
+  const indices = [];
+
+  for (let s = 0; s < S; s++) {
+    const frac = s / spanSegs; // 0..1 across -span/2 .. +span/2
+    const z = (frac - 0.5) * span;
+    const tAbs = Math.abs(frac - 0.5) * 2; // 0 at center, 1 at tip
+    const chord = chordRoot + (chordTip - chordRoot) * tAbs;
+    const xOff = -sweep * tAbs;
+    const yOff = dihedral * tAbs;
+    const cosA = Math.cos(aoa), sinA = Math.sin(aoa);
+
+    // Closed airfoil loop ordered counter-clockwise when viewed from +Z toward -Z
+    for (let k = 0; k < profPts; k++) {
+      const ang = (k / profPts) * Math.PI * 2;
+      const uChord = 0.5 * (1 + Math.cos(ang)); // 1 at LE (+X), 0 at TE (-X)
+      const lx = (uChord - 0.5) * chord;
+      const halfT = thick * 0.5 * Math.sin(uChord * Math.PI);
+      const yCamber = camber * chord * Math.sin(uChord * Math.PI);
+      const ly = yCamber + (Math.sin(ang) >= 0 ? halfT : -halfT);
+      const rx = lx * cosA - ly * sinA + xOff;
+      const ry = lx * sinA + ly * cosA + yOff;
+      const idx = s * profPts + k;
+      pos[idx * 3] = rx;
+      pos[idx * 3 + 1] = ry;
+      pos[idx * 3 + 2] = z;
+      uv[idx * 2] = uChord;
+      uv[idx * 2 + 1] = frac;
+    }
+  }
+
+  for (let s = 0; s < S - 1; s++) {
+    for (let k = 0; k < profPts; k++) {
+      const kn = (k + 1) % profPts;
+      const i00 = s * profPts + k;
+      const i01 = s * profPts + kn;
+      const i10 = (s + 1) * profPts + k;
+      const i11 = (s + 1) * profPts + kn;
+      indices.push(i00, i01, i11);
+      indices.push(i00, i11, i10);
+    }
+  }
+
+  // Seal both airfoil tips so narrower flaps and beam wings are watertight
+  let vCursor = ringVerts;
+  const addTipCap = (sIdx, dirZ) => {
+    let cx = 0, cy = 0;
+    const cz = pos[(sIdx * profPts) * 3 + 2];
+    for (let k = 0; k < profPts; k++) {
+      const src = (sIdx * profPts + k) * 3;
+      cx += pos[src];
+      cy += pos[src + 1];
+    }
+    cx /= profPts;
+    cy /= profPts;
+    const cIdx = vCursor++;
+    pos[cIdx * 3] = cx; pos[cIdx * 3 + 1] = cy; pos[cIdx * 3 + 2] = cz;
+    uv[cIdx * 2] = 0.5; uv[cIdx * 2 + 1] = 0.5;
+    const rimStart = vCursor;
+    for (let k = 0; k < profPts; k++) {
+      const src = (sIdx * profPts + k) * 3;
+      const vi = vCursor++;
+      pos[vi * 3] = pos[src]; pos[vi * 3 + 1] = pos[src + 1]; pos[vi * 3 + 2] = cz;
+      uv[vi * 2] = 0.5; uv[vi * 2 + 1] = 0.5;
+    }
+    for (let k = 0; k < profPts; k++) {
+      const kn = (k + 1) % profPts;
+      if (dirZ > 0) indices.push(cIdx, rimStart + k, rimStart + kn);
+      else indices.push(cIdx, rimStart + kn, rimStart + k);
+    }
+  };
+  addTipCap(0, -1);
+  addTipCap(S - 1, 1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Build a beveled 2D profile extruded along Z (centered on Z = 0).
+ * shapePts: [[x, y], ...] in car XY plane.
+ */
+export function buildExtrudedPlateGeo(shapePts, thickness, bevel = 0) {
+  const shape = new THREE.Shape();
+  shape.moveTo(shapePts[0][0], shapePts[0][1]);
+  for (let i = 1; i < shapePts.length; i++) shape.lineTo(shapePts[i][0], shapePts[i][1]);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 6,
+  });
+  geo.translate(0, 0, -thickness * 0.5);
+  return geo;
+}
+
+export function makeStrut(mat, rMajor) {
+  const assets = getSharedAssets();
+  const mesh = setShadow(new THREE.Mesh(assets.unitStrutGeo, mat));
+  mesh.scale.set(rMajor, 1, rMajor);
+  return mesh;
+}
+
+export function aimStrut(mesh, pA, pB) {
+  const sc = getScratch();
+  sc.dir.subVectors(pB, pA);
+  const len = sc.dir.length();
+  if (len < 1e-6) {
+    mesh.visible = false;
+    return;
+  }
+  mesh.visible = true;
+  sc.mid.addVectors(pA, pB).multiplyScalar(0.5);
+  mesh.position.copy(sc.mid);
+  sc.dir.multiplyScalar(1 / len);
+  mesh.quaternion.setFromUnitVectors(sc.up, sc.dir);
+  mesh.scale.y = len;
+}
+
+export function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+  const m = setShadow(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
+  m.position.set(x, y, z);
+  if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+  group.add(m);
+  return m;
+}
+
+export function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+  const m = setShadow(new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat));
+  m.position.set(x, y, z);
+  if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+  group.add(m);
+  return m;
+}
+
+/* ---------- Shared Rounded Spoked Wheel & Brake Assembly ---------- */
+/**
+ * Build one complete wheel corner:
+ * cornerAnchor -> uprightGroup (steers + translates with heave + holds brake rotor/caliper/duct)
+ *   -> spinGroup (rotates around Z: Lathe tire, compound sidewall rings, rim barrel, spokes, center-lock)
+ */
+export function buildWheelAssembly(opts) {
+  const {
+    r,
+    w,
+    x,
+    z,
+    sideSign, // +1 for left (+Z), -1 for right (-Z)
+    isFront,
+    spokes = 8,
+    compound = 'red',
+    openWheel = false,
+    nutMat,
+  } = opts;
+  const assets = getSharedAssets();
+  const mats = assets.mats;
+
+  const cornerAnchor = new THREE.Group();
+  cornerAnchor.name = `${isFront ? 'front' : 'rear'}-${sideSign > 0 ? 'L' : 'R'}`;
+  cornerAnchor.position.set(x, r, z);
+
+  const uprightGroup = new THREE.Group();
+  cornerAnchor.add(uprightGroup);
+
+  const spinGroup = new THREE.Group();
+  uprightGroup.add(spinGroup);
+
+  // 1. Lathe-rounded tire with strictly ascending Y profile -> outward normals
+  const hw = w * 0.5;
+  const rRim = r * 0.62;
+  const rBead = rRim * 0.96;
+  const rShoulder = r * 0.94;
+  const rCrown = r * 1.0;
+  const profile = [
+    new THREE.Vector2(rBead, -hw * 0.94),
+    new THREE.Vector2(r * 0.72, -hw * 0.99),
+    new THREE.Vector2(r * 0.84, -hw),
+    new THREE.Vector2(rShoulder, -hw * 0.93),
+    new THREE.Vector2(rCrown * 0.992, -hw * 0.58),
+    new THREE.Vector2(rCrown, 0),
+    new THREE.Vector2(rCrown * 0.992, hw * 0.58),
+    new THREE.Vector2(rShoulder, hw * 0.93),
+    new THREE.Vector2(r * 0.84, hw),
+    new THREE.Vector2(r * 0.72, hw * 0.99),
+    new THREE.Vector2(rBead, hw * 0.94),
+  ];
+  const tireGeo = new THREE.LatheGeometry(profile, 24);
+  tireGeo.rotateX(Math.PI / 2); // Lathe axis +Y -> +Z axle
+  const tireMesh = setShadow(new THREE.Mesh(tireGeo, mats.tire));
+  spinGroup.add(tireMesh);
+
+  // 2. Sidewall compound ring discs (outer & inner)
+  const swMat = assets.sidewallMats[compound] || assets.sidewallMats.red;
+  const swGeoOuter = new THREE.RingGeometry(rRim * 1.01, r * 0.88, 24);
+  const swOuter = new THREE.Mesh(swGeoOuter, swMat);
+  swOuter.position.z = sideSign * (hw * 1.008);
+  if (sideSign < 0) swOuter.rotation.y = Math.PI;
+  spinGroup.add(swOuter);
+
+  const swInner = new THREE.Mesh(swGeoOuter.clone(), swMat);
+  swInner.position.z = -sideSign * (hw * 1.008);
+  if (sideSign > 0) swInner.rotation.y = Math.PI;
+  spinGroup.add(swInner);
+
+  // 3. Sealed rim barrel, solid inner wheel dish & outer/inner lips (zero see-through)
+  const rimBarrelGeo = new THREE.CylinderGeometry(rRim, rRim, w * 0.96, 18, 1, true);
+  rimBarrelGeo.rotateX(Math.PI / 2);
+  const rimBarrel = new THREE.Mesh(rimBarrelGeo, mats.rimDark);
+  spinGroup.add(rimBarrel);
+
+  // Solid recessed inner wheel drum/backplate behind the brake rotor
+  const innerDrum = addCyl(spinGroup, rRim * 0.99, rRim * 0.99, w * 0.08, 18, mats.rimDark, 0, 0, -sideSign * (hw * 0.36), Math.PI / 2, 0, 0);
+  innerDrum.castShadow = false;
+
+  const lipGeo = new THREE.TorusGeometry(rRim * 0.98, Math.max(0.004, r * 0.035), 6, 18);
+  const lipMesh = new THREE.Mesh(lipGeo, mats.rim);
+  lipMesh.position.z = sideSign * (hw * 0.44);
+  spinGroup.add(lipMesh);
+
+  const innerLip = new THREE.Mesh(lipGeo.clone(), mats.rimDark);
+  innerLip.position.z = -sideSign * (hw * 0.44);
+  spinGroup.add(innerLip);
+
+  // 4. Center hub + radial spokes + center-lock nut
+  const hubZ = sideSign * (hw * 0.24);
+  const hubMesh = addCyl(spinGroup, rRim * 0.34, rRim * 0.38, w * 0.34, 12, mats.rim, 0, 0, hubZ, Math.PI / 2, 0, 0);
+  hubMesh.castShadow = false;
+
+  const spokeLen = rRim * 0.86;
+  const spokeThick = Math.max(0.0025, r * 0.055);
+  const spokeDepth = Math.max(0.004, w * 0.09);
+  for (let i = 0; i < spokes; i++) {
+    const a = (i / spokes) * Math.PI * 2;
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(spokeLen, spokeThick, spokeDepth), mats.rim);
+    sp.position.set(Math.cos(a) * spokeLen * 0.45, Math.sin(a) * spokeLen * 0.45, sideSign * (hw * 0.33));
+    sp.rotation.z = a;
+    spinGroup.add(sp);
+  }
+
+  const nut = addCyl(
+    spinGroup,
+    rRim * 0.16,
+    rRim * 0.19,
+    w * 0.18,
+    6,
+    nutMat || mats.caliper,
+    0,
+    0,
+    sideSign * (hw * 0.44),
+    Math.PI / 2,
+    0,
+    0
+  );
+  nut.castShadow = false;
+
+  // 5. Stationary brake rotor + caliper + open-wheel brake duct (attached to uprightGroup, NOT spinGroup)
+  const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, mats.rotor, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);
+  rotor.castShadow = false;
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(r * 0.24, r * 0.34, w * 0.22), mats.caliper);
+  caliper.position.set(isFront ? -r * 0.34 : r * 0.34, r * 0.08, -sideSign * (hw * 0.14));
+  uprightGroup.add(caliper);
+
+  if (openWheel) {
+    const duct = setShadow(new THREE.Mesh(new THREE.BoxGeometry(r * 0.56, r * 0.62, w * 0.22), mats.carbon));
+    duct.position.set(r * 0.08, 0, -sideSign * (hw * 0.62));
+    uprightGroup.add(duct);
+  }
+
+  return {
+    cornerAnchor,
+    uprightGroup,
+    spinGroup,
+    r,
+    w,
+    baseY: r,
+    sideSign,
+    isFront,
+    spinAngle: 0,
+  };
+}
+
+export function addStandardWheels(group, xF, xR, zOff, rF, rR, wF, wR, opts = {}) {
+  const { spokes = 6, compound = 'gray', openWheel = false, nutMat } = opts;
+  const frontWheels = [];
+  const wheels = [];
+  const corners = [
+    { x: xF, r: rF, w: wF, sideSign: 1, isFront: true },
+    { x: xF, r: rF, w: wF, sideSign: -1, isFront: true },
+    { x: xR, r: rR, w: wR, sideSign: 1, isFront: false },
+    { x: xR, r: rR, w: wR, sideSign: -1, isFront: false },
+  ];
+  for (const c of corners) {
+    const wa = buildWheelAssembly({
+      r: c.r,
+      w: c.w,
+      x: c.x,
+      z: c.sideSign * zOff,
+      sideSign: c.sideSign,
+      isFront: c.isFront,
+      spokes,
+      compound,
+      openWheel,
+      nutMat,
+    });
+    group.add(wa.cornerAnchor);
+    wheels.push(wa);
+    if (c.isFront) frontWheels.push(wa.uprightGroup);
+  }
+  return { wheels, frontWheels };
+}
+
+/* ---------- Brake Lights & Boost Plume ---------- */
+export function addBrakeLights(group, xRear, y, zOff, L) {
+  const blGroup = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xff2222,
+    emissive: 0xff1100,
+    emissiveIntensity: 3.4,
+    roughness: 0.2,
+  });
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0xff2818,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const s = Math.max(0.025, L * 0.052);
+  for (const sgn of [-1, 1]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(s * 0.65, s * 0.72, s * 1.6), mat);
+    m.position.set(xRear, y, sgn * zOff);
+    blGroup.add(m);
+    const gl = new THREE.Mesh(new THREE.SphereGeometry(s * 1.15, 8, 6), glowMat);
+    gl.position.set(xRear - s * 0.45, y, sgn * zOff);
+    blGroup.add(gl);
+  }
+  blGroup.visible = false;
+  group.add(blGroup);
+  return blGroup;
+}
+
+export function addBoostMesh(group, xRear, y, L, W) {
+  const geo = new THREE.ConeGeometry(W * 0.14, L * 0.72, 8);
+  geo.rotateZ(Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x35c27a,
+    transparent: true,
+    opacity: 0.76,
+    depthWrite: false,
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(xRear - L * 0.36, y, 0);
+  m.visible = false;
+  group.add(m);
+  return m;
+}
+
+
+/* ---------- Part-Shaped Debris Geometries ---------- */
+const _debrisGeoCache = new Map();
+
+function _markSharedGeo(geo) {
+  geo.userData = geo.userData || {};
+  geo.userData.shared = true;
+  return geo;
+}
+
+export function buildDebrisGeometry(kind = 'carbon') {
+  const k = String(kind || 'carbon');
+  if (_debrisGeoCache.has(k)) return _debrisGeoCache.get(k);
+
+  let geo;
+  if (k === 'wing') {
+    geo = buildWingBladeGeo(0.95, 0.28, 0.18, 0.035, 0.10, 0.06, 0.05, 0);
+  } else if (k === 'endplate') {
+    const pos = new Float32Array([
+      -0.22, -0.14, -0.02,   0.26, -0.14, -0.02,   0.18,  0.16, -0.02,  -0.16,  0.14, -0.02,
+      -0.22, -0.14,  0.02,   0.26, -0.14,  0.02,   0.18,  0.16,  0.02,  -0.16,  0.14,  0.02,
+    ]);
+    const idx = [
+      0, 2, 1, 0, 3, 2,  4, 5, 6, 4, 6, 7,
+      0, 1, 5, 0, 5, 4,  1, 2, 6, 1, 6, 5,
+      2, 3, 7, 2, 7, 6,  3, 0, 4, 3, 4, 7,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  } else if (k === 'wishbone') {
+    geo = new THREE.CylinderGeometry(0.028, 0.028, 0.72, 6);
+    geo.rotateZ(Math.PI / 2);
+  } else if (k === 'wheel') {
+    geo = new THREE.CylinderGeometry(0.30, 0.30, 0.24, 12);
+    geo.rotateX(Math.PI / 2);
+  } else if (k === 'body') {
+    const pos = new Float32Array([
+      -0.24, -0.02, -0.14,   0.24,  0.02, -0.12,   0.20,  0.08,  0.14,  -0.22,  0.04,  0.12,
+      -0.24, -0.05, -0.14,   0.24, -0.01, -0.12,   0.20,  0.05,  0.14,  -0.22,  0.01,  0.12,
+    ]);
+    const idx = [
+      0, 1, 2, 0, 2, 3,  4, 6, 5, 4, 7, 6,
+      0, 4, 5, 0, 5, 1,  1, 5, 6, 1, 6, 2,
+      2, 6, 7, 2, 7, 3,  3, 7, 4, 3, 4, 0,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  } else if (k === 'rubber') {
+    geo = new THREE.SphereGeometry(0.08, 5, 4);
+  } else {
+    // 'carbon' splinter (default)
+    const pos = new Float32Array([
+      -0.18, 0.0, -0.05,   0.20, 0.0, 0.0,   -0.08, 0.0, 0.07,
+      -0.02, 0.025, 0.0,
+    ]);
+    const idx = [0, 1, 2,  0, 1, 3,  1, 2, 3,  2, 0, 3];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  }
+
+  _markSharedGeo(geo);
+  _debrisGeoCache.set(k, geo);
+  return geo;
+}
+
+export function getDebrisGeometry(kind = 'carbon') {
+  return buildDebrisGeometry(kind);
+}

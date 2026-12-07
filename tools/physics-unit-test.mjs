@@ -7,9 +7,11 @@ import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
+} from '../js/physics.js';
+import {
   resolveCarCarCollision, resolveCarWallCollision,
   collectCarContacts, solveContactConstraints,
-} from '../js/physics.js';
+} from '../js/collisions.js';
 
 function makeCar(overrides = {}) {
   return {

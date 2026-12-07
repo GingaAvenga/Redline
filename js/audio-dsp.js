@@ -1,0 +1,257 @@
+// Audio DSP primitives: firing-order combustion AudioWorklet source, procedural noise/venue IR, and bank mixing.
+
+export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+export function safeSet(param, value, now, tau = 0.03) {
+  if (!param || !Number.isFinite(value)) return;
+  const v = clamp(value, -1e6, 1e6);
+  if (tau <= 0) param.setValueAtTime(v, now);
+  else param.setTargetAtTime(v, now, tau);
+}
+
+export const WORKLET_CODE = `
+class CombustionProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'rpm', defaultValue: 2000, minValue: 0, maxValue: 22000, automationRate: 'k-rate' },
+      { name: 'load', defaultValue: 0.2, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'cyl', defaultValue: 6, minValue: 1, maxValue: 12, automationRate: 'k-rate' },
+      { name: 'stroke', defaultValue: 4, minValue: 2, maxValue: 4, automationRate: 'k-rate' },
+      { name: 'lope', defaultValue: 0.05, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'rasp', defaultValue: 0.55, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'turbo', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'ers', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'exhaustHz', defaultValue: 220, minValue: 60, maxValue: 1200, automationRate: 'k-rate' },
+      { name: 'shiftCut', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'limiter', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'pop', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'running', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+    ];
+  }
+
+  constructor() {
+    super();
+    this.phase = Math.random();
+    this.turboPhase = 0;
+    this.ersPhase = 0;
+    this.sRpm = -1;
+    this.sLoad = 0.2;
+    this.popLp = 0;
+    this.lp1 = 0;
+    this.lp2 = 0;
+    this.bp1 = 0;
+    this.bp2 = 0;
+    this.seed = (Math.random() * 1e9) | 0 || 1234567;
+  }
+
+  rand() {
+    let x = this.seed | 0;
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    this.seed = x;
+    return ((x >>> 0) / 4294967296) * 2 - 1;
+  }
+
+  process(inputs, outputs, parameters) {
+    const out = outputs[0][0];
+    if (!out) return true;
+    const rpm = parameters.rpm[0];
+    const load = parameters.load[0];
+    const cyl = Math.max(1, Math.round(parameters.cyl[0]));
+    const stroke = parameters.stroke[0] < 3 ? 2 : 4;
+    const lope = parameters.lope[0];
+    const rasp = parameters.rasp[0];
+    const turbo = parameters.turbo[0];
+    const ers = parameters.ers[0];
+    const exhHz = parameters.exhaustHz[0];
+    const shiftCut = parameters.shiftCut[0];
+    const limiter = parameters.limiter[0];
+    const pop = parameters.pop[0];
+    const running = parameters.running[0];
+
+    if (running < 0.02 || rpm < 80) {
+      this.sRpm = -1;
+      out.fill(0);
+      return true;
+    }
+
+    if (this.sRpm < 0) {
+      this.sRpm = rpm;
+      this.sLoad = load;
+    }
+
+    const sr = sampleRate;
+    const bpQ = 0.92;
+    const invCyl = 1 / cyl;
+
+    for (let i = 0; i < out.length; i++) {
+      this.sRpm += 0.004 * (rpm - this.sRpm);
+      this.sLoad += 0.006 * (load - this.sLoad);
+      const sRpm = this.sRpm;
+      const sLoad = this.sLoad;
+
+      const cylHz = (sRpm / 60) / (stroke === 2 ? 1 : 2);
+      const dPhase = cylHz / sr;
+      const tInc = (1100 + sRpm * 0.22) / sr;
+      const eInc = (650 + sRpm * 0.16) / sr;
+      const fCutoff = Math.min(0.45, (exhHz * (1 + sLoad * 1.4 + (sRpm / 12000))) / sr);
+      const bpCoeff = 2 * Math.sin(Math.PI * Math.min(0.42, (exhHz * 1.6) / sr));
+
+      this.phase += dPhase;
+      if (this.phase >= 1) this.phase -= 1;
+
+      // Sum firing-order cylinder combustion impulses
+      let sum = 0;
+      for (let c = 0; c < cyl; c++) {
+        const lopeOff = lope * ((c % 2 === 0 ? 0.038 : -0.024) + (c % 3 === 0 ? 0.015 : 0));
+        let p = this.phase + c * invCyl + lopeOff;
+        p = p - Math.floor(p);
+        // Sharp combustion pressure rise + exponential exhaust decay
+        const pulse = p < 0.14
+          ? Math.sin((p / 0.14) * Math.PI * 0.5)
+          : Math.exp(-(p - 0.14) * (5.5 + sLoad * 3.5));
+        const bark = Math.sin(p * Math.PI * 2) * 0.35 + Math.sin(p * Math.PI * 4) * (0.18 + rasp * 0.26);
+        sum += (pulse * 0.72 + bark * 0.28);
+      }
+      sum *= invCyl;
+
+      // Throttle load harmonic saturation + low-passed decel crackle
+      const drive = 1.1 + sLoad * (2.2 + rasp * 1.4);
+      let sig = Math.tanh(sum * drive);
+
+      // Ignition cut / rev limiter stutter
+      const cutGate = shiftCut > 0.2 ? 0.12 : (limiter > 0.5 && (this.phase % 0.25) < 0.09 ? 0.18 : 1.0);
+      sig *= cutGate;
+
+      // Exhaust pop / decel burble (low-passed to avoid high-frequency chirps)
+      const noise = this.rand();
+      this.popLp += 0.08 * (noise - this.popLp);
+      if (pop > 0.05) sig += this.popLp * pop * 0.42;
+      if (sLoad < 0.14 && sRpm > 3600 && noise > 0.96) sig += this.popLp * 0.14 * rasp;
+
+      // Exhaust manifold resonance (LP + damped BP)
+      this.lp1 += fCutoff * (sig - this.lp1);
+      this.lp2 += fCutoff * (this.lp1 - this.lp2);
+      this.bp1 += bpCoeff * this.bp2;
+      const hp = sig - this.bp1 - bpQ * this.bp2;
+      this.bp2 += bpCoeff * hp;
+
+      let mixed = this.lp2 * 0.65 + this.bp2 * (0.45 + rasp * 0.35) + sig * (0.15 + sLoad * 0.2);
+
+      // Subtle turbocharger spool & ERS electric motor whine
+      if (turbo > 0.02) {
+        this.turboPhase += tInc;
+        if (this.turboPhase >= 1) this.turboPhase -= 1;
+        const air = this.popLp * 0.35;
+        mixed += (Math.sin(this.turboPhase * 6.283185) + air) * turbo * (0.004 + sLoad * 0.010);
+      }
+      if (ers > 0.02) {
+        this.ersPhase += eInc;
+        if (this.ersPhase >= 1) this.ersPhase -= 1;
+        mixed += Math.sin(this.ersPhase * 6.283185) * ers * 0.014;
+      }
+
+      out[i] = clamp(mixed * running * 0.55, -0.95, 0.95);
+    }
+    return true;
+  }
+}
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+registerProcessor('combustion-processor', CombustionProcessor);
+`;
+
+export function createNoiseBuffer(ctx, seconds = 2.0) {
+  const len = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let seed = 987654321;
+  for (let i = 0; i < len; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    data[i] = (seed / 4294967296) * 2 - 1;
+  }
+  return buf;
+}
+
+export function createVenueIR(ctx, kind) {
+  const sr = ctx.sampleRate;
+  const dur = kind === 'concrete' ? 2.1 : kind === 'forest' ? 1.6 : 1.4;
+  const len = Math.floor(sr * dur);
+  const buf = ctx.createBuffer(2, len, sr);
+  let seed = kind === 'concrete' ? 11111 : kind === 'forest' ? 22222 : 33333;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 4294967296) * 2 - 1;
+  };
+
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    let lp = 0;
+    const alpha = kind === 'concrete' ? 0.55 : kind === 'forest' ? 0.16 : 0.28;
+    const decay = kind === 'concrete' ? 3.2 : kind === 'forest' ? 4.4 : 5.2;
+    const gain = kind === 'concrete' ? 0.42 : kind === 'forest' ? 0.24 : 0.18;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      let env = Math.exp(-t * decay);
+      // Early discrete slap echoes for concrete canyons & stadium bowls
+      if (kind === 'concrete' && i > 0) {
+        if (Math.abs(t - 0.028) < 0.002 || Math.abs(t - 0.064) < 0.002 || Math.abs(t - 0.11) < 0.0025) {
+          env *= 2.2;
+        }
+      }
+      lp += alpha * (nextRand() - lp);
+      d[i] = lp * env * gain;
+    }
+  }
+  return buf;
+}
+
+export function computeBankMix(zones, rpm, load, dtState = null) {
+  const n = Array.isArray(zones) ? zones.length : 0;
+  if (!n) return [];
+  const r = Math.max(200, Number.isFinite(rpm) ? rpm : zones[0].rpm || 2000);
+  const l = clamp(Number.isFinite(load) ? load : 0, 0, 1);
+  const cut = dtState?.shiftCutT > 0 ? 0.16 : (dtState?.limiter > 0.5 && (r % 120) < 48 ? 0.45 : 1.0);
+  const onBase = l <= 0 ? 0 : (l >= 1 ? 1 : Math.sin(l * Math.PI * 0.5)) * cut * 0.72;
+  const offBase = l >= 1 ? 0 : (l <= 0 ? 1 : Math.cos(l * Math.PI * 0.5)) * cut * 0.52;
+
+  let i0 = 0, i1 = 0, w0 = 1, w1 = 0;
+  if (n > 1) {
+    if (r <= zones[0].rpm) {
+      i0 = i1 = 0;
+    } else if (r >= zones[n - 1].rpm) {
+      i0 = i1 = n - 1;
+    } else {
+      for (let i = 0; i < n - 1; i++) {
+        if (r <= zones[i + 1].rpm) {
+          i0 = i;
+          i1 = i + 1;
+          const span = Math.max(1, zones[i1].rpm - zones[i0].rpm);
+          const t = clamp((r - zones[i0].rpm) / span, 0, 1);
+          w0 = Math.cos(t * Math.PI * 0.5);
+          w1 = Math.sin(t * Math.PI * 0.5);
+          break;
+        }
+      }
+    }
+  }
+
+  return zones.map((z, i) => {
+    const w = i === i0 ? (i0 === i1 ? 1 : w0) : i === i1 ? w1 : 0;
+    return {
+      rate: clamp(r / Math.max(200, z.rpm || 6000), 0.35, 3.2),
+      onGain: onBase * w,
+      offGain: offBase * w,
+    };
+  });
+}
+
+export function setPannerPos(panner, x, y, z, now) {
+  if (!panner) return;
+  // Web Audio right-handed: X = track x, Y = altitude z, Z = track y
+  if (panner.positionX) {
+    safeSet(panner.positionX, x, now, 0.04);
+    safeSet(panner.positionY, z, now, 0.04);
+    safeSet(panner.positionZ, y, now, 0.04);
+  } else {
+    panner.setPosition(x, z, y);
+  }
+}

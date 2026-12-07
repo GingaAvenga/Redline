@@ -158,14 +158,27 @@ const THREE_MOCK = {
   RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb', DoubleSide: 2,
 };
 
-// Load data.js + cars3d.js using the same module wrapper approach as build-html.mjs
-const dataSrc = readFileSync(new URL('../js/data.js', import.meta.url), 'utf8')
-  .replace(/^export\s+const\s+/gm, 'const ');
-const carsSrc = readFileSync(new URL('../js/cars3d.js', import.meta.url), 'utf8')
-  .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
-  .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/data\.js['"];\s*$/gm, 'const {$1} = __data;')
-  .replace(/^export\s+const\s+/gm, 'const ')
-  .replace(/^export\s+function\s+/gm, 'function ');
+// Load data + cars3d modules using the same __m wrapper approach as build-html.mjs
+function loadCarModules() {
+  const names = ['data', 'cars3d-geom', 'cars3d-openwheel', 'cars3d'];
+  const id = s => s.replace(/-/g, '_');
+  const parts = ["'use strict';", 'const __m = {};'];
+  for (const name of names) {
+    const exports = [];
+    let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8')
+      .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
+      .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm, (_, ns, mod) => `const {${ns}} = __m.${id(mod)};`)
+      .replace(/^export\s+function\s+(\w+)\s*\(/gm, (_, fn) => { exports.push(fn); return `function ${fn}(`; })
+      .replace(/^export\s+const\s+(\w+)\s*=/gm, (_, v) => { exports.push(v); return `const ${v} =`; })
+      .replace(/^export\s+\{([^}]+)\};\s*$/gm, (_, list) => {
+        for (const item of list.split(',')) { const n = item.trim(); if (n) exports.push(n); }
+        return '';
+      });
+    parts.push(`__m.${id(name)} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`);
+  }
+  parts.push('return __m.cars3d;');
+  return new Function('THREE', parts.join('\n'))(THREE_MOCK);
+}
 
 const {
   OPEN_WHEEL_SLOTS,
@@ -178,14 +191,7 @@ const {
   buildTruckMesh,
   buildDebrisGeometry,
   getDebrisGeometry,
-} = new Function(
-  'THREE',
-  '__data',
-  `${carsSrc}\nreturn { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildDebrisGeometry, getDebrisGeometry };`
-)(
-  THREE_MOCK,
-  new Function(`${dataSrc}\nreturn { CAR };`)()
-);
+} = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
 {

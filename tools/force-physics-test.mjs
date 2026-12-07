@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { newRace, grid, step, deploySafetyCar, retire } from '../js/sim.js';
-import { stepVehicle, resolveCarCarCollision, buildSpec } from '../js/physics.js';
+import { stepVehicle, buildSpec } from '../js/physics.js';
+import { resolveCarCarCollision } from '../js/collisions.js';
 import { geo, pose } from '../js/geometry.js';
 
 function mulberry32(a) {

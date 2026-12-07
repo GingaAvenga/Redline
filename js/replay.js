@@ -1,0 +1,201 @@
+// Post-race replay recorder, frame interpolator, incident jumper, and playback bar UI.
+
+const REPLAY_DT = 0.10, REPLAY_MAX_FRAMES = 4000;
+const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+const fmtClock = s => { const m = Math.floor(Math.max(0, s) / 60), r = Math.floor(Math.max(0, s) % 60); return `${m}:${String(r).padStart(2, '0')}`; };
+
+export function createReplayController({ $, esc, view, getRace, setPhase, showOv }) {
+  let replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
+
+  function resetReplay() {
+    replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
+    const bar = $('replaybar'); if (bar) bar.hidden = true;
+  }
+
+  function captureReplayFrame(race) {
+    if (!race || replay.frames.length >= REPLAY_MAX_FRAMES) return;
+    replay.frames.push({
+      t: race.t,
+      sc: race.sc || 0,
+      scPhase: race.scPhase || '',
+      scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, str: race.scCar.in?.str || 0 } : null,
+      trucks: (race.trucks || []).map(tr => ({ s: tr.s, d: tr.d, x: tr.x, y: tr.y, theta: tr.theta, state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked })),
+      cars: race.cars.map(c => ({
+        id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
+        theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,
+        v: c.v || 0, braking: !!c.braking, boost: c.boost || '', fire: c.fire || 0,
+        out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
+        str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
+        frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
+        det: c.cornerDmg ? c.cornerDmg.map(cd => cd?.detached ? (cd.tethered === false ? 2 : 1) : 0) : null,
+      })),
+    });
+  }
+
+  function recordReplayStep(race, evs) {
+    if (!race) return;
+    if (!replay.frames.length || race.t - replay.frames[replay.frames.length - 1].t >= REPLAY_DT) {
+      captureReplayFrame(race);
+    }
+    if (!evs || !evs.length) return;
+    for (const e of evs) {
+      let type = '', carId = 0, label = '';
+      if (e.type === 'contact' && (e.sev || 0) > 0.35) { type = 'crash'; carId = e.b?.id ?? e.a?.id ?? 0; label = `Contact: #${e.a?.num ?? ''} & #${e.b?.num ?? ''}`; }
+      else if (e.type === 'wall' && (e.imp || 0) > 0.35) { type = 'crash'; carId = e.c?.id ?? 0; label = `Wall hit: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'rollImpact') { type = 'crash'; carId = e.c?.id ?? 0; label = `Rollover: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'interlock') { type = 'crash'; carId = e.c?.id ?? 0; label = `Wheel launch: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'partBreak') { type = 'crash'; carId = e.c?.id ?? 0; label = `Part break (${e.part}): #${e.c?.num ?? ''}`; }
+      else if (e.type === 'dnf') { type = 'crash'; carId = e.c?.id ?? 0; label = `DNF (${e.why}): #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'sc') { type = 'sc'; carId = 0; label = 'Safety Car deployed'; }
+      else continue;
+      const dup = replay.incidents.some(inc => inc.carId === carId && Math.abs(inc.t - race.t) < 1.8 && inc.type === type);
+      if (!dup) replay.incidents.push({ t: race.t, carId, type, label });
+    }
+  }
+
+  function buildReplayState(t) {
+    const R = getRace();
+    const frames = replay.frames;
+    if (!frames.length || !R) return R;
+    const tEnd = frames[frames.length - 1].t;
+    const tc = Math.max(frames[0].t, Math.min(tEnd, t));
+    let lo = 0, hi = frames.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid].t <= tc) lo = mid; else hi = mid;
+    }
+    const f0 = frames[lo], f1 = frames[hi];
+    const a = f1.t > f0.t ? (tc - f0.t) / (f1.t - f0.t) : 0;
+    const L = R.G.L;
+    const cars = f0.cars.map((c0, idx) => {
+      const c1 = f1.cars[idx] || c0;
+      const base = R.cars[idx] || {};
+      let ds = c1.s - c0.s;
+      if (ds < -L * 0.5) ds += L; else if (ds > L * 0.5) ds -= L;
+      const jump = Math.hypot(c1.x - c0.x, c1.y - c0.y) > 45;
+      const k = jump ? 0 : a;
+      const cornerDmg = c0.det ? c0.det.map(v => ({ detached: v > 0, tethered: v !== 2 })) : null;
+      return {
+        ...base,
+        p: c0.p + (c1.p - c0.p) * k,
+        s: ((c0.s + ds * k) % L + L) % L,
+        d: c0.d + (c1.d - c0.d) * k,
+        x: c0.x + (c1.x - c0.x) * k,
+        y: c0.y + (c1.y - c0.y) * k,
+        z: c0.z + (c1.z - c0.z) * k,
+        theta: c0.theta + wrapAngDiff(c0.theta, c1.theta) * k,
+        yaw: c0.yaw + wrapAngDiff(c0.yaw, c1.yaw) * k,
+        pitch: c0.pitch + wrapAngDiff(c0.pitch, c1.pitch) * k,
+        roll: c0.roll + wrapAngDiff(c0.roll, c1.roll) * k,
+        v: c0.v + (c1.v - c0.v) * k,
+        braking: c0.braking, boost: c0.boost, fire: c0.fire, out: c0.out,
+        pitT: c0.pitT, pitState: c0.pitState,
+        in: { str: c0.str + (c1.str - c0.str) * k, thr: c0.thr, brk: c0.brk },
+        frontAeroLoss: c0.frontAeroLoss, rearAeroLoss: c0.rearAeroLoss, damage: c0.damage,
+        cornerDmg,
+      };
+    });
+    let scCar = null;
+    if (f0.scCar) {
+      const s0 = f0.scCar, s1 = f1.scCar || s0;
+      const k = Math.hypot(s1.x - s0.x, s1.y - s0.y) > 45 ? 0 : a;
+      scCar = {
+        ...s0,
+        x: s0.x + (s1.x - s0.x) * k, y: s0.y + (s1.y - s0.y) * k, z: s0.z + (s1.z - s0.z) * k,
+        theta: s0.theta + wrapAngDiff(s0.theta, s1.theta) * k,
+        pitch: s0.pitch + wrapAngDiff(s0.pitch, s1.pitch) * k,
+        roll: s0.roll + wrapAngDiff(s0.roll, s1.roll) * k,
+        in: { str: s0.str + (s1.str - s0.str) * k },
+      };
+    }
+    return { ...R, t: tc, sc: f0.sc, scPhase: f0.scPhase, scCar, trucks: f0.trucks, cars };
+  }
+
+  function updateReplayUI() {
+    const frames = replay.frames;
+    if (!frames.length) return;
+    const tEnd = Math.max(0.01, frames[frames.length - 1].t);
+    const rngEl = $('rep-range');
+    if (rngEl) rngEl.value = String(Math.round((replay.t / tEnd) * 1000));
+    const tmEl = $('rep-time');
+    if (tmEl) tmEl.textContent = `${fmtClock(replay.t)} / ${fmtClock(tEnd)}`;
+    const plEl = $('rep-play');
+    if (plEl) plEl.textContent = replay.playing ? 'Pause' : 'Play';
+    const spEl = $('rep-spd');
+    if (spEl) spEl.textContent = replay.spd + '×';
+  }
+
+  function jumpToIncident(idx) {
+    if (!replay.incidents.length) return;
+    const n = replay.incidents.length;
+    replay.incIdx = ((idx % n) + n) % n;
+    const inc = replay.incidents[replay.incIdx];
+    replay.t = Math.max(0, inc.t - 2.5);
+    replay.playing = true;
+    if (Number.isFinite(inc.carId)) { view.cutTo(inc.carId); view.setFollow(true); }
+    const lbl = $('rep-label'); if (lbl) lbl.textContent = inc.label;
+    updateReplayUI();
+  }
+
+  function enterReplay() {
+    if (!replay.frames.length) return;
+    setPhase('replay');
+    showOv(null);
+    const bar = $('replaybar'); if (bar) bar.hidden = false;
+    const pins = $('rep-pins');
+    const tEnd = Math.max(0.01, replay.frames[replay.frames.length - 1].t);
+    if (pins) {
+      pins.innerHTML = replay.incidents.map((inc, i) =>
+        `<button class="rep-pin ${inc.type}" data-inc="${i}" style="left:${Math.min(100, Math.max(0, (inc.t / tEnd) * 100)).toFixed(1)}%" title="${esc(inc.label)} (${fmtClock(inc.t)})"></button>`
+      ).join('');
+    }
+    const lbl = $('rep-label');
+    if (replay.incidents.length) jumpToIncident(0);
+    else { replay.t = 0; replay.playing = true; if (lbl) lbl.textContent = 'Full race replay'; updateReplayUI(); }
+  }
+
+  function exitReplay() {
+    const bar = $('replaybar'); if (bar) bar.hidden = true;
+    setPhase('done');
+    showOv('res');
+  }
+
+  function tick(rawDt) {
+    if (!replay.frames.length) return null;
+    const tEnd = replay.frames[replay.frames.length - 1].t;
+    if (replay.playing) {
+      replay.t += rawDt * replay.spd;
+      if (replay.t >= tEnd) { replay.t = tEnd; replay.playing = false; }
+    }
+    replay.viewR = buildReplayState(replay.t);
+    updateReplayUI();
+    return replay.viewR;
+  }
+
+  function togglePlay() { replay.playing = !replay.playing; updateReplayUI(); }
+  function cycleSpeed() { const spds = [0.5, 1, 2, 4]; replay.spd = spds[(spds.indexOf(replay.spd) + 1) % spds.length]; updateReplayUI(); }
+  function scrub(norm) {
+    if (!replay.frames.length) return;
+    const tEnd = replay.frames[replay.frames.length - 1].t;
+    replay.t = norm * tEnd;
+    replay.playing = false;
+    updateReplayUI();
+  }
+
+  return {
+    reset: resetReplay,
+    recordStep: recordReplayStep,
+    enter: enterReplay,
+    exit: exitReplay,
+    tick,
+    togglePlay,
+    cycleSpeed,
+    scrub,
+    prevIncident: () => jumpToIncident(replay.incIdx - 1),
+    nextIncident: () => jumpToIncident(replay.incIdx + 1),
+    jumpToIncident,
+    getViewRace: () => replay.viewR,
+    getSpeed: () => replay.spd,
+    getSummary: () => ({ frames: replay.frames.length, incidents: replay.incidents }),
+  };
+}
