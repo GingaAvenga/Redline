@@ -231,6 +231,7 @@ export function makeView(cv) {
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
+  let focusGroupIds = [];
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
   let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
   let drag = null, miniRect = null;
@@ -247,9 +248,34 @@ export function makeView(cv) {
   scorchGeo.rotateX(-Math.PI / 2);
   const ringGeo = new THREE.RingGeometry(0.76, 1, 24);
   ringGeo.rotateX(-Math.PI / 2);
-  const debrisGeo = new THREE.BoxGeometry(1, 0.38, 0.6);
+  const debrisGeo = new THREE.BoxGeometry(0.55, 0.14, 0.40);
+  const wheelDebrisGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.36, 12);
+  wheelDebrisGeo.rotateX(Math.PI / 2);
+  const debrisGeos = {
+    wing: new THREE.BoxGeometry(1.1, 0.08, 0.36),
+    endplate: new THREE.BoxGeometry(0.12, 0.55, 0.65),
+    wishbone: new THREE.CylinderGeometry(0.07, 0.07, 1.0, 6),
+    wheel: wheelDebrisGeo,
+    body: new THREE.BoxGeometry(0.75, 0.16, 0.52),
+    carbon: new THREE.BoxGeometry(0.55, 0.08, 0.42),
+    rubber: new THREE.BoxGeometry(0.28, 0.18, 0.28),
+  };
   const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
-  const sparkGeo = new THREE.BoxGeometry(0.14, 0.14, 0.65);
+  const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.42);
+  const sparkGlowTex = (() => {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+    gr.addColorStop(0, 'rgba(255,255,245,1)');
+    gr.addColorStop(0.28, 'rgba(255,220,120,0.65)');
+    gr.addColorStop(0.65, 'rgba(255,140,35,0.18)');
+    gr.addColorStop(1, 'rgba(255,90,10,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
   const shadowGeo = new THREE.PlaneGeometry(1.36, 0.86);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowTex = (() => {
@@ -402,6 +428,7 @@ export function makeView(cv) {
   }
 
   function setTarget(id) { cam.targetId = id || 0; }
+  function setFocusGroup(ids) { focusGroupIds = Array.isArray(ids) ? ids.slice(0, 4) : []; }
   function cutTo(id) {
     if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; lookDirInit = false; }
     setFollow(true);
@@ -586,24 +613,40 @@ export function makeView(cv) {
       const old = parts.shift();
       fxGroup.remove(old.mesh);
       old.mesh.material.dispose();
+      if (old.glow) old.glow.material.dispose();
     }
     const isSpark = kind === 'spark';
     const isFire = kind === 'fire';
     const mat = new THREE.MeshBasicMaterial({
-      color: col,
+      color: isSpark ? new THREE.Color(col).multiplyScalar(1.6) : col,
       transparent: true,
-      opacity: isSpark ? 0.95 : isFire ? 0.85 : 0.44,
+      opacity: isSpark ? 0.98 : isFire ? 0.85 : 0.44,
+      blending: isSpark ? THREE.AdditiveBlending : THREE.NormalBlending,
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(isSpark ? sparkGeo : smokeGeo, mat);
+    let glow = null;
+    if (isSpark && sparkGlowTex) {
+      const gMat = new THREE.SpriteMaterial({
+        map: sparkGlowTex,
+        color: col,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      glow = new THREE.Sprite(gMat);
+      glow.scale.set(3.4, 3.4, 1);
+      mesh.add(glow);
+    }
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.06, rMeters * scale * (isSpark ? 1.5 : 1.9));
+    const sz = Math.max(0.03, rMeters * scale * (isSpark ? 0.85 : 1.9));
     mesh.position.set(w.x, w.y + sz * 0.5, w.z);
     mesh.scale.setScalar(sz);
     if (isSpark) mesh.lookAt(w.x + vx * scale, w.y + 0.25, w.z + vy * scale);
     fxGroup.add(mesh);
     parts.push({
-      mesh, groundY: w.y + 0.05,
+      mesh, glow, groundY: w.y + 0.05,
       vx: vx * scale, vy: isFire ? 2.8 : isSpark ? 2.4 : 1.15, vz: vy * scale,
       s: sz, t: 0, life, kind,
     });
@@ -649,11 +692,11 @@ export function makeView(cv) {
       fxGroup.remove(old.mesh);
       old.mesh.material.dispose();
     }
-    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' ? 0.35 : 0.2, transparent: true, opacity: 1 });
-    const mesh = new THREE.Mesh(debrisGeo, mat);
+    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' || kind === 'wishbone' ? 0.35 : 0.2, transparent: true, opacity: 1 });
+    const mesh = new THREE.Mesh(debrisGeos[kind] || debrisGeo, mat);
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.05, carW * scale * (kind === 'rubber' ? 0.14 : 0.24));
-    mesh.scale.set(sz * 1.2, sz * 0.65, sz * 0.85);
+    const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'wheel' ? 0.16 : 0.14));
+    mesh.scale.setScalar(sz);
     mesh.position.set(w.x, w.y + 0.16, w.z);
     mesh.castShadow = true;
     fxGroup.add(mesh);
@@ -797,6 +840,34 @@ export function makeView(cv) {
           const spread = (Math.random() - 0.5) * 0.55;
           const sp = Math.max(u * 2.2, (e.c?.v || 20) * 0.35) * (0.7 + Math.random() * 0.6);
           emit(q.x, q.y, e.s, -Math.cos(dirA + spread) * sp, -Math.sin(dirA + spread) * sp, carW * 0.065, 0xffe484, 0.20, 'spark');
+        }
+      } else if (e.type === 'rollImpact') {
+        const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
+        const imp = Math.min(2.5, Math.max(0.5, e.imp || 1));
+        if (imp > 0.7) spawnRing(q.x, q.y, e.s, R.L * 1.8, 0xff9e3d, 0.34);
+        const nSp = Math.round(12 + imp * 6);
+        for (let i = 0; i < nSp; i++) {
+          const a = Math.random() * 6.28, sp = u * (3.0 + Math.random() * 5.5) * Math.min(1.5, imp);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffe066, 0.30, 'spark');
+        }
+        for (let i = 0; i < 5; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.6);
+          const dk = i % 2 === 0 ? 'carbon' : 'body';
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'carbon' ? '#1a1d22' : (e.c?.c1 || '#d03030'), carW);
+        }
+      } else if (e.type === 'partBreak') {
+        const q = e.c ? carWorldPose(e.c) : pose(G, e.s, e.d);
+        const kind = e.part || e.kind || 'carbon';
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.6 + Math.random() * 4.5);
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.07, 0xffd24d, 0.25, 'spark');
+        }
+        const nDeb = kind === 'wheel' ? 1 : 3;
+        for (let i = 0; i < nDeb; i++) {
+          const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.8);
+          const dk = i === 0 ? kind : 'carbon';
+          const col = dk === 'wheel' || dk === 'rubber' ? '#141414' : (dk === 'body' || dk === 'wing' || dk === 'endplate') ? (e.c?.c1 || '#1a1d22') : '#242830';
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
         }
       }
     }
@@ -999,8 +1070,34 @@ export function makeView(cv) {
         if (ldLen > 1e-4) { lookDirX /= ldLen; lookDirZ /= ldLen; }
         else { lookDirX = dirX; lookDirZ = dirZ; }
       }
-      const wantX = w.x + lookDirX * aheadM * scale;
-      const wantZ = w.z + lookDirZ * aheadM * scale;
+      let wantX = w.x + lookDirX * aheadM * scale;
+      let wantZ = w.z + lookDirZ * aheadM * scale;
+      if (focusGroupIds.length > 1 && camMode !== 'ground') {
+        const groupCars = focusGroupIds.map(id => R.cars[id]).filter(c => c && !c.out && !c.done);
+        if (groupCars.length > 1) {
+          let sumX = 0, sumZ = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+          for (const gc of groupCars) {
+            const gwq = carWorldPose(gc);
+            const gw = toWorld(gwq.x, gwq.y, gc.s, gc.d);
+            sumX += gw.x; sumZ += gw.z;
+            if (gw.x < minX) minX = gw.x;
+            if (gw.x > maxX) maxX = gw.x;
+            if (gw.z < minZ) minZ = gw.z;
+            if (gw.z > maxZ) maxZ = gw.z;
+          }
+          const midX = sumX / groupCars.length, midZ = sumZ / groupCars.length;
+          wantX = midX + lookDirX * aheadM * 0.45 * scale;
+          wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
+          if (!manualZoom) {
+            const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
+            const spanX = (maxX - minX) + margin;
+            const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(ELEVATION));
+            const aspect = W / Math.max(1, H);
+            const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
+            targetZoom = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
+          }
+        }
+      }
       if (!focusInit) {
         focusX = wantX; focusZ = wantZ; focusInit = true;
       } else {
@@ -1536,7 +1633,13 @@ export function makeView(cv) {
       }
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i]; p.t += dt;
-        if (p.t >= p.life) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); parts.splice(i, 1); continue; }
+        if (p.t >= p.life) {
+          fxGroup.remove(p.mesh);
+          p.mesh.material.dispose();
+          if (p.glow) p.glow.material.dispose();
+          parts.splice(i, 1);
+          continue;
+        }
         if (p.kind === 'spark') p.vy -= 10 * dt;
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y += p.vy * dt;
@@ -1546,7 +1649,8 @@ export function makeView(cv) {
           p.vy *= -0.35;
         }
         const fade = 1 - p.t / p.life;
-        p.mesh.material.opacity = fade * (p.kind === 'spark' ? 0.95 : p.kind === 'fire' ? 0.85 : 0.44);
+        p.mesh.material.opacity = fade * (p.kind === 'spark' ? 0.98 : p.kind === 'fire' ? 0.85 : 0.44);
+        if (p.glow) p.glow.material.opacity = fade * 0.78;
         if (p.kind === 'smoke') p.mesh.scale.setScalar(p.s * (1 + p.t * 1.45));
       }
     }
@@ -1735,6 +1839,7 @@ export function makeView(cv) {
     setFollow,
     setTarget,
     cutTo,
+    setFocusGroup,
     zoomBy,
     resetCam,
     setCamMode: mode => {
