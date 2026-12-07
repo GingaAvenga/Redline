@@ -12,6 +12,8 @@ import {
   addStandardWheels,
   addWheelArches,
   addSmoothArch,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function buildSafetyCarRig(L, buildCarMesh) {
@@ -40,11 +42,6 @@ export function buildSafetyCarRig(L, buildCarMesh) {
 
   // Red front splitter accent lip flush with GT nose
   addBox(built.group, L * 0.036, L * 0.008, W * 0.86, redTrimMat, L * 0.456, L * 0.030, 0);
-
-  // Brighter LED DRL headlight bars
-  for (const sgn of [-1, 1]) {
-    addBox(built.group, L * 0.038, L * 0.012, W * 0.095, ledMat, L * 0.426, L * 0.105, sgn * W * 0.288, 0, sgn * -0.24, -0.26);
-  }
 
   // Sculpted aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar flush on curved GT roof
   const pylonStations = [
@@ -142,21 +139,23 @@ export function buildTruckMesh(L) {
   // Dark hazard stripe along cab sides
   addBox(group, L * 0.40, L * 0.022, W * 0.88, matStripe, L * 0.24, L * 0.115, 0);
 
-  // Compact chrome grille + bull-bar + LED headlights
-  addBox(group, L * 0.016, L * 0.058, W * 0.52, matChrome, L * 0.466, L * 0.105, 0);
+  // Compact chrome grille + bull-bar + glass-lensed LED headlights
+  addBox(group, L * 0.016, L * 0.058, W * 0.50, matChrome, L * 0.464, L * 0.105, 0);
   addBox(group, L * 0.024, L * 0.040, W * 0.80, matChrome, L * 0.478, L * 0.072, 0);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.024, L * 0.026, W * 0.13, headLed, L * 0.464, L * 0.112, sgn * W * 0.31);
+    addHeadlightCluster(group, L * 0.458, L * 0.112, sgn * W * 0.305, L * 0.030, L * 0.028, W * 0.135, 0, sgn * -0.08, 0, {
+      intensity: 2.2,
+    });
     addCyl(group, L * 0.011, L * 0.011, L * 0.22, 8, matChrome, L * 0.02, L * 0.215, sgn * W * 0.44);
     addBox(group, L * 0.024, L * 0.044, L * 0.032, matStripe, L * 0.24, L * 0.215, sgn * W * 0.455);
   }
 
-  // Flatbed + headache rack + side toolboxes + tail lights
+  // Flatbed + headache rack + side toolboxes + smoked glass-lensed tail lights
   addBox(group, L * 0.50, L * 0.048, W * 0.90, matBed, -L * 0.21, L * 0.105, 0);
   addBox(group, L * 0.034, L * 0.165, W * 0.84, matStripe, L * 0.025, L * 0.195, 0);
   for (const sgn of [-1, 1]) {
     addBox(group, L * 0.44, L * 0.055, W * 0.09, matStripe, -L * 0.20, L * 0.138, sgn * W * 0.405);
-    addBox(group, L * 0.020, L * 0.026, W * 0.12, tailRed, -L * 0.462, L * 0.108, sgn * W * 0.34);
+    addTaillightCluster(group, -L * 0.460, L * 0.108, sgn * W * 0.34, L * 0.022, L * 0.026, W * 0.13);
   }
 
   // Amber roof lightbar (beacon)

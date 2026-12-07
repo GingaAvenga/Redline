@@ -603,6 +603,93 @@ export function addSmoothArch(group, points, radius, mat, tubularSegs = 24) {
   return mesh;
 }
 
+export function addHeadlightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
+  const assets = getSharedAssets();
+  const drlColor = opts.drlColor ?? 0xf4f9ff;
+  const drlEmissive = opts.drlEmissive ?? 0xdbeeff;
+  const lensTint = opts.lensTint ?? 0xeaf6ff;
+
+  const cluster = new THREE.Group();
+  cluster.position.set(x, y, z);
+  if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
+
+  // 1. Dark recessed reflector housing
+  addBox(cluster, len * 0.90, h * 0.88, w * 0.94, assets.mats.carbon, -len * 0.08, 0, 0);
+
+  // 2. Inner twin projector optics + crisp LED DRL signature strip
+  const ledMat = new THREE.MeshStandardMaterial({
+    color: drlColor,
+    emissive: drlEmissive,
+    emissiveIntensity: opts.intensity ?? 2.2,
+    roughness: 0.12,
+    metalness: 0.1,
+  });
+  addBox(cluster, len * 0.35, h * 0.24, w * 0.84, ledMat, len * 0.14, -h * 0.20, 0);
+  for (const s of [-0.24, 0.22]) {
+    const proj = new THREE.Mesh(new THREE.CylinderGeometry(h * 0.22, h * 0.24, len * 0.28, 10), ledMat);
+    proj.rotation.z = Math.PI / 2;
+    proj.position.set(len * 0.12, h * 0.12, w * s);
+    cluster.add(proj);
+  }
+
+  // 3. Flush glossy clearcoated glass lens cover
+  const lensMat = new THREE.MeshPhysicalMaterial({
+    color: lensTint,
+    roughness: 0.06,
+    metalness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.38,
+    depthWrite: false,
+  });
+  const lens = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), lensMat);
+  lens.position.set(len * 0.04, 0, 0);
+  cluster.add(lens);
+
+  group.add(cluster);
+  return cluster;
+}
+
+export function addTaillightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
+  const assets = getSharedAssets();
+  const cluster = new THREE.Group();
+  cluster.position.set(x, y, z);
+  if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
+
+  // 1. Smoked recessed tail housing
+  addBox(cluster, len * 0.90, h * 0.90, w * 0.94, assets.mats.carbon, len * 0.08, 0, 0);
+
+  // 2. Crisp recessed LED light-blade signature
+  const ledMat = new THREE.MeshStandardMaterial({
+    color: 0xff2626,
+    emissive: 0xff1212,
+    emissiveIntensity: opts.intensity ?? 2.0,
+    roughness: 0.18,
+    metalness: 0.1,
+  });
+  addBox(cluster, len * 0.32, h * 0.28, w * 0.86, ledMat, -len * 0.14, h * 0.12, 0);
+  addBox(cluster, len * 0.32, h * 0.22, w * 0.72, ledMat, -len * 0.14, -h * 0.18, 0);
+
+  // 3. Flush smoked ruby clearcoated glass lens cover
+  const lensMat = new THREE.MeshPhysicalMaterial({
+    color: 0x6b0808,
+    roughness: 0.07,
+    metalness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
+  const lens = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), lensMat);
+  lens.position.set(-len * 0.04, 0, 0);
+  cluster.add(lens);
+
+  group.add(cluster);
+  return cluster;
+}
+
 export function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
   const m = setShadow(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
   m.position.set(x, y, z);

@@ -13,6 +13,8 @@ import {
   addWheelArches,
   addPillar,
   addSmoothArch,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function registerStockParts() {
@@ -81,11 +83,12 @@ export function registerStockParts() {
     // Hood louver
     addBox(g, L * 0.085, L * 0.006, W * 0.24, mats.carbon, L * 0.29, L * 0.162, 0, 0, 0, -0.14);
 
-    // Flush headlight decals & upper radiator grille
-    const headlightMat = makeStdMat(0xeef5ff, 0.18, 0.25, { emissive: 0xdce8ff, emissiveIntensity: 0.75 });
-    addBox(g, L * 0.016, L * 0.032, W * 0.42, mats.carbon, L * 0.464, L * 0.080, 0);
+    // Flush glass-lensed headlight clusters & upper radiator grille
+    addBox(g, L * 0.016, L * 0.032, W * 0.40, mats.carbon, L * 0.462, L * 0.078, 0);
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.022, L * 0.024, W * 0.115, headlightMat, L * 0.456, L * 0.098, sgn * W * 0.28, 0, sgn * -0.14, -0.12);
+      addHeadlightCluster(g, L * 0.448, L * 0.098, sgn * W * 0.285, L * 0.036, L * 0.024, W * 0.125, 0, sgn * -0.16, -0.14, {
+        intensity: 1.8,
+      });
     }
 
     // Roof number decal
@@ -149,9 +152,8 @@ export function registerStockParts() {
     for (let i = -2; i <= 2; i++) {
       addBox(g, L * 0.036, L * 0.026, W * 0.012, mats.carbon, -L * 0.458, L * 0.042, i * W * 0.14);
     }
-    const tailMat = makeStdMat(0xaa1414, 0.25, 0.2, { emissive: 0x660808, emissiveIntensity: 0.45 });
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.016, L * 0.024, W * 0.14, tailMat, -L * 0.462, L * 0.125, sgn * W * 0.27);
+      addTaillightCluster(g, -L * 0.458, L * 0.124, sgn * W * 0.27, L * 0.024, L * 0.026, W * 0.15, 0, sgn * 0.06, 0);
     }
     return g;
   });

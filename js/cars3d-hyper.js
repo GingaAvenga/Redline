@@ -12,6 +12,8 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function registerHyperParts() {
@@ -78,16 +80,15 @@ export function registerHyperParts() {
     addBox(g, L * 0.22, L * 0.004, W * 0.052, mat2, L * 0.36, L * 0.082, 0, 0, 0, -0.22);
     addBox(g, L * 0.18, L * 0.004, W * 0.052, mat2, -L * 0.34, L * 0.122, 0, 0, 0, 0.08);
 
-    // Sharp horizontal LED light-blade headlights
-    const ledMat = makeStdMat(0xe8f6ff, 0.15, 0.1, { emissive: 0xbfe8ff, emissiveIntensity: 1.8 });
+    // Flush glass-lensed LMH LED light-blade headlights
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.055, L * 0.008, W * 0.085, ledMat, L * 0.435, L * 0.072, sgn * W * 0.33, 0, sgn * -0.18, -0.20);
-      addBox(g, L * 0.028, L * 0.006, W * 0.020, ledMat, L * 0.455, L * 0.058, sgn * W * 0.38, 0, 0, -0.10);
+      addHeadlightCluster(g, L * 0.436, L * 0.074, sgn * W * 0.335, L * 0.056, L * 0.018, W * 0.095, 0, sgn * -0.18, -0.24, {
+        intensity: 2.5,
+      });
     }
 
-    // Full-width rear LED light bar accent
-    const tailMat = makeStdMat(0xff1e2d, 0.2, 0.1, { emissive: 0xff1122, emissiveIntensity: 1.9 });
-    addBox(g, L * 0.010, L * 0.010, W * 0.78, tailMat, -L * 0.465, L * 0.098, 0);
+    // Smoked glass-lensed full-width rear LED light bar
+    addTaillightCluster(g, -L * 0.460, L * 0.098, 0, L * 0.020, L * 0.016, W * 0.78, 0, 0, 0, { intensity: 2.2 });
 
     // Nose number decal
     const noseNumGeo = new THREE.PlaneGeometry(L * 0.072, L * 0.072);

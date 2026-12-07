@@ -14,6 +14,8 @@ import {
   addWheelArches,
   addPillar,
   addSmoothArch,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function registerGtParts() {
@@ -61,11 +63,14 @@ export function registerGtParts() {
     // Flush front radiator grille intake
     addBox(g, L * 0.020, L * 0.036, W * 0.42, mats.carbon, L * 0.460, L * 0.052, 0);
 
-    // Flush swept LED headlight housings
-    const headMat = makeStdMat(0xeef6ff, 0.15, 0.2, { emissive: 0xdbeeff, emissiveIntensity: 1.6 });
+    // Flush recessed glass-lensed GT3 LED headlights & smoked rear LED taillights
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.048, L * 0.018, W * 0.105, mats.carbon, L * 0.415, L * 0.102, sgn * W * 0.285, 0, sgn * -0.24, -0.26);
-      addBox(g, L * 0.036, L * 0.010, W * 0.090, headMat, L * 0.424, L * 0.104, sgn * W * 0.288, 0, sgn * -0.24, -0.26);
+      addHeadlightCluster(g, L * 0.422, L * 0.100, sgn * W * 0.285, L * 0.056, L * 0.024, W * 0.115, 0, sgn * -0.24, -0.28, {
+        drlColor: 0xfff3c4,
+        drlEmissive: 0xffd86b,
+        intensity: 2.3,
+      });
+      addTaillightCluster(g, -L * 0.452, L * 0.116, sgn * W * 0.255, L * 0.026, L * 0.022, W * 0.155, 0, sgn * 0.08, 0);
     }
 
     // Center hood accent stripe

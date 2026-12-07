@@ -12,6 +12,8 @@ import {
   addCyl,
   addStandardWheels,
   addWheelArches,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function registerProtoParts() {
@@ -57,13 +59,11 @@ export function registerProtoParts() {
       addBox(g, L * 0.035, L * 0.055, W * 0.115, mats.carbon, L * 0.09, L * 0.072, sgn * W * 0.27);
       addBox(g, L * 0.015, L * 0.048, W * 0.102, mats.dark, L * 0.102, L * 0.072, sgn * W * 0.27);
 
-      // Recessed LED endurance headlights on front pontoons
-      const hlMat = makeStdMat(0xf5f9ff, 0.15, 0.1, {
-        emissive: 0xe6f2ff,
-        emissiveIntensity: 1.4,
+      // Recessed glass-lensed endurance LED headlights on front pontoons & rear tail blades
+      addHeadlightCluster(g, L * 0.448, L * 0.086, sgn * zPontoon, L * 0.048, L * 0.022, W * 0.072, 0, sgn * -0.10, -0.38, {
+        intensity: 2.4,
       });
-      addBox(g, L * 0.022, L * 0.018, W * 0.062, mats.dark, L * 0.448, L * 0.088, sgn * zPontoon, 0, 0, -0.35);
-      addBox(g, L * 0.014, L * 0.012, W * 0.048, hlMat, L * 0.456, L * 0.089, sgn * zPontoon, 0, 0, -0.35);
+      addTaillightCluster(g, -L * 0.452, L * 0.092, sgn * zPontoon, L * 0.022, L * 0.020, W * 0.082);
 
       // Livery accent stripe along pontoon shoulder
       addBox(g, L * 0.62, L * 0.008, W * 0.028, mat2, -L * 0.02, L * 0.132, sgn * (zPontoon - W * 0.035));

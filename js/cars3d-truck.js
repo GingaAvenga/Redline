@@ -12,6 +12,8 @@ import {
   addStandardWheels,
   addWheelArches,
   addSmoothArch,
+  addHeadlightCluster,
+  addTaillightCluster,
 } from './cars3d-geom.js';
 
 export function registerTruckParts() {
@@ -84,11 +86,12 @@ export function registerTruckParts() {
       addBox(g, L * 0.62, L * 0.018, W * 0.010, mat2, -L * 0.01, bodyBot + L * 0.082, sgn * W * 0.456);
     }
 
-    // Bold flush front pickup grille & LED headlights
-    addBox(g, L * 0.016, L * 0.048, W * 0.48, mats.carbon, L * 0.464, bodyBot + L * 0.058, 0);
-    const ledMat = makeStdMat(0xeef6ff, 0.2, 0.3, { emissive: 0xdbeafe, emissiveIntensity: 0.9 });
+    // Bold flush front pickup grille & glass-lensed LED headlights
+    addBox(g, L * 0.016, L * 0.048, W * 0.46, mats.carbon, L * 0.462, bodyBot + L * 0.058, 0);
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.020, L * 0.024, W * 0.125, ledMat, L * 0.458, bodyBot + L * 0.070, sgn * W * 0.30);
+      addHeadlightCluster(g, L * 0.454, bodyBot + L * 0.072, sgn * W * 0.30, L * 0.032, L * 0.028, W * 0.135, 0, sgn * -0.10, -0.06, {
+        intensity: 2.0,
+      });
     }
 
     // Roof number decal
@@ -147,9 +150,8 @@ export function registerTruckParts() {
     const { L, W, mats } = ctx;
     const g = new THREE.Group();
     addBox(g, L * 0.028, L * 0.028, W * 0.78, mats.carbon, -L * 0.456, L * 0.044, 0);
-    const tailMat = makeStdMat(0xaa1414, 0.25, 0.2, { emissive: 0x660808, emissiveIntensity: 0.45 });
     for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.016, L * 0.038, W * 0.08, tailMat, -L * 0.460, L * 0.112, sgn * W * 0.34);
+      addTaillightCluster(g, -L * 0.456, L * 0.112, sgn * W * 0.335, L * 0.024, L * 0.042, W * 0.088);
     }
     return g;
   });
