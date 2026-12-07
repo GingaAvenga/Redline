@@ -804,42 +804,40 @@ function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35)
 export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
   if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
   const yawResist = Math.max(1, opts.yawResist || 1);
-  if (!opts.openWheel) {
-    const col = satOBB(a.x, a.y, a.theta, halfL, halfW, b.x, b.y, b.theta, halfL, halfW);
-    if (!col) return null;
-    return {
-      a, b, massA, IzA, massB, IzB,
-      nx: col.nx, ny: col.ny, pen: col.pen, px: col.px, py: col.py, points: col.points,
-      e: 0.18, mu: 0.35, contactKind: 'chassis', wa: null, wb: null, yawResist,
-    };
-  }
-
-  const shapes = CAR_SHAPES[opts.carKind] || CAR_SHAPES.gp;
+  const shapes = CAR_SHAPES[opts.carKind] || (opts.openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
   const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
   const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+  const skipPart = (car, s) => {
+    if (s.kind === 'wheel' && s.ci !== undefined && car.cornerDmg?.[s.ci]?.detached) return true;
+    if (s.kind === 'wing' && s.front && (car.frontAeroLoss || 0) > 0.35) return true;
+    if (s.kind === 'wing' && !s.front && (car.rearAeroLoss || 0) > 0.35) return true;
+    return false;
+  };
 
   const hits = [];
   for (let i = 0; i < shapes.length; i++) {
     const sa = shapes[i];
+    if (skipPart(a, sa)) continue;
     const sax = a.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
     const say = a.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
     const aWheel = sa.kind === 'wheel';
     for (let j = 0; j < shapes.length; j++) {
       const sb = shapes[j];
+      if (skipPart(b, sb)) continue;
       const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
       const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
       const col = satOBB(sax, say, a.theta, sa.hl * halfL, sa.hw * halfW, sbx, sby, b.theta, sb.hl * halfL, sb.hw * halfW);
       if (!col) continue;
       const bWheel = sb.kind === 'wheel';
       let contactKind, mu, prio, wa = null, wb = null;
-      if (aWheel && bWheel) {
+      if (opts.openWheel && aWheel && bWheel) {
         const isFrontRear = (sa.front && !sb.front) || (!sa.front && sb.front);
         contactKind = isFrontRear ? 'wheelCandidate' : 'wheelRub';
         mu = isFrontRear ? 0.55 : 1.15;
         prio = isFrontRear ? 3 : 2;
         wa = sa;
         wb = sb;
-      } else if (aWheel || bWheel) {
+      } else if (opts.openWheel && (aWheel || bWheel)) {
         contactKind = 'chassis';
         mu = 0.65;
         prio = 1;
@@ -1027,7 +1025,7 @@ export function solveContactConstraints(contacts, iterations = 6) {
       const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
       const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
       closingV = Math.max(-relVn0, lonClosing);
-      if (closingV > 0.6) {
+      if (closingV > 0.35) {
         contactKind = 'wheelInterlock';
         const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
         if (a.interlockT <= 0 && b.interlockT <= 0) {

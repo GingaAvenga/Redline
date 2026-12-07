@@ -2288,11 +2288,12 @@ function buildChaseScenery(ctx, osmBuildingsBox) {
   }
 
   if (towers.length) {
-    const towH = Math.max(1.2, 14.0 * scale), poleR = Math.max(0.05, 0.24 * scale);
+    const isKartT = G.type === 'kart';
+    const towH = Math.max(0.75, (isKartT ? 5.5 : 10.5) * scale), poleR = Math.max(0.03, (isKartT ? 0.11 : 0.16) * scale);
     const poleGeo = new THREE.CylinderGeometry(poleR * 0.7, poleR, towH, 6);
     poleGeo.translate(0, towH * 0.5, 0);
     const poleInst = setShadow(new THREE.InstancedMesh(poleGeo, makeStdMat(0x525a63, 0.55, 0.5), towers.length), true, true);
-    const headGeo = new THREE.BoxGeometry(Math.max(0.12, 0.5 * scale), Math.max(0.1, 0.65 * scale), Math.max(0.28, 2.2 * scale));
+    const headGeo = new THREE.BoxGeometry(Math.max(0.08, 0.30 * scale), Math.max(0.07, 0.38 * scale), Math.max(0.18, (isKartT ? 0.95 : 1.35) * scale));
     const headInst = new THREE.InstancedMesh(headGeo, makeStdMat(0xf5f7fa, 0.3, 0.2, { emissive: 0xfff3d6, emissiveIntensity: 0.45 }), towers.length);
     for (let i = 0; i < towers.length; i++) {
       const t = towers[i];
@@ -2301,6 +2302,8 @@ function buildChaseScenery(ctx, osmBuildingsBox) {
       dummy.position.set(t.x, t.y + towH, t.z); dummy.rotation.set(0, t.yaw, 0.25); dummy.updateMatrix();
       headInst.setMatrixAt(i, dummy.matrix);
     }
+    ctx.markOccluder(poleInst);
+    ctx.markOccluder(headInst);
     group.add(poleInst);
     group.add(headInst);
   }

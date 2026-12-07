@@ -1287,9 +1287,20 @@ export function makeView(cv) {
         const bridgePitch = Math.atan2(eAhead - eBehind, Math.max(0.05, R.L * scale));
         const bankRoll = G.pitSide * bankAt(c.s);
         const cz = c.z || 0;
-        const zOff = cz * scale;
+        let wheelLift = 0;
+        if (c.wheelGroundZ) {
+          let sumGz = 0, maxGz = 0;
+          for (let wi = 0; wi < 4; wi++) {
+            const gz = Math.max(0, c.wheelGroundZ[wi] || 0);
+            sumGz += gz;
+            if (gz > maxGz) maxGz = gz;
+          }
+          wheelLift = Math.max(sumGz * 0.25, maxGz * 0.45);
+        }
+        // Keep tires riding on top of asphalt, kerbs, and gravel instead of sinking into the surface
+        const zOff = Math.max(wheelLift, cz + wheelLift * 0.35) * scale;
 
-        entry.mesh.position.set(w.x, w.y + 0.007 + zOff, w.z);
+        entry.mesh.position.set(w.x, w.y + 0.008 + zOff, w.z);
         entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
 
@@ -1413,7 +1424,8 @@ export function makeView(cv) {
       // Safety car (remains visible while physically driving back into pit lane)
       if ((R.sc > 0 && (R.scCar || R.scLead)) || R.scCar) {
         if (!scMesh) {
-          const sb = buildSafetyCarMesh(carL * 1.05);
+          const scLen = carL * (kind === 'kart' ? 0.90 : 1.02);
+          const sb = buildSafetyCarMesh(scLen);
           scMesh = sb.group || sb;
           scBeacon = sb.beacon || null;
           scFrontWheels = sb.frontWheels || [];

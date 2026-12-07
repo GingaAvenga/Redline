@@ -2056,10 +2056,19 @@ function scTick(R, act, h, ev) {
       for (const tr of R.trucks) tr.state = 'return';
       R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' });
     }
-  } else if (lead.p >= R.scEnd) {
-    R.sc = 0; R.scLead = null; R.scPhase = 'pit';
+  } else if (R.scPhase === 'in' && lead.p >= R.scEnd) {
+    R.scPhase = 'pitting';
     if (R.scCar) { R.scCar.pitting = true; R.scCar.pitDoneT = 0; }
-    ev.push({ type: 'scEnd' });
+  } else if (R.scPhase === 'pitting') {
+    const sc = R.scCar;
+    const sRel = sc ? ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5 : 0;
+    const offTrackIntoPit = !sc
+      || (G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS && Math.abs(sc.d) > G.hw * 0.95)
+      || (sc.pitDoneT > 22);
+    if (offTrackIntoPit) {
+      R.sc = 0; R.scLead = null; R.scPhase = '';
+      ev.push({ type: 'scEnd' });
+    }
   }
 }
 
