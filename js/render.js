@@ -540,7 +540,7 @@ export function makeView(cv) {
   function clearFxGroup() {
     for (const m of marks) fxGroup.remove(m.mesh);
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
-    for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
+    for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); if (p.glow) p.glow.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
     for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); rec.mesh.material.dispose(); rec.tex.dispose(); }
     spillMeshes.clear();
@@ -1040,29 +1040,7 @@ export function makeView(cv) {
     hg.restore();
   }
 
-  function draw(R, kind, floaters, dt = 0.016) {
-    fxT += dt;
-    if (R?.L) lastCarL = R.L;
-    if (calm) { shake = 0; flashT = 0; }
-    if (shake > 0) shake = Math.max(0, shake - dt * 22);
-    if (flashT > 0) flashT = Math.max(0, flashT - dt);
-
-    if (trackObj && trackObj.update) trackObj.update(fxT);
-    // Sync 3D gantry start lights with HUD start lights when counting down
-    if (trackObj && trackObj.setStartLights && ovLights) {
-      const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
-      trackObj.setStartLights(lit);
-    }
-    if (R && trackObj) {
-      const key = R.cars.map(c => c.c1 + c.c2).join('|');
-      if (key !== pitTeamKey && trackObj.setPitTeams) {
-        trackObj.setPitTeams(R.cars);
-        pitTeamKey = key;
-      }
-      if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
-    }
-
-    const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
+  function updateCameraAndShadows(R, tgt, dt) {
     if (cam.follow && tgt && G) {
       const wq = carWorldPose(tgt);
       const w = toWorld(wq.x, wq.y, tgt.s, tgt.d);
@@ -1248,11 +1226,14 @@ export function makeView(cv) {
     // Projected screen length of a car to decide overview dot assist
     const carScreenPx = carL * (H / (halfH * 2));
     const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
+    return { targetX, targetZ, halfW, halfH, carL, useDotAssist };
+  }
 
-    if (R && G) {
-      if (carKind !== kind) { clearCars(); carKind = kind; }
-      const u = G.hw, carW = R.W || R.L * 0.42;
-      const chance = rate => Math.random() < (1 - Math.exp(-rate * dt));
+  function syncVehicles(R, kind, carL, useDotAssist, dt) {
+    if (!R || !G) return;
+    if (carKind !== kind) { clearCars(); carKind = kind; }
+    const u = G.hw, carW = R.W || R.L * 0.42;
+    const chance = rate => Math.random() < (1 - Math.exp(-rate * dt));
 
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
@@ -1513,7 +1494,11 @@ export function makeView(cv) {
           tm.mesh.visible = false;
         }
       }
+  }
 
+  function updateSpillsAndFx(R, dt) {
+    if (!R || !G) return;
+    const carW = R.W || R.L * 0.42;
       // Sync dynamic dirt/gravel spill patches on track and carve clean lines where vehicles drive through
       const spills = R.spills || [];
       const activeSpillIds = new Set();
@@ -1718,23 +1703,9 @@ export function makeView(cv) {
         if (p.glow) p.glow.material.opacity = fade * 0.78;
         if (p.kind === 'smoke') p.mesh.scale.setScalar(p.s * (1 + p.t * 1.45));
       }
-    }
+  }
 
-    if (trackObj && trackObj.setOccluderView) {
-      const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
-      let fx = targetX, fy = 0, fz = targetZ;
-      if (focusCar && G) {
-        const wq = carWorldPose(focusCar);
-        const fw = toWorld(wq.x, wq.y, focusCar.s, focusCar.d);
-        fx = fw.x; fy = fw.y; fz = fw.z;
-      }
-      const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)
-        ? Math.min(Math.max(16 * scale, halfH * 0.36), 42 * scale)
-        : 0;
-      trackObj.setOccluderView(camMode, camOffset, fx, fy, fz, focusR);
-    }
-    renderer.render(scene, activeCamera);
-
+  function drawHudOverlay(R, tgt, floaters, targetX, targetZ, halfW, halfH, carL, useDotAssist) {
     // 2D HUD Overlay
     hg.setTransform(dpr, 0, 0, dpr, 0, 0);
     hg.clearRect(0, 0, W, H);
@@ -1893,6 +1864,50 @@ export function makeView(cv) {
       hg.fillStyle = `rgba(227,38,27,${(flashT / 0.35) * 0.22})`;
       hg.fillRect(0, 0, W, H);
     }
+  }
+
+  function draw(R, kind, floaters, dt = 0.016) {
+    fxT += dt;
+    if (R?.L) lastCarL = R.L;
+    if (calm) { shake = 0; flashT = 0; }
+    if (shake > 0) shake = Math.max(0, shake - dt * 22);
+    if (flashT > 0) flashT = Math.max(0, flashT - dt);
+
+    if (trackObj && trackObj.update) trackObj.update(fxT);
+    // Sync 3D gantry start lights with HUD start lights when counting down
+    if (trackObj && trackObj.setStartLights && ovLights) {
+      const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
+      trackObj.setStartLights(lit);
+    }
+    if (R && trackObj) {
+      const key = R.cars.map(c => c.c1 + c.c2).join('|');
+      if (key !== pitTeamKey && trackObj.setPitTeams) {
+        trackObj.setPitTeams(R.cars);
+        pitTeamKey = key;
+      }
+      if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
+    }
+
+    const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
+    const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    syncVehicles(R, kind, carL, useDotAssist, dt);
+    updateSpillsAndFx(R, dt);
+
+    if (trackObj && trackObj.setOccluderView) {
+      const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
+      let fx = targetX, fy = 0, fz = targetZ;
+      if (focusCar && G) {
+        const wq = carWorldPose(focusCar);
+        const fw = toWorld(wq.x, wq.y, focusCar.s, focusCar.d);
+        fx = fw.x; fy = fw.y; fz = fw.z;
+      }
+      const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)
+        ? Math.min(Math.max(16 * scale, halfH * 0.36), 42 * scale)
+        : 0;
+      trackObj.setOccluderView(camMode, camOffset, fx, fy, fz, focusR);
+    }
+    renderer.render(scene, activeCamera);
+    drawHudOverlay(R, tgt, floaters, targetX, targetZ, halfW, halfH, carL, useDotAssist);
   }
 
   return {

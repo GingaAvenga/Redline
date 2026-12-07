@@ -109,6 +109,7 @@ function setAudioOn(on) {
 function setAcousticRays(on) {
   S.acousticRays = !!on;
   view.setAcousticOverlay(S.acousticRays);
+  audio.setDebugRays?.(S.acousticRays);
   $('rays-btn')?.setAttribute('aria-pressed', S.acousticRays);
   save();
 }
@@ -675,6 +676,7 @@ function syncControls() {
   $('audio-btn')?.setAttribute('aria-pressed', audioOn);
   $('rays-btn')?.setAttribute('aria-pressed', !!S.acousticRays);
   view.setAcousticOverlay(!!S.acousticRays);
+  audio.setDebugRays?.(!!S.acousticRays);
   document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
   updateStratSummary();
 }
@@ -839,8 +841,8 @@ function loop(now) {
   view.draw(drawR, tier().car, phase === 'replay' ? [] : floaters, rawDt);
   audio.update(drawR, tier(), view.getListener(), phase === 'replay' ? 'racing' : phase, lightT, phase === 'replay' ? replay.spd : effSpeed, rawDt);
   if (S.acousticRays) view.setAudioDebug(audio.getDebugState());
-  if (R) {
-    const tgt = R.cars[view.getCam().targetId] || R.cars[0];
+  if (drawR) {
+    const tgt = drawR.cars[view.getCam().targetId] || drawR.cars[0];
     const thr = Math.round((tgt.in?.thr || 0) * 100);
     const brk = Math.round((tgt.in?.brk || 0) * 100);
     const str = Math.round((50 + (tgt.in?.str || 0) * 44) * 10) / 10;

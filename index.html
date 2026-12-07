@@ -25,7 +25,7 @@ main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:
 .col{display:grid;gap:18px;align-content:start}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;aspect-ratio:16/9;min-height:min(64vh,620px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;width:100%;height:clamp(360px,60vh,660px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}

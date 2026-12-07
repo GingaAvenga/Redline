@@ -258,6 +258,7 @@ export function createAudioEngine() {
   let banksLoading = false;
   let banksLoaded = false;
   let enabled = false;
+  let debugRays = false;
   let volume = 0.7;
   let world = null;
   let mic = computeVirtualMic(null);
@@ -947,6 +948,11 @@ export function createAudioEngine() {
     const gridRev = phase === 'lights' ? clamp((lightT || 0) / 3.2, 0.05, 0.95) : 0;
 
     const audioActive = !!(enabled && ctx && ctx.state === 'running');
+    if (!audioActive && !debugRays) {
+      lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: lastDebug.focusDrivetrain, reverbMix: lastDebug.reverbMix, loadedBanks: Array.from(customBanks.keys()), rays: [] };
+      return;
+    }
+    if (!audioActive && !solveRays && lastDebug.rays.length) return;
     if (audioActive) {
       const now = ctx.currentTime;
       const lst = ctx.listener;
@@ -1254,6 +1260,7 @@ export function createAudioEngine() {
   return {
     setTrack,
     setEnabled,
+    setDebugRays: on => { debugRays = !!on; },
     setVolume,
     setSuspended,
     loadEngineBank,

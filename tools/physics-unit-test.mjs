@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
-import { newRace, grid, step, addSpill, querySpill } from '../js/sim.js';
+import { newRace, grid, step, addSpill, querySpill, deploySafetyCar } from '../js/sim.js';
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
@@ -925,6 +925,90 @@ test('50. Rebound damper symmetry, front-first brake balance, and kart tight-cor
     assert(sevPct < 3.0, `kart @ ${trk} severe off-track rate too high: ${sevPct.toFixed(2)}%`);
     assert.equal(walls, 0, `kart @ ${trk} should have 0 wall hits, got ${walls}`);
   }
+});
+
+test('51. Safety Car IRL pit-entry restart procedure on Spa', () => {
+  let seed = 101;
+  const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const st = playerStats(TIER.f4, {});
+  const drv = driverTraits(TIER.f4, st, 'Balanced', rng);
+  const ai = Array.from({ length: 7 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.f4, TRACKS.spa, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  for (let k = 0; k < 50; k++) step(R, 0.02, rng);
+  deploySafetyCar(R);
+  assert(R.sc > 0 && R.scCar, 'SC should deploy with a physical scCar');
+  // Mid-lap in 'in' phase: must NOT pit or end SC early
+  R.scPhase = 'in';
+  R.scInT = 3.0;
+  R.scCar.s = R.G.L * 0.45;
+  const mp = pose(R.G, R.scCar.s, 0);
+  R.scCar.x = mp.x; R.scCar.y = mp.y; R.scCar.theta = mp.a; R.scCar.d = 0;
+  for (let k = 0; k < 30; k++) step(R, 0.02, rng);
+  assert.equal(R.scPhase, 'in', 'SC must stay in phase mid-lap instead of pitting early');
+  // Move SC to pit-entry approach: must transition to pitting, peel into pit lane, and emit scEnd
+  const appS = ((R.G.pit.entryStartS - 60) % R.G.L + R.G.L) % R.G.L;
+  R.scCar.s = appS;
+  const ap = pose(R.G, appS, 0);
+  R.scCar.x = ap.x; R.scCar.y = ap.y; R.scCar.theta = ap.a; R.scCar.d = 0;
+  let sawPitting = false, sawScEnd = false;
+  for (let k = 0; k < 500; k++) {
+    const evs = step(R, 0.05, rng);
+    if (R.scPhase === 'pitting') sawPitting = true;
+    if (evs.some(e => e.type === 'scEnd')) { sawScEnd = true; break; }
+  }
+  assert(sawPitting, 'SC must enter pitting phase on pit-entry approach');
+  assert(sawScEnd && R.sc === 0, 'SC must emit scEnd once it peels into pit lane');
+});
+
+test('52. Tow truck physical hookup, non-colliding tow, and pit delivery without extra lap', () => {
+  let seed = 202;
+  const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const st = playerStats(TIER.f4, {});
+  const drv = driverTraits(TIER.f4, st, 'Balanced', rng);
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.f4, TRACKS.silverstone, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  // Place a wrecked car near the end of the lap so tow distance to pit entry is short
+  const wreck = R.cars[1];
+  const wreckS = ((R.G.pit.entryStartS - 180) % R.G.L + R.G.L) % R.G.L;
+  const wp = pose(R.G, wreckS, R.G.pitSide * R.G.hw * 0.7);
+  wreck.out = true; wreck.rec = 'wait'; wreck.s = wreckS; wreck.d = R.G.pitSide * R.G.hw * 0.7;
+  wreck.x = wp.x; wreck.y = wp.y; wreck.theta = wp.a; wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
+  deploySafetyCar(R);
+  let sawDispatch = false, sawTowed = false, sawDone = false, towedContacts = 0;
+  // Position truck close to wreck once dispatched so test finishes fast
+  for (let k = 0; k < 900; k++) {
+    const evs = step(R, 0.05, rng);
+    for (const e of evs) {
+      if (e.type === 'truckDispatch' && e.c === wreck) {
+        sawDispatch = true;
+        const tr = R.trucks[0];
+        if (tr) { tr.s = ((wreckS - 25) % R.G.L + R.G.L) % R.G.L; }
+      }
+      if (e.type === 'contact' && (e.a === wreck || e.b === wreck) && wreck.rec === 'towed') towedContacts++;
+    }
+    if (wreck.rec === 'towed') sawTowed = true;
+    if (wreck.rec === 'done') { sawDone = true; break; }
+  }
+  assert(sawDispatch, 'tow truck must dispatch for a waiting wreck');
+  assert(sawTowed, 'tow truck must hook and transition wreck to towed state');
+  assert.equal(towedContacts, 0, 'towed wreck must not collide with racing cars');
+  assert(sawDone && R.trucks.length === 0, 'tow truck must deliver wreck to pit and finish without looping an extra lap');
+});
+
+test('53. Replay start/finish wrap and angle interpolation math', () => {
+  const L = 5891;
+  const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+  const s0 = L - 6, s1 = 4, a = 0.5;
+  let ds = s1 - s0;
+  if (ds < -L * 0.5) ds += L; else if (ds > L * 0.5) ds -= L;
+  const sMid = ((s0 + ds * a) % L + L) % L;
+  assert(Math.abs(sMid - (L - 1)) < 1e-6, `expected sMid=${L - 1}, got ${sMid}`);
+  const angMid = (Math.PI - 0.1) + wrapAngDiff(Math.PI - 0.1, -Math.PI + 0.1) * 0.5;
+  assert(Math.abs(angMid - Math.PI) < 1e-6, `expected angle wrap across PI, got ${angMid}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

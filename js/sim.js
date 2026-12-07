@@ -9,14 +9,14 @@ import { CAR } from './data.js';
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const wrapA = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
 
-export const MODES = {
+const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
   normal:   { pace: 1,   wear: 1,   risk: 1 },
   push:     { pace: 1.03, wear: 1.7, risk: 1.9 },
 };
 const DURABILITY = { kart: .78, formula: .72, gp: .70, indy: .74, gt: 1.05, proto: .95, hyper: .95, stock: 1.35, truck: 1.40 };
 const modeAgg = c => Math.max(.1, Math.min(1, (c.drv?.aggression ?? .55) + (c.mode === 'push' ? .22 : c.mode === 'conserve' ? -.28 : 0)));
-export const tireLoss = w => .06 * w + .75 * Math.max(0, w - .65) ** 2;
+const tireLoss = w => .06 * w + .75 * Math.max(0, w - .65) ** 2;
 export const lapTime = (tier, track) => geo(track).T / (tier.vmax / 3.6);
 export const raceLaps = (tier, track) => Math.min(40, Math.max(3, Math.round(tier.dur * 3 / lapTime(tier, track))));
 
@@ -158,7 +158,7 @@ const crossedFrac = (prevF, curF, target) => prevF <= curF ? (prevF < target && 
 const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; }; // >0: a is physically ahead of b
 const sGapOf = (G, a, b) => { let ds = a.s - b.s; if (ds < -G.L * 0.5) ds += G.L; else if (ds > G.L * 0.5) ds -= G.L; return ds; };
 const onTrack = c => c.pitState === 'none' && !c.ghost && !c.out;
-const wreckOnTrack = (R, c) => c.out && c.rec !== 'done' && Math.abs(c.d) < R.G.hw + R.W;
+const wreckOnTrack = (R, c) => c.out && c.rec !== 'done' && c.rec !== 'towed' && Math.abs(c.d) < R.G.hw + R.W;
 const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
 const safeBrakeA = R => Math.max(4, (R.veh.mu0 || 1.2) * 9.81 * 0.6);
 function followBuf(R, c) {
@@ -314,7 +314,7 @@ function sub(R, h, rng, ev) {
   if (R.telemetry) recordTelemetry(R, act);
 }
 
-export function createTelemetry(carClass, veh) {
+function createTelemetry(carClass, veh) {
   return {
     carClass: carClass || 'unknown',
     peakAlphaDeg: +(veh?.alphaPeak ? veh.alphaPeak * 180 / Math.PI : 12).toFixed(2),
@@ -2105,7 +2105,6 @@ function trucksTick(R, h, rng, ev) {
   }
   const driveTruckTo = (tr, targetS, targetD, cruiseSpd, stopAtTarget) => {
     const fwdDs = ((targetS - tr.s) % G.L + G.L) % G.L;
-    const dist = stopAtTarget ? fwdDs : Math.min(fwdDs, G.L - fwdDs);
     const wantV = stopAtTarget ? Math.min(cruiseSpd, Math.max(2.5, Math.sqrt(2 * 6.5 * Math.max(0, fwdDs - 0.5)))) : cruiseSpd;
     const accel = wantV > tr.v ? 7.0 : -10.0;
     tr.v = clamp(tr.v + accel * h, 0, cruiseSpd);
@@ -2115,7 +2114,6 @@ function trucksTick(R, h, rng, ev) {
     tr.d += (targetD - tr.d) * Math.min(1, h * 2.4);
     const tp = pose(G, tr.s, tr.d);
     tr.x = tp.x; tr.y = tp.y; tr.theta = tp.a;
-    return dist;
   };
   for (let i = R.trucks.length - 1; i >= 0; i--) {
     const tr = R.trucks[i], tgt = R.cars[tr.targetCarId];
@@ -2150,10 +2148,14 @@ function trucksTick(R, h, rng, ev) {
       }
     } else if (tr.state === 'tow') {
       const sRel = ((((tr.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
-      const nearPit = G.pit && sRel >= G.pit.entryStartS - 25 && sRel <= G.pit.exitEndS;
-      const wantD = nearPit ? pitD : G.pitSide * (G.hw - R.W * 0.8);
+      const entryS = G.pit ? G.pit.entryStartS : -80;
+      const exitS = G.pit ? G.pit.exitEndS : 80;
+      const limEndS = G.pit ? (G.pit.limitEndS || 30) : 30;
+      const nearPit = G.pit && sRel >= entryS - 80 && sRel <= exitS;
+      const wantD = nearPit ? pitD : G.pitSide * (G.hw + R.W * 0.25);
       const towSpd = Math.min(18, maxSpd * 0.72);
-      driveTruckTo(tr, 0, wantD, towSpd, nearPit && sRel <= 4);
+      const pitTargetS = ((entryS + 15) % G.L + G.L) % G.L;
+      driveTruckTo(tr, nearPit ? pitTargetS : 0, wantD, towSpd, false);
       // Physically tow the wrecked car behind the truck on the tow strap
       const towS = ((tr.s - R.L * 1.18) % G.L + G.L) % G.L;
       const towD = tgt.d + (tr.d - tgt.d) * Math.min(1, h * 4.5);
@@ -2161,7 +2163,7 @@ function trucksTick(R, h, rng, ev) {
       tgt.s = towS; tgt.d = towD; tgt.x = cp.x; tgt.y = cp.y; tgt.theta = cp.a;
       tgt.v = tr.v; tgt.vx = Math.cos(cp.a) * tr.v; tgt.vy = Math.sin(cp.a) * tr.v;
       tgt.omega = 0; tgt.roll = 0; tgt.pitch = 0; tgt.z = 0;
-      if (nearPit && sRel >= -6 && sRel <= (G.pit.limitEndS || 30) && Math.abs(tr.d) > G.hw * 1.05) {
+      if (!G.pit || (nearPit && sRel >= entryS && sRel <= Math.max(limEndS, exitS - 10) && Math.abs(tr.d) > G.hw * 0.95)) {
         clearWreck(R, tgt);
         R.trucks.splice(i, 1);
       }

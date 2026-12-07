@@ -5,7 +5,7 @@
 const pct = x => (x >= 1 ? '+' : '') + ((x - 1) * 100).toFixed(1) + '%';
 
 // apply(stats, level) mutates stats; txt(level) describes the effect at that level
-export const NODE = {
+const NODE = {
   power:   { max: 6, c: 10, apply: (s, l) => { s.pace *= 1.006 ** l; },     txt: l => 'Pace ' + pct(1.006 ** l) },
   grip:    { max: 6, c: 12, apply: (s, l) => { s.grip *= 1.007 ** l; },     txt: l => 'Corner speed ' + pct(1.007 ** l) },
   top:     { max: 5, c: 14, apply: (s, l) => { s.top *= 1.0065 ** l; },     txt: l => 'Straight speed ' + pct(1.0065 ** l) },
@@ -33,7 +33,7 @@ const DRIVER = [['craft', 'Racecraft', 'Wheel-to-wheel judgement: braver, cleane
 const OPS = [['crew', 'Pit crew', 'Quicker stops.'], ['spons', 'Sponsors', 'More prize money per lap and per race.'], ['eng', 'Engineering', 'Data, simulator and reliability work: a little pace and far fewer breakdowns.']];
 const tree = (car, driver = DRIVER, ops = OPS) => ({ car, driver, ops });
 
-export const TREES = {
+const TREES = {
   kart: tree([['power', 'Engine tune', 'Jetting and clutch for a stronger motor.'], ['grip', 'Chassis setup', 'Axle stiffness and tire pressures for corner grip.'], ['top', 'Gearing and sprockets', 'Longer gearing for the straights.']],
     DRIVER, [['spons', 'Local sponsors', 'The hardware store and the pizza place.'], ['eng', 'Data logging', 'A lap timer, a spanner and someone who reads both: pace and reliability.']]),
   f4: tree([['power', 'Engine', 'Spec engine, perfectly prepared.'], ['grip', 'Mechanical grip', 'Dampers, springs and ride height.'], ['top', 'Low-drag setup', 'Trim the wings for the straights.']], DRIVER,

@@ -396,7 +396,7 @@ export function buildAcousticWorld(track, G) {
   return world;
 }
 
-export function sampleReverb(world, s) {
+function sampleReverb(world, s) {
   const st = world?.reverbStations;
   if (!st || !st.length) return { concrete: 0.15, forest: 0.15, open: 0.70, meanDist: 140 };
   const n = st.length;

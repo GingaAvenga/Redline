@@ -3,10 +3,10 @@
 import { treeFor } from './skills.js';
 
 // Prize share of the purse by finishing position; retirements get a token amount.
-export const POS_SHARE = [1, .72, .58, .48, .41, .35, .3, .26, .23, .2];
+const POS_SHARE = [1, .72, .58, .48, .41, .35, .3, .26, .23, .2];
 export const DNF_SHARE = .1;
-export const LAP_SHARE = .2; // spread across the laps you complete
-export const FASTEST_LAP_SHARE = .08; // bonus for the race's fastest lap, if you finish in the top 10
+const LAP_SHARE = .2; // spread across the laps you complete
+const FASTEST_LAP_SHARE = .08; // bonus for the race's fastest lap, if you finish in the top 10
 
 export const lapMoney = (tier, laps, mult) => tier.purse * LAP_SHARE / laps * mult;
 export const sectorMoney = (tier, laps, mult) => lapMoney(tier, laps, mult) / 3;
@@ -15,7 +15,7 @@ export const finishMoney = (tier, pos, out, mult) => tier.purse * (out ? DNF_SHA
 
 // Upgrade prices: each level costs LEVEL_GROWTH× the one before, scaled so the whole garage
 // adds up to the series budget. Prices are rounded to two significant figures.
-export const LEVEL_GROWTH = 1.6;
+const LEVEL_GROWTH = 1.6;
 const unitCache = {};
 function unit(tier) {
   if (unitCache[tier.id]) return unitCache[tier.id];

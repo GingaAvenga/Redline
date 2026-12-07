@@ -72,20 +72,20 @@ function makePaintMat(color) {
     clearcoat: 0.65,
     clearcoatRoughness: 0.18,
   });
-  mat.customProgramCacheKey = () => 'redline-cel-paint-v1';
+  mat.customProgramCacheKey = () => 'redline-cel-paint-v2';
   mat.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      `{
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+      {
         float dl = max(reflectedLight.directDiffuse.r, max(reflectedLight.directDiffuse.g, reflectedLight.directDiffuse.b));
         if (dl > 0.001) {
-          float cel = 0.20 + smoothstep(0.16, 0.30, dl) * 0.44 + smoothstep(0.56, 0.74, dl) * 0.36;
-          reflectedLight.directDiffuse *= mix(1.0, cel / dl, 0.38);
+          float cel = 0.22 + smoothstep(0.16, 0.30, dl) * 0.44 + smoothstep(0.56, 0.74, dl) * 0.34;
+          reflectedLight.directDiffuse *= mix(1.0, cel / dl, 0.36);
         }
         float rim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.2);
         reflectedLight.indirectSpecular += vec3(0.88, 0.94, 1.0) * rim * 0.13;
-      }
-      #include <opaque_fragment>`
+      }`
     );
   };
   return mat;
