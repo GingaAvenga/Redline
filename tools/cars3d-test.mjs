@@ -160,7 +160,18 @@ const THREE_MOCK = {
 
 // Load data + cars3d modules using the same __m wrapper approach as build-html.mjs
 function loadCarModules() {
-  const names = ['data', 'cars3d-geom', 'cars3d-openwheel', 'cars3d'];
+  const names = [
+    'data',
+    'cars3d-geom',
+    'cars3d-openwheel',
+    'cars3d-gt',
+    'cars3d-proto',
+    'cars3d-hyper',
+    'cars3d-stock',
+    'cars3d-truck',
+    'cars3d-service',
+    'cars3d',
+  ];
   const id = s => s.replace(/-/g, '_');
   const parts = ["'use strict';", 'const __m = {};'];
   for (const name of names) {
@@ -431,6 +442,21 @@ for (const [kind, expectedSlots, testSlot] of [
   assert.equal(rig.slots[testSlot].visible, false, `${kind} ${testSlot} hidden when slotDmg detached`);
   rig.updateRig({ v: 20, slotDmg: { [testSlot]: { intact: true, detached: false } } }, 0.016, 1, 4.6);
   assert.equal(rig.slots[testSlot].visible, true, `${kind} ${testSlot} restored when intact`);
+  if (kind !== 'kart') {
+    assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, `${kind} must expose camAnchors`);
+    assert.equal(typeof rig.setNumber, 'function', `${kind} must expose setNumber`);
+    assert.equal(typeof rig.setPart, 'function', `${kind} must expose setPart`);
+    rig.setNumber(42);
+    for (const slot of expectedSlots) {
+      assert.equal(rig.slots[slot].children.length, 1, `${kind} slot ${slot} must have 1 mounted child`);
+      assert.ok(rig.slots[slot].children[0].children.length > 0, `${kind} slot ${slot} must contain procedural geometry`);
+    }
+    const customPart = new Group();
+    customPart.name = 'customTestPart';
+    assert.equal(rig.setPart(testSlot, customPart), true, `${kind} setPart must accept custom Object3D`);
+    assert.equal(rig.slots[testSlot].children[0], customPart);
+    assert.equal(rig.setPart(testSlot, 'default'), true, `${kind} setPart must restore default`);
+  }
 }
 
 console.log('cars3d-test: all assertions passed');
