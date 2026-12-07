@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { TIER } from '../js/data.js';
+import { TIER, CAR_SHAPES } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
 import { newRace, grid, step, addSpill, querySpill, deploySafetyCar, retire } from '../js/sim.js';
@@ -333,7 +333,7 @@ test('23. Hard braking compresses front struts via inertial transfer; cornering 
 
 test('24. Front-to-rear wheel overlap ramps trailing.vz smoothly across >= 3 substeps, caps peak < 2.2m, and triggers bottomImp on slap-down', () => {
   const spec = buildSpec({ car: 'gp', vmax: 340 });
-  const lead = makeCar({ x: 3.4, y: 1.65, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, in: { thr: 0.3, brk: 0, str: 0 } });
+  const lead = makeCar({ x: 3.55, y: 1.55, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, in: { thr: 0.3, brk: 0, str: 0 } });
   const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 35, vy: 0, z: 0, vz: 0, in: { thr: 0.5, brk: 0, str: 0 } });
   let maxZ = 0;
   let vzAfterStep1 = 0;
@@ -1136,6 +1136,41 @@ test('56. Detached-wheel DNF always detaches a 3D corner & recovery truck recove
   assert(b.rec === 'done' || b.rec === 'towed', `grass wreck must be towed/cleared, got rec=${b.rec}`);
   assert(maxTruckBeta < 0.45, `recovery truck must not spin out on grass, got maxBeta=${maxTruckBeta.toFixed(2)}`);
   assert(maxTruckRoll < 0.28, `recovery truck must not nearly flip on grass, got maxRoll=${maxTruckRoll.toFixed(2)}`);
+});
+
+test('57. Slot-tagged CAR_SHAPES, collectCarContacts slot reporting, and per-slot damage penalties', () => {
+  const formulaSlots = new Set(CAR_SHAPES.formula.map(s => s.slot));
+  for (const s of ['engineCover', 'sidepods', 'monocoque', 'frontWing', 'rearWing', 'wheels']) {
+    assert(formulaSlots.has(s), `formula CAR_SHAPES missing slot ${s}`);
+  }
+  const formulaWheels = CAR_SHAPES.formula.filter(s => s.kind === 'wheel');
+  assert.equal(formulaWheels.length, 4, 'formula must have 4 wheel colliders');
+  assert(formulaWheels.every(w => w.shape === 'cylinder'), 'formula wheels must use cylinder shape');
+  const gtSlots = new Set(CAR_SHAPES.gt.map(s => s.slot));
+  for (const s of ['splitter', 'body', 'diffuser', 'rearWing']) {
+    assert(gtSlots.has(s), `gt CAR_SHAPES missing slot ${s}`);
+  }
+  const stockSlots = new Set(CAR_SHAPES.stock.map(s => s.slot));
+  for (const s of ['frontBumper', 'body', 'rearBumper', 'spoiler']) {
+    assert(stockSlots.has(s), `stock CAR_SHAPES missing slot ${s}`);
+  }
+  const kartSlots = new Set(CAR_SHAPES.kart.map(s => s.slot));
+  for (const s of ['chassis', 'bumpers', 'wheels']) {
+    assert(kartSlots.has(s), `kart CAR_SHAPES missing slot ${s}`);
+  }
+  assert(CAR_SHAPES.gt.every(s => s.kind !== 'wheel'), 'fendered gt must have no wheel shapes');
+
+  // collectCarContacts reports slotA/slotB and skips detached slots
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 12, vy: 0, kind: 'gt', L: 4.5, W: 1.9, m: 1250 });
+  const b = makeCar({ x: 3.8, y: 0, theta: 0, vx: 0, vy: 0, kind: 'gt', L: 4.5, W: 1.9, m: 1250 });
+  const contact = collectCarContacts(a, b, 2.25, 0.95, 1250, 1800, 1250, 1800, { carKind: 'gt' });
+  assert(contact && contact.points.length > 0, 'nose-to-tail GT contact must be detected');
+  assert(contact.slotA && contact.slotB, `expected slotA and slotB on contact, got ${contact.slotA}:${contact.slotB}`);
+
+  a.slotDmg = { [contact.slotA]: { intact: false, detached: true } };
+  const contactAfterDetach = collectCarContacts(a, b, 2.25, 0.95, 1250, 1800, 1250, 1800, { carKind: 'gt' });
+  assert(!contactAfterDetach || contactAfterDetach.slotA !== contact.slotA,
+    `detached ${contact.slotA} must be skipped by collectCarContacts`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

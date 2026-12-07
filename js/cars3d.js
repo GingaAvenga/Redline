@@ -6,11 +6,54 @@ import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, createOpenWheelRi
 
 export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry };
 
+export const CLOSED_AERO_SLOTS = ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels'];
+export const OVAL_SLOTS = ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels'];
+export const KART_SLOTS = ['chassis', 'bumpers', 'wheels'];
+
+function registerClassFamilyDefaults() {
+  const families = [
+    [['gt', 'proto', 'hyper'], CLOSED_AERO_SLOTS],
+    [['stock', 'truck'], OVAL_SLOTS],
+    [['kart'], KART_SLOTS],
+  ];
+  for (const [kinds, slots] of families) {
+    for (const kind of kinds) {
+      for (const slot of slots) {
+        if (!CAR_PART_REGISTRY[kind]?.[slot]?.default) {
+          registerCarPart(kind, slot, 'default', () => new THREE.Group());
+        }
+      }
+    }
+  }
+}
+registerClassFamilyDefaults();
+
+function createSlotAnchors(group, slotNames) {
+  const slots = {};
+  for (const slotName of slotNames) {
+    const anchor = new THREE.Group();
+    anchor.name = 'slot:' + slotName;
+    group.add(anchor);
+    slots[slotName] = anchor;
+  }
+  return slots;
+}
+
+function applySlotDamageVisibility(slots, slotDmg) {
+  if (!slots) return;
+  for (const [slotName, anchor] of Object.entries(slots)) {
+    const dmg = slotDmg?.[slotName];
+    const hidden = !!(dmg && (dmg.detached === true || dmg.intact === false));
+    anchor.visible = !hidden;
+  }
+}
+
 /* ---------- High-Detail Procedural CIK Racing Kart ---------- */
 function createKartRig(L, W, c1, c2, opts = {}) {
   const assets = getSharedAssets();
   const mats = assets.mats;
   const group = new THREE.Group();
+  const slots = createSlotAnchors(group, KART_SLOTS);
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
   let numMat = makeNumberDecalMaterial(opts.num ?? 7, mat1.color);
@@ -24,7 +67,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   const zWheel = W * 0.405;
 
   // 1. Watertight 5-spoke kart slicks
-  const wh = addStandardWheels(group, xF, xR, zWheel, rF, rR, wF, wR, {
+  const wh = addStandardWheels(slots.wheels, xF, xR, zWheel, rF, rR, wF, wR, {
     spokes: 5,
     compound: 'gray',
     nutMat: mat2,
@@ -36,16 +79,16 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   const frameY = rF * 0.62;
   const tubeR = Math.max(0.003, L * 0.011);
   for (const sgn of [-1, 1]) {
-    addCyl(group, tubeR, tubeR, L * 0.70, 8, mats.titanium, -L * 0.01, frameY, sgn * W * 0.195, 0, 0, Math.PI / 2);
+    addCyl(slots.chassis, tubeR, tubeR, L * 0.70, 8, mats.titanium, -L * 0.01, frameY, sgn * W * 0.195, 0, 0, Math.PI / 2);
     // Side nerf bars protecting sidepods
-    addCyl(group, tubeR * 0.85, tubeR * 0.85, L * 0.34, 8, mats.titanium, -L * 0.02, frameY + L * 0.025, sgn * W * 0.34, 0, 0, Math.PI / 2);
+    addCyl(slots.chassis, tubeR * 0.85, tubeR * 0.85, L * 0.34, 8, mats.titanium, -L * 0.02, frameY + L * 0.025, sgn * W * 0.34, 0, 0, Math.PI / 2);
   }
-  addCyl(group, tubeR, tubeR, W * 0.52, 8, mats.titanium, xF, frameY, 0, Math.PI / 2, 0, 0);
-  addCyl(group, tubeR, tubeR, W * 0.44, 8, mats.titanium, -L * 0.18, frameY, 0, Math.PI / 2, 0, 0);
+  addCyl(slots.chassis, tubeR, tubeR, W * 0.52, 8, mats.titanium, xF, frameY, 0, Math.PI / 2, 0, 0);
+  addCyl(slots.chassis, tubeR, tubeR, W * 0.44, 8, mats.titanium, -L * 0.18, frameY, 0, Math.PI / 2, 0, 0);
   // Dark composite floor tray + aluminum heel rest + twin pedals
-  addBox(group, L * 0.58, L * 0.014, W * 0.36, mats.carbon, L * 0.04, frameY - L * 0.008, 0);
+  addBox(slots.chassis, L * 0.58, L * 0.014, W * 0.36, mats.carbon, L * 0.04, frameY - L * 0.008, 0);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.020, L * 0.048, W * 0.045, mats.titanium, L * 0.27, frameY + L * 0.032, sgn * W * 0.075, 0, 0, -0.25);
+    addBox(slots.chassis, L * 0.020, L * 0.048, W * 0.045, mats.titanium, L * 0.27, frameY + L * 0.032, sgn * W * 0.075, 0, 0, -0.25);
   }
 
   // 3. Sculpted CIK aerodynamic front nosecone fairing
@@ -54,8 +97,8 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     { x: L * 0.41, pts: makeFacetedRing(rF * 0.44, rF * 1.20, W * 0.31, W * 0.26, 0, 0.70, 0.05) },
     { x: L * 0.48, pts: makeFacetedRing(rF * 0.42, rF * 0.90, W * 0.26, W * 0.20, 0, 0.65, 0.04) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(noseStations), mat1)));
-  addBox(group, L * 0.14, L * 0.005, W * 0.10, mat2, L * 0.40, rF * 1.18, 0, 0, 0, -0.24);
+  slots.bumpers.add(setShadow(new THREE.Mesh(buildLoftedHull(noseStations), mat1)));
+  addBox(slots.bumpers, L * 0.14, L * 0.005, W * 0.10, mat2, L * 0.40, rF * 1.18, 0, 0, 0, -0.24);
 
   // 4. Angled Nassau panel (steering column fairing) + live number decal
   const nassauStations = [
@@ -85,9 +128,9 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   }
 
   // 6. Full-width CIK composite rear bumper + twin frame mounts
-  addBox(group, L * 0.065, L * 0.075, W * 0.90, mats.carbon, -L * 0.445, rR * 0.96, 0);
+  addBox(slots.bumpers, L * 0.065, L * 0.075, W * 0.90, mats.carbon, -L * 0.445, rR * 0.96, 0);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.12, L * 0.026, W * 0.04, mats.carbon, -L * 0.38, rR * 0.90, sgn * W * 0.21);
+    addBox(slots.bumpers, L * 0.12, L * 0.026, W * 0.04, mats.carbon, -L * 0.38, rR * 0.90, sgn * W * 0.21);
   }
 
   // 7. Exposed rear live axle, drive sprocket, rear brake rotor & red caliper
@@ -205,6 +248,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
+    applySlotDamageVisibility(slots, state?.slotDmg);
 
     swPivot.rotation.x = steer * 1.15;
     for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
@@ -241,6 +285,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     frontWheels,
     wheels: wheels.map(w => w.uprightGroup),
     camAnchors,
+    slots,
     setNumber,
     updateRig,
   };
@@ -261,6 +306,8 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const assets = getSharedAssets();
   const mats = assets.mats;
   const group = new THREE.Group();
+  const slotNames = (kind === 'stock' || kind === 'truck') ? OVAL_SLOTS : CLOSED_AERO_SLOTS;
+  const slots = createSlotAnchors(group, slotNames);
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
 
@@ -274,56 +321,57 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
 
   if (kind === 'proto' || kind === 'hyper') {
     const isHyper = kind === 'hyper';
-    const wh = addStandardWheels(group, L * 0.32, -L * 0.32, W * 0.41, rF, rR, wF * 0.9, wR * 0.9, {
+    const wh = addStandardWheels(slots.wheels, L * 0.32, -L * 0.32, W * 0.41, rF, rR, wF * 0.9, wR * 0.9, {
       spokes: 7,
       compound: 'white',
       nutMat: mat2,
     });
     wheels = wh.wheels;
     frontWheels = wh.frontWheels;
-    addBox(group, L * 0.94, L * 0.11, W * 0.94, mat1, 0, rF * 0.92, 0);
+    addBox(slots.body, L * 0.94, L * 0.11, W * 0.94, mat1, 0, rF * 0.92, 0);
     for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.28, L * 0.075, W * 0.27, mat2, L * 0.27, rF * 1.4, sgn * W * 0.33);
+      addBox(slots.body, L * 0.28, L * 0.075, W * 0.27, mat2, L * 0.27, rF * 1.4, sgn * W * 0.33);
     }
-    addBox(group, L * 0.42, L * 0.125, W * 0.44, mats.glass, 0, rF * 1.62, 0);
-    addBox(group, L * 0.34, L * 0.13, W * 0.045, mat2, -L * 0.27, rF * 1.72, 0);
-    addBox(group, L * 0.11, L * 0.028, W * (isHyper ? 0.92 : 0.86), mats.carbon, -L * 0.44, rF * 2.02, 0);
+    addBox(slots.cockpit, L * 0.42, L * 0.125, W * 0.44, mats.glass, 0, rF * 1.62, 0);
+    addBox(slots.body, L * 0.34, L * 0.13, W * 0.045, mat2, -L * 0.27, rF * 1.72, 0);
+    addBox(slots.rearWing, L * 0.11, L * 0.028, W * (isHyper ? 0.92 : 0.86), mats.carbon, -L * 0.44, rF * 2.02, 0);
     for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.11, L * 0.15, L * 0.02, mat2, -L * 0.44, rF * 1.56, sgn * W * 0.42);
+      addBox(slots.rearWing, L * 0.11, L * 0.15, L * 0.02, mat2, -L * 0.44, rF * 1.56, sgn * W * 0.42);
     }
   } else if (kind === 'truck') {
-    const wh = addStandardWheels(group, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, {
+    const wh = addStandardWheels(slots.wheels, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, {
       spokes: 6,
       compound: 'gray',
       nutMat: mat2,
     });
     wheels = wh.wheels;
     frontWheels = wh.frontWheels;
-    addBox(group, L * 0.94, L * 0.135, W * 0.92, mat1, 0, rF * 1.02, 0);
-    addBox(group, L * 0.36, L * 0.155, W * 0.78, mat1, L * 0.08, rF * 1.92, 0);
-    addBox(group, L * 0.28, L * 0.115, W * 0.75, mats.glass, L * 0.12, rF * 1.96, 0);
-    addBox(group, L * 0.38, L * 0.032, W * 0.84, mat2, -L * 0.27, rF * 1.55, 0);
-    addBox(group, L * 0.06, L * 0.08, W * 0.88, mat2, -L * 0.45, rF * 1.75, 0);
+    addBox(slots.body, L * 0.94, L * 0.135, W * 0.92, mat1, 0, rF * 1.02, 0);
+    addBox(slots.body, L * 0.36, L * 0.155, W * 0.78, mat1, L * 0.08, rF * 1.92, 0);
+    addBox(slots.body, L * 0.28, L * 0.115, W * 0.75, mats.glass, L * 0.12, rF * 1.96, 0);
+    addBox(slots.body, L * 0.38, L * 0.032, W * 0.84, mat2, -L * 0.27, rF * 1.55, 0);
+    addBox(slots.spoiler, L * 0.06, L * 0.08, W * 0.88, mat2, -L * 0.45, rF * 1.75, 0);
   } else {
     const isGT = kind === 'gt';
-    const wh = addStandardWheels(group, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, {
+    const wh = addStandardWheels(slots.wheels, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, {
       spokes: 6,
       compound: isGT ? 'white' : 'gray',
       nutMat: mat2,
     });
     wheels = wh.wheels;
     frontWheels = wh.frontWheels;
-    addBox(group, L * 0.94, L * 0.13, W * 0.92, mat1, 0, rF * 0.98, 0);
-    addBox(group, L * 0.92, L * 0.015, W * 0.18, mat2, 0, rF * 1.5, 0);
-    addBox(group, L * 0.44, L * 0.12, W * 0.74, mats.glass, -L * 0.03, rF * 1.78, 0);
-    addBox(group, L * 0.26, L * 0.038, W * 0.72, mat1, -L * 0.05, rF * 2.15, 0);
+    addBox(slots.body, L * 0.94, L * 0.13, W * 0.92, mat1, 0, rF * 0.98, 0);
+    addBox(slots.body, L * 0.92, L * 0.015, W * 0.18, mat2, 0, rF * 1.5, 0);
+    const cabSlot = isGT ? slots.cockpit : slots.body;
+    addBox(cabSlot, L * 0.44, L * 0.12, W * 0.74, mats.glass, -L * 0.03, rF * 1.78, 0);
+    addBox(cabSlot, L * 0.26, L * 0.038, W * 0.72, mat1, -L * 0.05, rF * 2.15, 0);
     if (isGT) {
-      addBox(group, L * 0.1, L * 0.028, W * 0.9, mats.carbon, -L * 0.44, rF * 1.98, 0);
+      addBox(slots.rearWing, L * 0.1, L * 0.028, W * 0.9, mats.carbon, -L * 0.44, rF * 1.98, 0);
       for (const sgn of [-1, 1]) {
-        addBox(group, L * 0.08, L * 0.13, L * 0.02, mats.carbon, -L * 0.43, rF * 1.58, sgn * W * 0.36);
+        addBox(slots.rearWing, L * 0.08, L * 0.13, L * 0.02, mats.carbon, -L * 0.43, rF * 1.58, sgn * W * 0.36);
       }
     } else {
-      addBox(group, L * 0.06, L * 0.07, W * 0.86, mat2, -L * 0.45, rF * 1.62, 0);
+      addBox(slots.spoiler, L * 0.06, L * 0.07, W * 0.86, mat2, -L * 0.45, rF * 1.62, 0);
     }
   }
 
@@ -346,7 +394,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const frontBumperPivot = new THREE.Group();
   frontBumperPivot.position.set(L * 0.475, rF * 0.56, 0);
   addBox(frontBumperPivot, L * 0.075, L * 0.032, W * 0.90, mats.carbon, 0, 0, 0);
-  group.add(frontBumperPivot);
+  (slots.splitter || slots.frontBumper).add(frontBumperPivot);
 
   // Body wear-and-tear scuff/soot overlays
   const baseColor1 = { r: mat1.color.r, g: mat1.color.g, b: mat1.color.b };
@@ -381,6 +429,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
+    applySlotDamageVisibility(slots, state?.slotDmg);
     const frontLoss = state?.frontAeroLoss || 0;
     const totalDmg = state?.damage || 0;
     const fire = state?.fire || 0;
@@ -443,6 +492,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     frontWheels,
     wheels: wheels.map(w => w.uprightGroup),
     frontBumperPivot,
+    slots,
     wearPatches,
     updateRig,
   };

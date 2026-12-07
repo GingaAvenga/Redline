@@ -614,15 +614,21 @@ export function trucksTick(R, h, rng, ev) {
         tr.in.rev = false;
       }
 
-      // Stuck recovery: reverse-and-realign cycle if blocked or pinned
-      if (vCap > 2.5 && (tr.v || 0) < 0.6) tr.stuckT = (tr.stuckT || 0) + h;
-      else tr.stuckT = Math.max(0, (tr.stuckT || 0) - h * 2);
-      if (tr.stuckT > 1.2 && tr.stuckT < 2.5) {
-        tr.in.rev = true; tr.in.thr = 0.45; tr.in.brk = 0;
-        tr.in.str = -Math.sign(tr.d || 1) * 0.7;
-      } else if (tr.stuckT >= 2.5) {
-        tr.stuckT = 0;
-        tr.stuckCycles = (tr.stuckCycles || 0) + 1;
+      // Stuck recovery: latched reverse-and-realign cycle if blocked or pinned against a wall
+      if ((tr.revT || 0) > 0) {
+        tr.revT = Math.max(0, tr.revT - h);
+        tr.in.rev = true; tr.in.thr = 0.5; tr.in.brk = 0;
+        // In reverse, steering toward yaw swings the nose back toward track heading
+        tr.in.str = Math.sign(tr.yaw || tr.d || 1) * 0.85;
+      } else {
+        const fwdV = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
+        if (vCap > 2.5 && fwdV < 0.6) tr.stuckT = (tr.stuckT || 0) + h;
+        else tr.stuckT = Math.max(0, (tr.stuckT || 0) - h * 2);
+        if (tr.stuckT > 1.0) {
+          tr.stuckT = 0;
+          tr.revT = 1.6;
+          tr.stuckCycles = (tr.stuckCycles || 0) + 1;
+        }
       }
     }
 
@@ -723,7 +729,7 @@ export function trucksTick(R, h, rng, ev) {
       const limEndS = G.pit ? (G.pit.limitEndS || 30) : 30;
       const nearPit = !!(G.pit && sRel >= entryS - 85 && sRel <= exitS);
       const wantD = G.pit
-        ? (nearPit ? pitD : G.pitSide * (G.hw + R.W * 0.2))
+        ? (nearPit ? pitD : G.pitSide * (G.hw * 0.72))
         : (G.pitSide * (G.hw + R.W * 1.35));
       const towSpd = Math.min(14, maxSpd * 0.78);
       const pitTargetS = ((entryS + 20) % G.L + G.L) % G.L;

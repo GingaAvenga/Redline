@@ -113,7 +113,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const inPitSpan = !!(G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS + 10);
     const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
     const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
-    const kerbAllow = G.hw - W * (R.street ? 0.28 : 0.36);
+    const kerbAllow = G.hw - W * (R.street ? 0.26 : 0.36);
     const pitCap = G.hw - W * 0.78;
     const hiBase = Math.min(baseLim, wPos, (inPitSpan && G.pitSide > 0) ? pitCap : Infinity);
     const loBase = Math.min(baseLim, wNeg, (inPitSpan && G.pitSide < 0) ? pitCap : Infinity);
@@ -814,6 +814,39 @@ function applyFrontImpactDamage(R, c, px, py, impNorm, ev) {
   }
 }
 
+// Track per-slot intact/detached state on aero & bumper slots and apply matching physics penalties.
+function applySlotImpactDamage(R, c, slot, px, py, impNorm, ev) {
+  if (!slot || !Number.isFinite(px) || !Number.isFinite(py)) return;
+  if (impNorm < R.veh.mass * 2.2) return;
+  if (!c.slotDmg) c.slotDmg = {};
+  if (c.slotDmg[slot]?.detached) return;
+
+  const isAeroOrBumper = slot === 'splitter' || slot === 'frontBumper' || slot === 'rearWing' ||
+    slot === 'spoiler' || slot === 'diffuser' || slot === 'rearBumper' || slot === 'bumpers';
+  const sev = impNorm / (R.veh.mass * 6 * (R.dur || 1));
+
+  if (isAeroOrBumper && impNorm >= R.veh.mass * 2.8 / (R.dur || 1)) {
+    c.slotDmg[slot] = { intact: false, detached: true };
+    if (slot === 'splitter' || slot === 'frontBumper') {
+      c.frontAeroLoss = clamp((c.frontAeroLoss || 0) + (slot === 'splitter' ? 0.35 : 0.12), 0, 0.65);
+      c.dragPen = clamp((c.dragPen || 0) + 0.08, 0, 0.5);
+    } else if (slot === 'rearWing' || slot === 'spoiler' || slot === 'diffuser') {
+      c.rearAeroLoss = clamp((c.rearAeroLoss || 0) + (slot === 'rearWing' ? 0.40 : slot === 'diffuser' ? 0.25 : 0.18), 0, 0.65);
+      c.dragPen = clamp((c.dragPen || 0) + 0.06, 0, 0.5);
+    } else if (slot === 'rearBumper') {
+      c.dragPen = clamp((c.dragPen || 0) + 0.07, 0, 0.5);
+    } else if (slot === 'bumpers') {
+      c.dragPen = clamp((c.dragPen || 0) + 0.06, 0, 0.5);
+      c.latGripPen = clamp((c.latGripPen || 0) + 0.05, 0, 0.25);
+    }
+    ev.push({ type: 'partBreak', part: slot, cornerIdx: -1, s: c.s, d: c.d, px, py, imp: clamp(sev, 0.1, 1), c });
+  } else if (slot === 'wheels') {
+    const sign = (c.steerBias || 0) >= 0 ? 1 : -1;
+    c.steerBias = clamp((c.steerBias || 0) + sign * 0.04, -0.14, 0.14);
+    c.latGripPen = clamp((c.latGripPen || 0) + 0.06, 0, 0.25);
+  }
+}
+
 function resolve(R, act, rng, ev) {
   const G = R.G;
   const halfL = R.L * 0.5, halfW = R.W * 0.5, mass = R.veh.mass, Iz = R.veh.Iz;
@@ -946,6 +979,8 @@ function resolve(R, act, rng, ev) {
         if (res.impNorm >= mass * 1.8) {
           applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
           applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
+          applySlotImpactDamage(R, x, res.slotA, res.px, res.py, res.impNorm, ev);
+          applySlotImpactDamage(R, y, res.slotB, res.px, res.py, res.impNorm, ev);
         }
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
@@ -960,6 +995,8 @@ function resolve(R, act, rng, ev) {
         y.damage = Math.min(0.14, y.damage + dmg);
         applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
         applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
+        applySlotImpactDamage(R, x, res.slotA, res.px, res.py, res.impNorm, ev);
+        applySlotImpactDamage(R, y, res.slotB, res.px, res.py, res.impNorm, ev);
         x.cool = y.cool = 6;
         ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
         if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub

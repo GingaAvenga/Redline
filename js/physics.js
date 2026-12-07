@@ -14,7 +14,7 @@ export const SURFACE = {
 
 export const VEH = {
   kart:    { openWheel: false, solidRearAxle: true, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.028, bumpK: 95000,  mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.77, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.25 },
+  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 95000,  cSusp: 5400, kArb: 40000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.85, aeroBal: 0.43, Crr: 0.015, relaxLen: 0.21 },
   gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.040, B: 12.5, C: 1.50, E: -0.35, rearGripBias: 1.10, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.28 },
   indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.28 },
   stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.75, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
@@ -109,6 +109,8 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
   if (c.rearAeroLoss === undefined) c.rearAeroLoss = 0;
   if (c.puncture === undefined) c.puncture = 0;
+  if (c.dragPen === undefined) c.dragPen = 0;
+  if (c.slotDmg === undefined) c.slotDmg = {};
 
   const inp = c.in || {};
   const thr = clamp(inp.thr || 0, 0, 1);
@@ -157,7 +159,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
 
   // Aerodynamics
-  const dragScale = env.dragScale ?? 1;
+  const dragScale = (env.dragScale ?? 1) * (1 + clamp(c.dragPen || 0, 0, 0.5));
   const downforceScale = env.downforceScale ?? 1;
   const powerScale = env.powerScale ?? env.driveScale ?? 1;
   const q = 0.5 * RHO * v * v;

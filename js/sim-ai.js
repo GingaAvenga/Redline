@@ -58,18 +58,19 @@ export function updateCornerAdapt(R, c) {
       const badCorner = c._binOff || c._binLocked || c._binPeakMiss > 0.75 || (c._binPeakSat > 0.93 && c._binPeakMiss > 0.40);
       if (badCorner) {
         const dv = clamp(
-          0.024 + Math.max(0, c._binPeakMiss - 0.5) * 0.020 + (c._binLocked ? 0.024 : 0) + (c._binOff ? 0.035 : 0),
-          0.024, 0.075
+          0.024 + Math.max(0, c._binPeakMiss - 0.5) * 0.022 + (c._binLocked ? 0.024 : 0) + (c._binOff ? 0.050 : 0),
+          0.024, 0.090
         ) * lr;
         c.adaptV[prev] = clamp(c.adaptV[prev] - dv, 0.82, 1.04);
         const entryBin = (prev - 1 + nBins) % nBins;
         c.adaptV[entryBin] = clamp(c.adaptV[entryBin] - dv * 0.55, 0.82, 1.04);
-        if (c._binTurnSign !== 0 && c._binPeakMiss > 0.50) {
-          c.adaptD[prev] = clamp(c.adaptD[prev] + c._binTurnSign * Math.min(0.28, c._binPeakMiss * 0.14) * lr, -0.85, 0.85);
+        if (c._binTurnSign !== 0 && (c._binPeakMiss > 0.45 || c._binOff)) {
+          const pull = Math.min(0.34, Math.max(c._binPeakMiss * 0.16, c._binOff ? 0.26 : 0)) * lr;
+          c.adaptD[prev] = clamp(c.adaptD[prev] + c._binTurnSign * pull, -0.90, 0.90);
         }
-      } else if (!c._binOff && !c._binLocked && c._binPeakMiss < 0.40 && c._binPeakSat < 0.82 && c._binPeakCn > 0.24) {
-        c.adaptV[prev] = clamp(c.adaptV[prev] + 0.010 * lr, 0.82, 1.04);
-        c.adaptD[prev] *= 0.90;
+      } else if (!c._binOff && !c._binLocked && c._binPeakMiss < 0.45 && c._binPeakSat < 0.85 && c._binPeakCn > 0.24) {
+        c.adaptV[prev] = clamp(c.adaptV[prev] + 0.014 * lr, 0.82, 1.04);
+        c.adaptD[prev] *= 0.92;
       }
     }
     c._binPeakMiss = 0; c._binPeakSat = 0; c._binPeakCn = 0;
@@ -155,17 +156,27 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   if (rng() < 0.25) c.strNoiseTgt = (rng() - 0.5) * 0.025 * (1 - (c.drv?.skill ?? 0.6) * 0.65);
   c.strNoise += (c.strNoiseTgt - c.strNoise) * 0.25;
 
+  const dmgRaw = clamp(
+    Math.max((c.puncture > 0 ? 0.65 : 0), (c.latGripPen || 0) * 1.4, Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) * 0.8),
+    0, 1
+  );
+  const dmgSev = dmgRaw > 0.28 ? dmgRaw : 0;
+  const dmgPaceScale = 1 - dmgSev * 0.14;
   const drvMargin = (c.mode === 'push' ? 1.005 : c.mode === 'conserve' ? 0.92 : 0.97)
-    * (c.diveT > 0 ? 1.035 : 1)
+    * (c.diveT > 0 && dmgSev < 0.25 ? 1.035 : 1)
+    * dmgPaceScale
     * (1 + (R.sc <= 0 && c.pitState === 'none' ? c.paceBias * (cn > 0.18 ? 1 : 0.25) : 0));
-  const muPlan = Math.max(0.35, pace.muScale * (c.offTrack ? 0.58 : 1) * (1 - (c.latGripPen || 0)) * (c.puncture > 0 ? 0.55 : 1));
+  const muPlan = Math.max(0.35, pace.muScale * (c.offTrack ? 0.58 : 1) * (1 - (c.latGripPen || 0)) * (c.puncture > 0 ? 0.52 : 1));
   const aeroMargin = (R.veh.ClA || 0) > 2.5 ? 0.93 : 1.0;
-  const dfPlan = Math.max(0.2, pace.downforceScale * aeroMargin * (1 - (c.frontAeroLoss || 0) * 0.45));
+  const aeroLoss = dmgSev > 0 ? Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) : (c.frontAeroLoss || 0);
+  const dfPlan = Math.max(0.2, pace.downforceScale * aeroMargin * (1 - aeroLoss * (dmgSev > 0 ? 0.55 : 0.45)));
   const nLook = Math.min(70, Math.floor(G.N * 0.4));
   const aeroK = (0.5 * 1.225 * (R.veh.ClA || 0) * dfPlan) / (R.veh.mass * 9.81);
   const dragK = (0.5 * 1.225 * (R.veh.CdA || 0) * pace.dragScale) / R.veh.mass;
-  const aMech = R.veh.maxBrakeG * 9.81 * 0.82;
-  const brkMargin = (c.mode === 'push' ? 0.96 : c.mode === 'conserve' ? 0.86 : 0.92) * (c.drv?.arch === 'Late Braker' ? 1.04 : 1);
+  const aMech = R.veh.maxBrakeG * 9.81 * 0.82 * (dmgSev > 0 ? (1 - (c.latGripPen || 0) * 0.5) * (c.puncture > 0 ? 0.62 : 1) : 1);
+  const brkMargin = (c.mode === 'push' ? 0.96 : c.mode === 'conserve' ? 0.86 : 0.92)
+    * (c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? 1.04 : 1)
+    * (1 - dmgSev * 0.18);
   let vPlan = vTerm * 1.15;
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
   const planTgt = clamp(lineAt(G, c.s) + (c.laneOffTgt || 0), -lim, lim);
@@ -331,11 +342,16 @@ export function planSpeed(R, c, act, pace, lim, rng) {
 export function steer(R, c) {
   const G = R.G;
   const lim = G.hw - R.W * 0.72;
-  const dDes = c.pitState === 'none' ? clampInside(R, c.s, c.tgtSmooth) : c.tgtSmooth;
+  const sense = c.sense;
+  let dDes = c.pitState === 'none' ? clampInside(R, c.s, c.tgtSmooth) : c.tgtSmooth;
+  if (c.pitState === 'none' && sense) {
+    dDes = clamp(dDes, sense.wallLo, sense.wallHi);
+  }
   const s0 = ((c.s % G.L) + G.L) % G.L;
   const u0 = s0 / G.ds, i0 = Math.floor(u0) % G.N, j0 = (i0 + 1) % G.N, f0 = u0 - Math.floor(u0);
   const lineNow = G.line[i0] + (G.line[j0] - G.line[i0]) * f0;
-  const kerbWeight = (R.sc <= 0 && !R.oval) ? (0.72 + 0.28 * modeAgg(c)) : 0;
+  const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
+  const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? (0.72 + 0.28 * modeAgg(c)) : 0;
   let lineD1AtS = kerbWeight > 0
     ? corridorD1At(R, c.s, kerbWeight)
     : (G.lineD1 ? (G.lineD1[i0] + (G.lineD1[j0] - G.lineD1[i0]) * f0) : 0);
@@ -351,14 +367,18 @@ export function steer(R, c) {
     dPrime = 0;
   } else {
     dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.34, 0.34);
-    const limHi = R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim;
-    const limLo = R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim;
+    const limHi = sense ? Math.min(sense.wallHi, R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim) : (R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim);
+    const limLo = sense ? Math.max(sense.wallLo, R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim) : (R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim);
     if (dDes >= limHi - 1e-4) dPrime = Math.min(0, dPrime);
     else if (dDes <= limLo + 1e-4) dPrime = Math.max(0, dPrime);
+    // Avoid sweeping into an occupied mirror blind spot
+    if (sense?.blindR && dPrime > 0) dPrime = Math.min(dPrime, 0.04);
+    if (sense?.blindL && dPrime < 0) dPrime = Math.max(dPrime, -0.04);
   }
   const psiC = G.ang[i0] + wrapA(G.ang[j0] - G.ang[i0]) * f0;
   const kC = R.kCenter[i0] + (R.kCenter[j0] - R.kCenter[i0]) * f0;
-  const sP = (((c.s + clamp(c.v * 0.105, 1.2, 9.0)) % G.L) + G.L) % G.L;
+  const lookAheadM = sense ? sense.lookDist : clamp(c.v * 0.105, 1.2, 9.0);
+  const sP = (((c.s + lookAheadM) % G.L) + G.L) % G.L;
   const uP = sP / G.ds, iP = Math.floor(uP) % G.N, jP = (iP + 1) % G.N, fP = uP - Math.floor(uP);
   const skArr = (kerbWeight > 0 && R.corridorSignedK) ? R.corridorSignedK : G.signedK;
   const kLine = skArr[iP] + (skArr[jP] - skArr[iP]) * fP;
@@ -390,9 +410,17 @@ export function steer(R, c) {
   const vEff = Math.max(c.v, 6.0);
   const kPsi = clamp((R.veh.wb * 6.5) / vEff, 0.45, 1.05);
   const maxCrossA = clamp(6.0 / Math.max(c.v, 10), 0.12, 0.36);
-  const psiEy = clamp(Math.atan2(ey, Math.max(5.0, c.v * 0.55)), -maxCrossA, maxCrossA);
-  const deltaTrack = deltaFF + kPsi * (ePsi + psiEy);
-  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + kBetaStr * betaClamped - kOmega * ((c.omega || 0) - omegaRef);
+  const psiEy = clamp(Math.atan2(ey, Math.max(4.5, c.v * 0.50)), -maxCrossA, maxCrossA);
+  // Subtle wall-proximity steering reflex when brushing the barrier margin
+  let wallSteer = 0;
+  if (c.pitState === 'none' && sense) {
+    if (c.d > sense.wallHi) wallSteer = -clamp((c.d - sense.wallHi) * 0.18, 0, 0.14);
+    else if (c.d < sense.wallLo) wallSteer = clamp((sense.wallLo - c.d) * 0.18, 0, 0.14);
+  }
+  const deltaTrack = deltaFF + kPsi * (ePsi + psiEy) + wallSteer;
+  // Compensate for bent suspension (steerBias) so a damaged car tracks straight instead of pulling into walls
+  const biasComp = (c.steerBias || 0) * 0.85;
+  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + kBetaStr * betaClamped - kOmega * ((c.omega || 0) - omegaRef) - biasComp;
   let strTgt = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
   const vSlipLo = Math.min(8, R.veh.vmax * 0.16);
   if (c.v > vSlipLo && c.pitState === 'none') {
@@ -660,16 +688,87 @@ export function recover(R, c, act, vd, rng, ev) {
 }
 
 
+// Unified spatial awareness: gaze lookahead, left/right mirrors, blind spots, and wall/kerb margins.
+export function perceive(R, c, act, lim) {
+  const G = R.G;
+  const cnNow = G.cn[c.segIdx];
+  const skill = c.drv?.skill ?? 0.6;
+  const agg = modeAgg(c);
+  // Dynamic gaze: look further through fast corners and straights, tighter in hairpins
+  const lookDist = clamp(c.v * (cnNow > 0.2 ? 0.135 : 0.11), 2.2, 12.5);
+  // Wall clearance: skilled/aggressive drivers brush closer to walls and kerbs on the limit
+  const wallMargin = clamp(0.24 + (1 - skill) * 0.24 - agg * 0.12, 0.12, 0.52);
+  const wPos = G.wallPos ? G.wallPos[c.segIdx] : R.wall;
+  const wNeg = G.wallNeg ? G.wallNeg[c.segIdx] : R.wall;
+  const wallHi = Math.max(lim * 0.5, wPos - R.W * 0.5 - wallMargin);
+  const wallLo = -Math.max(lim * 0.5, wNeg - R.W * 0.5 - wallMargin);
+
+  let blindL = false, blindR = false, mirrorL = null, mirrorR = null;
+  let blindLo = -Infinity, blindHi = Infinity, lapperSide = 0, mirrorThreat = false;
+  const besideGap = R.L * (R.sc > 0 ? 1.05 : (c.intent === 'SIDE_BY_SIDE' ? 1.12 : 0.97));
+  const sideMargin = R.openWheel ? R.W * 1.65 : R.W * 1.3;
+
+  for (const o of act) {
+    if (o === c) continue;
+    const g = gapOf(R, o, c);
+    if (g >= -besideGap || g < -R.L * 5.0) continue;
+    const dd = o.d - c.d;
+    const dvBack = o.v - c.v;
+    const ttcBack = dvBack > 0.4 ? (-g / dvBack) : 1e9;
+    const inBlind = (-g < R.L * 2.2) || ttcBack < 1.05;
+    if (o.p > c.p + 0.5 && -g < R.L * 4.5) {
+      lapperSide = dd >= 0 ? 1 : -1;
+    }
+    if (dd < -R.W * 0.35) {
+      if (!mirrorL || g > mirrorL.g) mirrorL = { o, g, ttc: ttcBack };
+      if (inBlind && Math.abs(dd) < R.W * 2.6) {
+        blindL = true;
+        blindLo = Math.max(blindLo, o.d + sideMargin * 0.92);
+      }
+    } else if (dd > R.W * 0.35) {
+      if (!mirrorR || g > mirrorR.g) mirrorR = { o, g, ttc: ttcBack };
+      if (inBlind && Math.abs(dd) < R.W * 2.6) {
+        blindR = true;
+        blindHi = Math.min(blindHi, o.d - sideMargin * 0.92);
+      }
+    }
+    if ((-g < R.L * 2.5 || ttcBack < 1.3) && o.p < c.p + 0.5) mirrorThreat = true;
+  }
+
+  const s = c.sense || (c.sense = {});
+  s.lookDist = lookDist;
+  s.wallLo = wallLo;
+  s.wallHi = wallHi;
+  s.blindL = blindL;
+  s.blindR = blindR;
+  s.blindLo = blindLo;
+  s.blindHi = blindHi;
+  s.mirrorL = mirrorL;
+  s.mirrorR = mirrorR;
+  s.lapperSide = lapperSide;
+  s.mirrorThreat = mirrorThreat;
+  s.splitAttn = false;
+  return s;
+}
+
 export function think(R, c, act, rng, lim) {
   const G = R.G;
+  const sense = perceive(R, c, act, lim);
   const baseLine = lineAt(G, c.s);
   const cnNow = G.cn[c.segIdx];
-  const kerbWeight = (R.sc <= 0 && !R.oval) ? (0.72 + 0.28 * modeAgg(c)) : 0;
+  const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
+  const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? (0.72 + 0.28 * modeAgg(c)) : 0;
   const smoothLine = kerbWeight > 0 ? corridorAt(R, c.s, kerbWeight) : baseLine;
   const adaptBias = (R.sc <= 0 && c.adaptD) ? adaptValAt(c.adaptD, G, c.s) : 0;
+  const segLo = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
+  const segHi = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
   let wantD = R.sc > 0
     ? baseLine
-    : smoothLine + adaptBias + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.22 : 0.04) + c.wanderD * (cnNow > 0.2 ? 0.45 : 0.06);
+    : clamp(
+        smoothLine + adaptBias + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.12 : 0.03) + c.wanderD * (cnNow > 0.2 ? 0.22 : 0.04),
+        segLo,
+        segHi
+      );
   if (R.sc <= 0 && cnNow < 0.15) {
     wantD = clamp(wantD, -lim * 0.90, lim * 0.90);
     const spAhead = querySpill(R, c.s + R.L * 3, wantD);
@@ -696,21 +795,26 @@ export function think(R, c, act, rng, lim) {
     if (g > 0 && g < wreckScan && g < hg) { haz = o; hg = g; }
   }
   c.ahead = A; c.aheadGap = ag;
+  if (sense.mirrorThreat) c.threat = true;
+  sense.splitAttn = !!(A && (sense.blindL || sense.blindR || sense.mirrorThreat));
   const agg = modeAgg(c);
   const pat = c.drv?.patience ?? .6;
   let apex = 0, best = .2;
   for (let k = 1; k <= 9; k++) { const s = c.s + R.L * k, j = idx(G, s); if (G.cn[j] > best) { best = G.cn[j]; apex = lineAt(G, s); } }
   if (!c.threat || best <= .15) c.defMoved = false;
 
-  // Sudden-event reaction buffer (120-250ms scaled by skill)
+  // Sudden-event reaction buffer (120-250ms scaled by skill, +lag when attention is split)
   const sudden = haz || (A && (A.lockT > 0 || A.intent === 'DEFENDING'));
   if (sudden && c.intent !== 'AVOIDING' && c.reactT <= 0) {
-    c.reactT = 0.25 - 0.13 * (c.drv?.skill ?? .6);
+    const splitLag = sense.splitAttn ? (0.09 - 0.05 * (c.drv?.skill ?? .6)) : 0;
+    c.reactT = 0.25 - 0.13 * (c.drv?.skill ?? .6) + splitLag;
   }
 
-  // Check lateral overlap (SIDE_BY_SIDE) + 2D time-to-collision (TTC) avoidance
-  let lo = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
-  let hi = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
+  // Check lateral overlap (SIDE_BY_SIDE) + 2D time-to-collision (TTC) avoidance + wall/blind-spot bounds
+  let lo = Math.max(sense.wallLo, R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim);
+  let hi = Math.min(sense.wallHi, R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim);
+  if (sense.blindL) { const bLo = Math.max(lo, Math.min(c.d, sense.blindLo)); if (bLo <= hi) lo = bLo; }
+  if (sense.blindR) { const bHi = Math.min(hi, Math.max(c.d, sense.blindHi)); if (bHi >= lo) hi = bHi; }
   let beside = false;
   const sideMargin = R.openWheel ? R.W * 1.65 : R.W * 1.3;
   const angC = G.ang[c.segIdx];
@@ -779,7 +883,8 @@ export function think(R, c, act, rng, lim) {
     c.intent = 'SIDE_BY_SIDE';
     c.intentT = 0.28;
   } else if (lapper && R.sc <= 0) {
-    wantD = (baseLine > 0 ? -1 : 1) * lim * .9; // blue flag: move off the line
+    const yieldSign = sense.lapperSide ? -sense.lapperSide : (baseLine > 0 ? -1 : 1);
+    wantD = yieldSign * lim * .9; // blue flag: yield away from the approaching lapper
     c.intent = 'CLEAN_AIR';
   } else if (R.sc > 0) {
     c.intent = 'CLEAN_AIR'; // no overtaking under the safety car

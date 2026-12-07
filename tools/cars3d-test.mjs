@@ -182,6 +182,9 @@ function loadCarModules() {
 
 const {
   OPEN_WHEEL_SLOTS,
+  CLOSED_AERO_SLOTS,
+  OVAL_SLOTS,
+  KART_SLOTS,
   CAR_PART_REGISTRY,
   registerCarPart,
   buildLoftedHull,
@@ -403,6 +406,31 @@ for (const kind of ['wing', 'endplate', 'wishbone', 'wheel', 'body', 'carbon', '
   const g2 = buildDebrisGeometry(kind);
   assert.ok(g1 && g1 === g2, `debris geometry '${kind}' must be cached`);
   assert.equal(g1.userData?.shared, true, `debris geometry '${kind}' must be marked shared`);
+}
+
+// 7. Verify class-family slot sets, registry entries, and per-slot damage visibility
+assert.deepEqual(CLOSED_AERO_SLOTS, ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels']);
+assert.deepEqual(OVAL_SLOTS, ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels']);
+assert.deepEqual(KART_SLOTS, ['chassis', 'bumpers', 'wheels']);
+
+for (const [kind, expectedSlots, testSlot] of [
+  ['gt', CLOSED_AERO_SLOTS, 'splitter'],
+  ['proto', CLOSED_AERO_SLOTS, 'rearWing'],
+  ['hyper', CLOSED_AERO_SLOTS, 'diffuser'],
+  ['stock', OVAL_SLOTS, 'frontBumper'],
+  ['truck', OVAL_SLOTS, 'rearBumper'],
+  ['kart', KART_SLOTS, 'bumpers'],
+]) {
+  const rig = buildCarMesh(kind, 4.6, '#2266cc', '#ffffff');
+  for (const slot of expectedSlots) {
+    assert.ok(rig.slots[slot], `${kind} missing slot ${slot}`);
+    assert.ok(CAR_PART_REGISTRY[kind][slot]?.default, `${kind} registry missing default for ${slot}`);
+  }
+  assert.equal(rig.slots[testSlot].visible, true, `${kind} ${testSlot} initially visible`);
+  rig.updateRig({ v: 20, slotDmg: { [testSlot]: { intact: false, detached: true } } }, 0.016, 1, 4.6);
+  assert.equal(rig.slots[testSlot].visible, false, `${kind} ${testSlot} hidden when slotDmg detached`);
+  rig.updateRig({ v: 20, slotDmg: { [testSlot]: { intact: true, detached: false } } }, 0.016, 1, 4.6);
+  assert.equal(rig.slots[testSlot].visible, true, `${kind} ${testSlot} restored when intact`);
 }
 
 console.log('cars3d-test: all assertions passed');
