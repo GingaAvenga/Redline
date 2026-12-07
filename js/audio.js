@@ -207,6 +207,46 @@ function createVenueIR(ctx, kind) {
   return buf;
 }
 
+export function computeBankMix(zones, rpm, load, dtState = null) {
+  const n = Array.isArray(zones) ? zones.length : 0;
+  if (!n) return [];
+  const r = Math.max(200, Number.isFinite(rpm) ? rpm : zones[0].rpm || 2000);
+  const l = clamp(Number.isFinite(load) ? load : 0, 0, 1);
+  const cut = dtState?.shiftCutT > 0 ? 0.16 : (dtState?.limiter > 0.5 && (r % 120) < 48 ? 0.45 : 1.0);
+  const onBase = l <= 0 ? 0 : (l >= 1 ? 1 : Math.sin(l * Math.PI * 0.5)) * cut * 0.72;
+  const offBase = l >= 1 ? 0 : (l <= 0 ? 1 : Math.cos(l * Math.PI * 0.5)) * cut * 0.52;
+
+  let i0 = 0, i1 = 0, w0 = 1, w1 = 0;
+  if (n > 1) {
+    if (r <= zones[0].rpm) {
+      i0 = i1 = 0;
+    } else if (r >= zones[n - 1].rpm) {
+      i0 = i1 = n - 1;
+    } else {
+      for (let i = 0; i < n - 1; i++) {
+        if (r <= zones[i + 1].rpm) {
+          i0 = i;
+          i1 = i + 1;
+          const span = Math.max(1, zones[i1].rpm - zones[i0].rpm);
+          const t = clamp((r - zones[i0].rpm) / span, 0, 1);
+          w0 = Math.cos(t * Math.PI * 0.5);
+          w1 = Math.sin(t * Math.PI * 0.5);
+          break;
+        }
+      }
+    }
+  }
+
+  return zones.map((z, i) => {
+    const w = i === i0 ? (i0 === i1 ? 1 : w0) : i === i1 ? w1 : 0;
+    return {
+      rate: clamp(r / Math.max(200, z.rpm || 6000), 0.35, 3.2),
+      onGain: onBase * w,
+      offGain: offBase * w,
+    };
+  });
+}
+
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
@@ -215,6 +255,8 @@ export function createAudioEngine() {
   let revBuses = null;
   let workletReady = false;
   let workletLoading = false;
+  let banksLoading = false;
+  let banksLoaded = false;
   let enabled = false;
   let volume = 0.7;
   let world = null;
@@ -234,8 +276,65 @@ export function createAudioEngine() {
     focusCarId: 0,
     focusDrivetrain: null,
     reverbMix: { concrete: 0, forest: 0, open: 1 },
+    loadedBanks: [],
     rays: [],
   };
+
+  function normalizeBank(bank) {
+    if (!bank) return null;
+    if (Array.isArray(bank.zones) && bank.zones.length) {
+      const zones = bank.zones
+        .filter(z => z && (z.onLoad || z.offLoad))
+        .map(z => ({ rpm: Number(z.rpm) || 6000, onLoad: z.onLoad || z.offLoad, offLoad: z.offLoad || z.onLoad }))
+        .sort((a, b) => a.rpm - b.rpm);
+      return zones.length ? { zones } : null;
+    }
+    if (bank.onLoad || bank.offLoad) {
+      return { zones: [{ rpm: Number(bank.baseRpm) || 6000, onLoad: bank.onLoad || bank.offLoad, offLoad: bank.offLoad || bank.onLoad }] };
+    }
+    return null;
+  }
+
+  async function loadBuiltInBanks() {
+    if (!ctx || banksLoading || banksLoaded) return;
+    banksLoading = true;
+    try {
+      const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
+      let manifest = embedded?.manifest || null;
+      if (!manifest && typeof fetch === 'function') {
+        const res = await fetch('./assets/audio/manifest.json');
+        if (!res.ok) return;
+        manifest = await res.json();
+      }
+      if (!manifest?.families) return;
+
+      const getWavBytes = async rel => {
+        if (embedded?.getWavBuffer) return await embedded.getWavBuffer(rel);
+        const r = await fetch(`./assets/audio/${rel}`);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return await r.arrayBuffer();
+      };
+
+      const families = Object.values(manifest.families);
+      await Promise.all(families.map(async fam => {
+        if (!Array.isArray(fam?.zones) || !Array.isArray(fam?.tiers)) return;
+        const decodedZones = await Promise.all(fam.zones.map(async z => {
+          const [offAb, onAb] = await Promise.all([getWavBytes(z.off), getWavBytes(z.on)]);
+          const [offLoad, onLoad] = await Promise.all([
+            ctx.decodeAudioData(offAb.slice(0)),
+            ctx.decodeAudioData(onAb.slice(0)),
+          ]);
+          return { rpm: z.rpm, offLoad, onLoad };
+        }));
+        for (const tierId of fam.tiers) loadEngineBank(tierId, { zones: decodedZones });
+      }));
+      banksLoaded = true;
+    } catch {
+      // Missing WAVs or offline unbundled file:// keeps CombustionProcessor active
+    } finally {
+      banksLoading = false;
+    }
+  }
 
   function connectOptionalBridge() {
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
@@ -302,6 +401,7 @@ export function createAudioEngine() {
           workletLoading = false;
         }
       }
+      loadBuiltInBanks();
       connectOptionalBridge();
     }
     if (ctx.state === 'suspended' && enabled) {
@@ -344,23 +444,28 @@ export function createAudioEngine() {
   }
 
   function createBankSource(dryMix, bank) {
-    const onSrc = ctx.createBufferSource();
-    const offSrc = ctx.createBufferSource();
-    onSrc.buffer = bank.onLoad;
-    offSrc.buffer = bank.offLoad || bank.onLoad;
-    onSrc.loop = true;
-    offSrc.loop = true;
-    const onGain = ctx.createGain();
-    const offGain = ctx.createGain();
-    onGain.gain.value = 0.5;
-    offGain.gain.value = 0.5;
-    onSrc.connect(onGain);
-    offSrc.connect(offGain);
-    onGain.connect(dryMix);
-    offGain.connect(dryMix);
-    onSrc.start();
-    offSrc.start();
-    return { kind: 'bank', onSrc, offSrc, onGain, offGain, baseRpm: bank.baseRpm || 6000 };
+    const phaseBase = Math.random();
+    const zones = bank.zones.map((z, idx) => {
+      const onSrc = ctx.createBufferSource();
+      const offSrc = ctx.createBufferSource();
+      onSrc.buffer = z.onLoad;
+      offSrc.buffer = z.offLoad;
+      onSrc.loop = true;
+      offSrc.loop = true;
+      const onGain = ctx.createGain();
+      const offGain = ctx.createGain();
+      onGain.gain.value = 0;
+      offGain.gain.value = 0;
+      onSrc.connect(onGain);
+      offSrc.connect(offGain);
+      onGain.connect(dryMix);
+      offGain.connect(dryMix);
+      const frac = (phaseBase + idx * 0.31) % 1;
+      onSrc.start(0, frac * Math.max(0.01, z.onLoad.duration));
+      offSrc.start(0, frac * Math.max(0.01, z.offLoad.duration));
+      return { rpm: z.rpm, onSrc, offSrc, onGain, offGain };
+    });
+    return { kind: 'bank', zones };
   }
 
   function disposeSource(src) {
@@ -368,7 +473,12 @@ export function createAudioEngine() {
     try {
       if (src.kind === 'worklet') src.node.disconnect();
       else if (src.kind === 'osc') { src.osc1.stop(); src.osc2.stop(); src.osc1.disconnect(); src.osc2.disconnect(); src.gain.disconnect(); }
-      else if (src.kind === 'bank') { src.onSrc.stop(); src.offSrc.stop(); src.onGain.disconnect(); src.offGain.disconnect(); }
+      else if (src.kind === 'bank') {
+        for (const z of src.zones) {
+          z.onSrc.stop(); z.offSrc.stop();
+          z.onGain.disconnect(); z.offGain.disconnect();
+        }
+      }
     } catch { }
   }
 
@@ -548,9 +658,18 @@ export function createAudioEngine() {
   }
 
   function loadEngineBank(tierId, bank) {
-    if (!tierId || !bank || !bank.onLoad) return;
-    customBanks.set(tierId, bank);
-    clearVoices();
+    const norm = normalizeBank(bank);
+    if (!tierId || !norm) return false;
+    customBanks.set(tierId, norm);
+    lastDebug.loadedBanks = Array.from(customBanks.keys());
+    if (ctx) {
+      for (const v of voices.values()) {
+        if (v.drivetrain.tierId !== tierId) continue;
+        disposeSource(v.src);
+        v.src = createBankSource(v.dryMix, norm);
+      }
+    }
+    return true;
   }
 
   function setPannerPos(panner, x, y, z, now) {
@@ -621,7 +740,7 @@ export function createAudioEngine() {
 
     // Even when muted, keep debug state and virtual drivetrain updated for the focus car if requested
     if (!R || !R.cars || !R.cars.length || !tier) {
-      lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: null, reverbMix: { concrete: 0, forest: 0, open: 1 }, rays: [] };
+      lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: null, reverbMix: { concrete: 0, forest: 0, open: 1 }, loadedBanks: Array.from(customBanks.keys()), rays: [] };
       return;
     }
 
@@ -741,11 +860,15 @@ export function createAudioEngine() {
           safeSet(v.src.filter.frequency, prof.exhaustHz * (1 + dtState.load * 1.8), now, 0.03);
           safeSet(v.src.gain.gain, dtState.running ? (0.14 + dtState.load * 0.22) : 0, now, 0.03);
         } else if (v.src.kind === 'bank') {
-          const ratio = clamp(dtState.rpm / v.src.baseRpm, 0.25, 2.5);
-          safeSet(v.src.onSrc.playbackRate, ratio, now, 0.03);
-          safeSet(v.src.offSrc.playbackRate, ratio, now, 0.03);
-          safeSet(v.src.onGain.gain, dtState.running ? dtState.load : 0, now, 0.03);
-          safeSet(v.src.offGain.gain, dtState.running ? (1 - dtState.load) * 0.7 : 0, now, 0.03);
+          const mix = computeBankMix(v.src.zones, dtState.rpm, dtState.load, dtState);
+          for (let zi = 0; zi < v.src.zones.length; zi++) {
+            const zn = v.src.zones[zi];
+            const m = mix[zi];
+            safeSet(zn.onSrc.playbackRate, m.rate, now, 0.03);
+            safeSet(zn.offSrc.playbackRate, m.rate, now, 0.03);
+            safeSet(zn.onGain.gain, dtState.running ? m.onGain : 0, now, 0.03);
+            safeSet(zn.offGain.gain, dtState.running ? m.offGain : 0, now, 0.03);
+          }
         }
 
         // Tire scrub & surface rumble
@@ -892,6 +1015,7 @@ export function createAudioEngine() {
       focusCarId,
       focusDrivetrain: focusDt,
       reverbMix: revW > 0 ? { concrete: sumC / revW, forest: sumF / revW, open: sumO / revW } : { concrete: 0, forest: 0, open: 1 },
+      loadedBanks: Array.from(customBanks.keys()),
       rays: raysOut,
     };
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import * as osmData from '../js/osm-data.js';
 
@@ -9,6 +9,35 @@ const MODULES = [
   'track3d-math', 'models3d', 'render', 'main',
 ];
 const modId = s => s.replace(/-/g, '_');
+
+function bundleAudioBanks() {
+  const manifestUrl = new URL('../assets/audio/manifest.json', import.meta.url);
+  if (!existsSync(manifestUrl)) return '';
+  const rawManifest = JSON.parse(readFileSync(manifestUrl, 'utf8'));
+  const slimFamilies = {};
+  const chunks = [];
+  const index = {};
+  let offset = 0;
+
+  for (const [famId, fam] of Object.entries(rawManifest.families || {})) {
+    const zones = [];
+    for (const z of fam.zones || []) {
+      zones.push({ rpm: z.rpm, off: z.off, on: z.on });
+      for (const rel of [z.off, z.on]) {
+        if (!rel || index[rel]) continue;
+        const wav = readFileSync(new URL(`../assets/audio/${rel}`, import.meta.url));
+        index[rel] = [offset, wav.length];
+        chunks.push(wav);
+        offset += wav.length;
+      }
+    }
+    slimFamilies[famId] = { tiers: fam.tiers || [], zones };
+  }
+
+  const b64 = gzipSync(Buffer.concat(chunks), { level: 9 }).toString('base64');
+  const slimManifest = { version: rawManifest.version || 1, sampleRate: rawManifest.sampleRate || 24000, families: slimFamilies };
+  return `globalThis.__REDLINE_ENGINE_BANKS__ = (() => {\n  const manifest = ${JSON.stringify(slimManifest)};\n  const index = ${JSON.stringify(index)};\n  let bufP = null;\n  const loadBuf = () => (bufP ||= (async () => {\n    const s = atob('${b64}'), u = new Uint8Array(s.length);\n    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);\n    return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();\n  })());\n  return {\n    manifest,\n    async getWavBuffer(rel) {\n      const e = index[rel];\n      if (!e) return null;\n      return (await loadBuf()).slice(e[0], e[0] + e[1]);\n    },\n  };\n})();`;
+}
 
 function bundleModule(name) {
   if (name === 'osm-data') {
@@ -52,10 +81,12 @@ function bundleModule(name) {
 }
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const audioChunk = bundleAudioBanks();
 const body = [
   '(async () => {',
   "'use strict';",
   'const __m = {};',
+  ...(audioChunk ? [audioChunk] : []),
   ...MODULES.map(bundleModule),
   '})();',
 ].join('\n');

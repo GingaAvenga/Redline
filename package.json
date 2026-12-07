@@ -19,6 +19,7 @@
     "geo:test": "node tools/geometry-scale-test.mjs",
     "pacing:test": "node tools/pacing-test.mjs",
     "acoustics:test": "node tools/acoustics-test.mjs",
+    "bake:audio": "python -u tools/bake-engine-wavs.py",
     "build": "node tools/build-html.mjs"
   }
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo } from '../js/geometry.js';
@@ -10,6 +11,7 @@ import {
   buildAcousticWorld,
   solveCarAcoustics,
 } from '../js/acoustics.js';
+import { computeBankMix, createAudioEngine } from '../js/audio.js';
 
 const worlds = {};
 const t0 = performance.now();
@@ -119,6 +121,87 @@ for (const tier of TIERS) {
   }
   if (prof.gears.length > 1) {
     assert.ok(dt.gear < prof.gears.length, `${tier.id}: expected downshift under braking`);
+  }
+}
+
+// Multi-RPM crossfade & loadEngineBank contract
+{
+  const zones = [{ rpm: 2000 }, { rpm: 5000 }, { rpm: 8000 }];
+  const lo = computeBankMix(zones, 1500, 0);
+  assert.equal(lo.length, 3);
+  assert.ok(lo[0].offGain > 0.4 && lo[1].offGain === 0 && lo[2].offGain === 0, 'clamps below min zone');
+  assert.ok(Math.abs(lo[0].rate - 0.75) < 1e-6, 'rate scales below min zone');
+
+  const mid = computeBankMix(zones, 3500, 1);
+  assert.ok(Math.abs(mid[0].onGain - mid[1].onGain) < 1e-6, 'equal-power midpoint crossfade');
+  assert.ok(mid[2].onGain === 0 && mid[0].offGain === 0, 'only adjacent zones active at midpoint under WOT');
+  const cut = computeBankMix(zones, 3500, 1, { shiftCutT: 0.04, limiter: 0 });
+  assert.ok(cut[0].onGain < mid[0].onGain * 0.3, 'shift cut ducks bank gain');
+
+  const eng = createAudioEngine();
+  assert.equal(eng.loadEngineBank('gt3', null), false, 'rejects null bank');
+  assert.equal(eng.loadEngineBank('gt3', { onLoad: { duration: 0.2 }, baseRpm: 4000 }), true, 'accepts legacy single-RPM bank');
+  assert.equal(eng.loadEngineBank('gp', { zones: [{ rpm: 4000, onLoad: { duration: 0.2 }, offLoad: { duration: 0.2 } }] }), true, 'accepts multi-RPM bank');
+  assert.ok(eng.getDebugState().loadedBanks.includes('gt3') && eng.getDebugState().loadedBanks.includes('gp'));
+}
+
+// Validate baked Engine Simulator WAV banks on disk if present
+{
+  const manifestUrl = new URL('../assets/audio/manifest.json', import.meta.url);
+  if (existsSync(manifestUrl)) {
+    const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8'));
+    for (const tier of TIERS) {
+      const famId = manifest.tiers?.[tier.id];
+      assert.ok(famId && manifest.families?.[famId], `${tier.id}: mapped in assets/audio/manifest.json`);
+    }
+    for (const [famId, fam] of Object.entries(manifest.families)) {
+      assert.ok(fam.zones.length >= 2, `${famId}: at least 2 RPM zones`);
+      for (const z of fam.zones) {
+        for (const rel of [z.off, z.on]) {
+          const buf = readFileSync(new URL(`../assets/audio/${rel}`, import.meta.url));
+          assert.equal(buf.toString('ascii', 0, 4), 'RIFF', `${rel}: RIFF header`);
+          assert.equal(buf.toString('ascii', 8, 12), 'WAVE', `${rel}: WAVE header`);
+          assert.equal(buf.readUInt16LE(20), 1, `${rel}: PCM format`);
+          assert.equal(buf.readUInt16LE(22), 1, `${rel}: mono`);
+          assert.equal(buf.readUInt32LE(24), manifest.sampleRate, `${rel}: sampleRate`);
+          assert.equal(buf.readUInt16LE(34), 16, `${rel}: 16-bit`);
+          const dataOff = buf.indexOf(Buffer.from('data')) + 8;
+          const nSmp = (buf.length - dataOff) / 2;
+          assert.ok(nSmp >= 2400, `${rel}: >= 0.1s loop`);
+          let sumSq = 0;
+          for (let i = 0; i < nSmp; i++) {
+            const v = buf.readInt16LE(dataOff + i * 2);
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / nSmp);
+          assert.ok(rms > 2000, `${rel}: non-silent RMS (${rms.toFixed(0)})`);
+          const seamJump = Math.abs(buf.readInt16LE(dataOff) - buf.readInt16LE(dataOff + (nSmp - 1) * 2));
+          assert.ok(seamJump < rms * 1.5, `${rel}: seamless loop boundary (${seamJump} vs rms ${rms.toFixed(0)})`);
+        }
+      }
+      if (famId !== 'kart') {
+        const hiRel = fam.zones[fam.zones.length - 1].on;
+        const buf = readFileSync(new URL(`../assets/audio/${hiRel}`, import.meta.url));
+        const dataOff = buf.indexOf(Buffer.from('data')) + 8;
+        const W = Math.min(512, (buf.length - dataOff) / 2);
+        const seg = new Float64Array(W);
+        for (let i = 0; i < W; i++) seg[i] = buf.readInt16LE(dataOff + i * 2) * 0.5 * (1 - Math.cos((2 * Math.PI * i) / (W - 1)));
+        let wSum = 0, pSum = 0, pAbove300 = 0;
+        for (let k = 1; k < W >> 1; k++) {
+          const f = (k * manifest.sampleRate) / W;
+          const ang = (2 * Math.PI * k) / W;
+          let re = 0, im = 0;
+          for (let i = 0; i < W; i++) { re += seg[i] * Math.cos(ang * i); im += seg[i] * Math.sin(ang * i); }
+          const pw = re * re + im * im;
+          wSum += f * pw; pSum += pw;
+          if (f >= 300) pAbove300 += pw;
+        }
+        const centroidHz = wSum / Math.max(1e-9, pSum);
+        const above300Pct = (100 * pAbove300) / Math.max(1e-9, pSum);
+        assert.ok(centroidHz >= 450, `${hiRel}: bright exhaust centroid ${centroidHz.toFixed(1)} Hz >= 450 Hz`);
+        assert.ok(above300Pct >= 40, `${hiRel}: energy >=300 Hz ${above300Pct.toFixed(1)}% >= 40%`);
+      }
+    }
   }
 }
 
