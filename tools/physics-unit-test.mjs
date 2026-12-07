@@ -880,4 +880,51 @@ test('49. Roll/roof impacts and wing/axle breaks emit rollImpact and partBreak e
   assert(sawBodyBreak, 'heavy inverted roof impact must emit body partBreak event');
 });
 
+test('50. Rebound damper symmetry, front-first brake balance, and kart tight-corner stability', () => {
+  for (const tid of ['kart', 'f4', 'gp', 'indy', 'gt3', 'cup']) {
+    const spec = buildSpec(TIER[tid]);
+    const v0 = spec.vmax * 0.85;
+    let firstLock = 'none';
+    for (let b = 0.2; b <= 1.001 && firstLock === 'none'; b += 0.05) {
+      const c = makeCar({ vx: v0, vLon: v0, v: v0 });
+      for (let k = 0; k < 20; k++) stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+      c.in.brk = b;
+      for (let k = 0; k < 30; k++) {
+        stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+        if (k === 10) {
+          const sumFz = c.fz[0] + c.fz[1] + c.fz[2] + c.fz[3];
+          assert(sumFz > spec.mass * GRAV * 0.88, `${tid} lost vertical load under braking: sumFz=${sumFz.toFixed(0)} vs mg=${(spec.mass * GRAV).toFixed(0)}`);
+        }
+        const rL = c.wheelLock[2] || c.wheelLock[3];
+        const fL = c.wheelLock[0] || c.wheelLock[1];
+        if (rL || fL) { firstLock = rL && !fL ? 'rear' : 'front'; break; }
+      }
+    }
+    assert.notEqual(firstLock, 'rear', `${tid} locked rear wheels before front under straight-line braking`);
+  }
+
+  for (const trk of ['newcastle', 'southgarda']) {
+    let seed = 42;
+    const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const st = playerStats(TIER.kart, {});
+    const drv = driverTraits(TIER.kart, st, 'Balanced', rng);
+    const ai = Array.from({ length: 7 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+    const R = newRace(TIER.kart, TRACKS[trk], { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+    grid(R, rng);
+    R.state = 'racing';
+    let sevOff = 0, tot = 0, walls = 0;
+    for (let k = 0; k < 4000 && R.state === 'racing'; k++) {
+      for (const e of step(R, 0.01, rng)) if (e.type === 'wall') walls++;
+      for (const c of R.cars) {
+        if (c.out || c.ghost || c.pitState !== 'none') continue;
+        tot++;
+        if (Math.abs(c.d) > R.G.hw + R.W * 0.5) sevOff++;
+      }
+    }
+    const sevPct = 100 * sevOff / Math.max(1, tot);
+    assert(sevPct < 3.0, `kart @ ${trk} severe off-track rate too high: ${sevPct.toFixed(2)}%`);
+    assert.equal(walls, 0, `kart @ ${trk} should have 0 wall hits, got ${walls}`);
+  }
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

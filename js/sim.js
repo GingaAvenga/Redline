@@ -722,8 +722,8 @@ function steer(R, c) {
   const kOmega = (0.09 / R.veh.maxSteer) / Math.pow(aeroLoad, 0.20);
   const comp = c.drv?.composure ?? 0.6;
   const absB = Math.abs(betaClamped);
-  const slideBlend = clamp((absB - 0.08) / 0.14, 0, 1);
-  const kBetaStr = (0.35 + (0.60 + comp * 0.25) * slideBlend) / R.veh.maxSteer;
+  const slideBlend = clamp((absB - 0.12) / 0.16, 0, 1);
+  const kBetaStr = (0.30 + (0.55 + comp * 0.25) * slideBlend) / R.veh.maxSteer;
   let slipFF = 0;
   if (c.pitState === 'none' && c.v > 10) {
     const aLatRef = c.v * omegaRef;
@@ -737,10 +737,11 @@ function steer(R, c) {
   const maxCrossA = clamp(6.0 / Math.max(c.v, 10), 0.12, 0.36);
   const psiEy = clamp(Math.atan2(ey, Math.max(5.0, c.v * 0.55)), -maxCrossA, maxCrossA);
   const deltaTrack = deltaFF + kPsi * (ePsi + psiEy);
-  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.50 * slideBlend) + kBetaStr * betaClamped - kOmega * ((c.omega || 0) - omegaRef);
+  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + kBetaStr * betaClamped - kOmega * ((c.omega || 0) - omegaRef);
   let strTgt = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
-  if (c.v > 8 && c.pitState === 'none') {
-    const blend = clamp((c.v - 8) / 6, 0, 1);
+  const vSlipLo = Math.min(8, R.veh.vmax * 0.16);
+  if (c.v > vSlipLo && c.pitState === 'none') {
+    const blend = clamp((c.v - vSlipLo) / 5, 0, 1);
     const alphaLim = R.veh.maxSteer * (1 - blend) + (R.alphaPeak * 1.10) * blend;
     const deltaCenter = Math.atan2((c.vLat || 0) + (c.omega || 0) * R.veh.lf, Math.max(c.vLon || 0, 3.0));
     const deltaClamped = clamp(strTgt * R.veh.maxSteer, deltaCenter - alphaLim, deltaCenter + alphaLim);
@@ -761,8 +762,8 @@ function pedals(R, c, vd, pace, rng) {
   c.vdPrev = vd;
   c.vdDropSmooth = (c.vdDropSmooth || 0) + (vdDropRaw - (c.vdDropSmooth || 0)) * 0.25;
   const aCoast = (0.5 * 1.225 * (R.veh.CdA || 0.9) * pace.dragScale * c.v * c.v) / R.veh.mass + 0.15 * 9.81;
-  const hardZone = c.vdDropSmooth > Math.max(4.5, aCoast * 2.2) || (c.ahead && c.aheadGap < R.L * 2.2 && c.v > c.ahead.v + 1.5);
-  const coastBand = hardZone ? 0.50 : clamp(1.15 + aCoast * 0.32, 1.25, 2.8);
+  const hardZone = c.vdDropSmooth > Math.max(2.5, aCoast * 1.8) || (c.ahead && c.aheadGap < R.L * 2.2 && c.v > c.ahead.v + 1.5);
+  const coastBand = hardZone ? 0.20 : clamp(0.85 + aCoast * 0.28, 0.90, 2.2);
   if (vErr > 0.55) {
     c.inCmd.thr = 1.0;
     c.inCmd.brk = 0;
@@ -776,7 +777,7 @@ function pedals(R, c, vd, pace, rng) {
   } else {
     c.inCmd.thr = 0;
     // Feed-forward downforce-aware threshold braking around live front tire grip capacity
-    const rawDemand = clamp((-vErr - coastBand) / Math.max(1.2, R.k * 0.022), 0, 1);
+    const rawDemand = clamp((-vErr - coastBand) / Math.max(0.8, R.k * 0.014), 0, 1);
     const fzF = (c.fz && (c.fz[0] + c.fz[1]) > 1)
       ? (c.fz[0] + c.fz[1])
       : (R.veh.mass * 9.81 * R.veh.wf + 0.5 * 1.225 * (R.veh.ClA || 0) * pace.downforceScale * c.v * c.v * R.veh.aeroBal * (1 - clamp(c.frontAeroLoss || 0, 0, 1)));
@@ -802,12 +803,14 @@ function pedals(R, c, vd, pace, rng) {
       c.brkOverAmt = 0.08 + overshoot * 0.14;
     }
     if (c.brkOverT > 0) peakBrk = Math.min(1.0, peakBrk + c.brkOverAmt * brkCapFF * 1.35);
-    if (sat > 0.88) peakBrk *= clamp(1 - (sat - 0.88) * (2.2 + prec * 1.4), 0.35, 1.0);
+    let brkMod = 1.0;
+    if (sat > 0.90) brkMod = Math.min(brkMod, clamp(1 - (sat - 0.90) * (1.8 + prec * 1.2), 0.45, 1.0));
     // Trail-brake release: the front tyres can't brake hard and steer hard at once, and rear instability needs brake relief.
     const latUse = Math.abs(c.alphaF || 0) / Math.max(0.08, R.alphaPeak || 0.14);
-    if (latUse > 0.45) peakBrk *= clamp(1 - (latUse - 0.45) * 0.95, 0.25, 1);
-    if ((c.rearSat || 0) > 0.90) peakBrk *= clamp(1 - ((c.rearSat || 0) - 0.90) * 3.0, 0.30, 1);
-    if (Math.abs(c.beta || 0) > 0.08) peakBrk *= clamp(1 - (Math.abs(c.beta || 0) - 0.08) * 4.0, 0.20, 1);
+    if (latUse > 0.55) brkMod = Math.min(brkMod, clamp(1 - (latUse - 0.55) * 0.75, 0.45, 1));
+    if ((c.rearSat || 0) > 0.92) brkMod = Math.min(brkMod, clamp(1 - ((c.rearSat || 0) - 0.92) * 2.5, 0.40, 1));
+    if (Math.abs(c.beta || 0) > 0.12) brkMod = Math.min(brkMod, clamp(1 - (Math.abs(c.beta || 0) - 0.12) * 3.0, 0.35, 1));
+    peakBrk *= brkMod;
     c.inCmd.brk = clamp(peakBrk, 0, 1);
   }
   if (c.inCmd.thr > 0 && R.veh.driveBias < 0.5 && c.v > 1) {
@@ -828,10 +831,12 @@ function pedals(R, c, vd, pace, rng) {
     const tcFloor = (Math.abs(c.in.str || 0) > 0.08 ? 0.22 : 0.35) + (exitErr ? 0.18 : 0);
     c.inCmd.thr *= clamp(1 - tcGain * (c.rearSat - 0.92) / 0.20, tcFloor, 1);
   }
-  if (c.inCmd.thr > 0 && c.v > 25 && Math.abs(c.alphaF || 0) > R.alphaPeak * 0.95) {
+  const vUnder = Math.min(25, R.veh.vmax * 0.25);
+  if (c.inCmd.thr > 0 && c.v > vUnder && Math.abs(c.alphaF || 0) > R.alphaPeak * 0.95) {
     c.inCmd.thr *= clamp(1 - (Math.abs(c.alphaF || 0) / Math.max(0.06, R.alphaPeak) - 0.95) * 1.4, 0.35, 1);
   }
-  if (c.inCmd.thr > 0 && c.v > 20 && Math.abs(c.beta || 0) > 0.13) {
+  const vOver = Math.min(20, R.veh.vmax * 0.22);
+  if (c.inCmd.thr > 0 && c.v > vOver && Math.abs(c.beta || 0) > 0.13) {
     c.inCmd.thr *= clamp(1 - (Math.abs(c.beta) - 0.13) * 2.8, 0.25, 1);
   }
 }
@@ -1249,7 +1254,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     let crrAdd = 0.0;
 
     if (surf_i === 'asphalt') {
-      const lineD = lineAt(G, s_i) * G.hw;
+      const lineD = lineAt(G, s_i);
       const offLine = Math.abs(d_i - lineD);
       muMult = clamp(1.015 - Math.max(0, offLine - 1.5) * 0.012, 0.94, 1.015);
     }

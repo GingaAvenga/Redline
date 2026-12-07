@@ -532,7 +532,8 @@ export function kerbColliderAt(G, s, d, segIdx, out = null) {
     res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
     return res;
   }
-  const peakH = kerbKind === 1 ? 0.055 : 0.042;
+  const isKart = G.type === 'kart';
+  const peakH = isKart ? (kerbKind === 1 ? 0.024 : 0.018) : (kerbKind === 1 ? 0.055 : 0.042);
   const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
   const taper = endArr ? endArr[segIdx] / 255 : 1;
 
@@ -553,7 +554,7 @@ export function kerbColliderAt(G, s, d, segIdx, out = null) {
   }
 
   const kRib = (Math.PI * 2) / 0.85;
-  const ribAmp = 0.010;
+  const ribAmp = isKart ? 0.004 : 0.010;
   const onRib = u >= 0.18 && u <= 0.85;
   const rib = onRib ? ribAmp * (0.5 + 0.5 * Math.sin(s * kRib)) : 0;
   const dRibDs = onRib ? ribAmp * 0.5 * kRib * Math.cos(s * kRib) : 0;

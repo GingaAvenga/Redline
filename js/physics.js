@@ -14,15 +14,15 @@ export const SURFACE = {
 };
 
 export const VEH = {
-  kart:    { openWheel: false, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.015, bumpK: 180000, mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.56, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.25 },
-  gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.040, B: 12.5, C: 1.50, E: -0.35, rearGripBias: 1.10, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.28 },
-  indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.59, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.28 },
-  stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.62, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
-  truck:   { openWheel: false, Ix: 750, Iy: 2150, trackW: 1.62, rideH: 0.130, kSusp: 36000,  cSusp: 3800, kArb: 12000, bumpGap: 0.065, bumpK: 110000, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.63, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
-  gt:      { openWheel: false, Ix: 480, Iy: 1550, trackW: 1.58, rideH: 0.070, kSusp: 65000,  cSusp: 4800, kArb: 24000, bumpGap: 0.030, bumpK: 220000, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.61, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
-  proto:   { openWheel: false, Ix: 340, Iy: 1080, trackW: 1.62, rideH: 0.055, kSusp: 90000,  cSusp: 5500, kArb: 34000, bumpGap: 0.022, bumpK: 300000, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
-  hyper:   { openWheel: false, Ix: 380, Iy: 1250, trackW: 1.64, rideH: 0.060, kSusp: 88000,  cSusp: 5400, kArb: 32000, bumpGap: 0.024, bumpK: 290000, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.60, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
+  kart:    { openWheel: false, solidRearAxle: true, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.028, bumpK: 95000,  mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.77, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
+  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.25 },
+  gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.040, B: 12.5, C: 1.50, E: -0.35, rearGripBias: 1.10, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.28 },
+  indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.28 },
+  stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.75, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
+  truck:   { openWheel: false, Ix: 750, Iy: 2150, trackW: 1.62, rideH: 0.130, kSusp: 36000,  cSusp: 3800, kArb: 12000, bumpGap: 0.065, bumpK: 110000, mass: 1550, Iz: 2350, wb: 2.84, wf: 0.54, hcg: 0.54, maxSteer: 0.45, mu0: 1.30, loadSens: 0.09, B: 8.0,  C: 1.42, E: -0.25, rearGripBias: 0.99, brakeBias: 0.76, driveBias: 0,    maxDriveG: 0.90, maxBrakeG: 1.50, CdA: 1.25, ClA: 0.70, aeroBal: 0.47, Crr: 0.017, relaxLen: 0.34 },
+  gt:      { openWheel: false, Ix: 480, Iy: 1550, trackW: 1.58, rideH: 0.070, kSusp: 65000,  cSusp: 4800, kArb: 24000, bumpGap: 0.030, bumpK: 220000, mass: 1320, Iz: 1800, wb: 2.70, wf: 0.48, hcg: 0.42, maxSteer: 0.44, mu0: 1.55, loadSens: 0.08, B: 9.5,  C: 1.45, E: -0.20, rearGripBias: 1.02, brakeBias: 0.73, driveBias: 0,    maxDriveG: 1.15, maxBrakeG: 2.20, CdA: 1.00, ClA: 1.45, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.28 },
+  proto:   { openWheel: false, Ix: 340, Iy: 1080, trackW: 1.62, rideH: 0.055, kSusp: 90000,  cSusp: 5500, kArb: 34000, bumpGap: 0.022, bumpK: 300000, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
+  hyper:   { openWheel: false, Ix: 380, Iy: 1250, trackW: 1.64, rideH: 0.060, kSusp: 88000,  cSusp: 5400, kArb: 32000, bumpGap: 0.024, bumpK: 290000, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.62, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -257,7 +257,10 @@ export function stepVehicle(c, spec, h, env = {}) {
     const crr_i = s_i.crr + (wheelCrr ? wheelCrr[i] : 0);
     const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
     const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf_i * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
-    const split = braking ? (isFront ? spec.brakeBias * 0.5 : (1 - spec.brakeBias) * 0.5) : _driveSplit[i];
+    const brkSplit = isFront
+      ? spec.brakeBias * 0.5
+      : (spec.solidRearAxle ? (1 - spec.brakeBias) * (i === 2 ? rShare : (1 - rShare)) : (1 - spec.brakeBias) * 0.5);
+    const split = braking ? brkSplit : _driveSplit[i];
     const FxReq_i = FxReq * split;
     const maxFx_i = mu_i * fz_i;
 
@@ -408,15 +411,14 @@ export function stepVehicle(c, spec, h, env = {}) {
           const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
           fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
         } else {
-          const fDroop = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
-          if (fDroop > 0) fz = fDroop;
+          const fSpring = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
+          if (fSpring > 0) fz = Math.max(0, fSpring - _vzCorner[i] * spec.cSusp);
         }
-        if (_zCorner[i] <= 0) {
+        if (_zCorner[i] <= 0 && !(wheelZ && wheelZ[i] > 0.01)) {
           const pen = -_zCorner[i];
           if (pen > maxFloorPen) maxFloorPen = pen;
-          const floorGain = wheelZ && wheelZ[i] > 0.01 ? 0.65 : 4.0;
-          fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * floorGain + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
-          if (-_vzCorner[i] > 0.45 && !(wheelZ && wheelZ[i] > 0.01)) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
+          fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * 4.0 + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
+          if (-_vzCorner[i] > 0.45) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
         }
         c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
         sumFz += fz;
@@ -595,8 +597,10 @@ export function stepVehicle(c, spec, h, env = {}) {
   c.alphaF = alphaF;
   c.alphaR = alphaR;
   c.beta = vNow > 0.5 ? Math.atan2(vLat, vLon) : 0;
-  c.frontSat = Math.max(_sat[0], _sat[1]);
-  c.rearSat = Math.max(_sat[2], _sat[3]);
+  const fzFSum = _fzEff[0] + _fzEff[1];
+  const fzRSum = _fzEff[2] + _fzEff[3];
+  c.frontSat = fzFSum > 1 ? (_sat[0] * _fzEff[0] + _sat[1] * _fzEff[1]) / fzFSum : 0;
+  c.rearSat = fzRSum > 1 ? (_sat[2] * _fzEff[2] + _sat[3] * _fzEff[3]) / fzRSum : 0;
   c.braking = braking;
 }
 
