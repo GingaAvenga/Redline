@@ -36,7 +36,10 @@ export function registerStockParts() {
       { x:  L * 0.400, pts: makeFacetedRing(L * 0.034, L * 0.134, W * 0.435, W * 0.398, 0, 0.76, 0.022) },
       { x:  L * 0.465, pts: makeFacetedRing(L * 0.036, L * 0.095, W * 0.385, W * 0.345, 0, 0.78, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations, { smooth: 3 }), mat1)));
+    const bodyCutouts = [
+      { xMin: L * 0.42, xMax: L * 0.47, yMin: L * 0.082, yMax: L * 0.116, zMin: W * 0.22, zMax: W * 0.35, mirrorZ: true },
+    ];
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations, { smooth: 3, cutouts: bodyCutouts }), mat1)));
     addWheelArches(g, m.xF, m.xR, W * 0.460, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
 
     // Lower rocker skirts & side-exit exhausts
@@ -84,10 +87,10 @@ export function registerStockParts() {
     addBox(g, L * 0.085, L * 0.006, W * 0.24, mats.carbon, L * 0.29, L * 0.162, 0, 0, 0, -0.14);
 
     // Flush glass-lensed headlight clusters & upper radiator grille
-    addBox(g, L * 0.016, L * 0.032, W * 0.40, mats.carbon, L * 0.462, L * 0.078, 0);
+    addBox(g, L * 0.016, L * 0.032, W * 0.40, mats.carbon, L * 0.464, L * 0.078, 0);
     for (const sgn of [-1, 1]) {
-      addHeadlightCluster(g, L * 0.448, L * 0.098, sgn * W * 0.285, L * 0.036, L * 0.024, W * 0.125, 0, sgn * -0.16, -0.14, {
-        intensity: 1.8,
+      addHeadlightCluster(g, L * 0.456, L * 0.098, sgn * W * 0.285, L * 0.020, L * 0.022, W * 0.120, 0, sgn * -0.16, -0.14, {
+        intensity: 1.9,
       });
     }
 
@@ -153,7 +156,7 @@ export function registerStockParts() {
       addBox(g, L * 0.036, L * 0.026, W * 0.012, mats.carbon, -L * 0.458, L * 0.042, i * W * 0.14);
     }
     for (const sgn of [-1, 1]) {
-      addTaillightCluster(g, -L * 0.458, L * 0.124, sgn * W * 0.27, L * 0.024, L * 0.026, W * 0.15, 0, sgn * 0.06, 0);
+      addTaillightCluster(g, -L * 0.462, L * 0.124, sgn * W * 0.27, L * 0.016, L * 0.024, W * 0.148, 0, sgn * 0.06, 0);
     }
     return g;
   });

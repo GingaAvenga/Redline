@@ -370,6 +370,22 @@ export function buildLoftedHull(stations, opts = {}) {
     }
   }
 
+  const cutouts = opts.cutouts || null;
+  const inCutout = (i0, i1, i2, i3) => {
+    if (!cutouts) return false;
+    const cx = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3] + pos[i3 * 3]) * 0.25;
+    const cy = (pos[i0 * 3 + 1] + pos[i1 * 3 + 1] + pos[i2 * 3 + 1] + pos[i3 * 3 + 1]) * 0.25;
+    const cz = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2] + pos[i3 * 3 + 2]) * 0.25;
+    for (let c = 0; c < cutouts.length; c++) {
+      const b = cutouts[c];
+      const az = b.mirrorZ ? Math.abs(cz) : cz;
+      if (cx >= b.xMin && cx <= b.xMax && cy >= b.yMin && cy <= b.yMax && az >= b.zMin && az <= b.zMax) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (let s = 0; s < S - 1; s++) {
     for (let k = 0; k < K; k++) {
       const kn = (k + 1) % K;
@@ -377,6 +393,7 @@ export function buildLoftedHull(stations, opts = {}) {
       const i01 = s * K + kn;
       const i10 = (s + 1) * K + k;
       const i11 = (s + 1) * K + kn;
+      if (inCutout(i00, i01, i10, i11)) continue;
       indices.push(i00, i01, i11);
       indices.push(i00, i11, i10);
     }
@@ -604,47 +621,55 @@ export function addSmoothArch(group, points, radius, mat, tubularSegs = 24) {
 }
 
 export function addHeadlightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
-  const assets = getSharedAssets();
   const drlColor = opts.drlColor ?? 0xf4f9ff;
   const drlEmissive = opts.drlEmissive ?? 0xdbeeff;
   const lensTint = opts.lensTint ?? 0xeaf6ff;
+  const d = Math.min(len, h * 0.9);
 
   const cluster = new THREE.Group();
   cluster.position.set(x, y, z);
   if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
 
-  // 1. Dark recessed reflector housing
-  addBox(cluster, len * 0.90, h * 0.88, w * 0.94, assets.mats.carbon, -len * 0.08, 0, 0);
+  // 1. Opaque dark recessed reflector bucket (sits flush inside body cutout, occludes body behind it)
+  const bucketMat = new THREE.MeshStandardMaterial({
+    color: 0x0b0d11,
+    roughness: 0.45,
+    metalness: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+  });
+  addBox(cluster, d * 0.55, h * 0.96, w * 0.96, bucketMat, -d * 0.12, 0, 0);
 
-  // 2. Inner twin projector optics + crisp LED DRL signature strip
+  // 2. Inner twin projector optics + crisp LED DRL signature strip recessed inside the bucket
   const ledMat = new THREE.MeshStandardMaterial({
     color: drlColor,
     emissive: drlEmissive,
-    emissiveIntensity: opts.intensity ?? 2.2,
+    emissiveIntensity: opts.intensity ?? 2.3,
     roughness: 0.12,
     metalness: 0.1,
   });
-  addBox(cluster, len * 0.35, h * 0.24, w * 0.84, ledMat, len * 0.14, -h * 0.20, 0);
-  for (const s of [-0.24, 0.22]) {
-    const proj = new THREE.Mesh(new THREE.CylinderGeometry(h * 0.22, h * 0.24, len * 0.28, 10), ledMat);
+  addBox(cluster, d * 0.22, h * 0.20, w * 0.84, ledMat, d * 0.14, -h * 0.22, 0);
+  for (const s of [-0.23, 0.21]) {
+    const proj = new THREE.Mesh(new THREE.CylinderGeometry(h * 0.20, h * 0.22, d * 0.20, 10), ledMat);
     proj.rotation.z = Math.PI / 2;
-    proj.position.set(len * 0.12, h * 0.12, w * s);
+    proj.position.set(d * 0.12, h * 0.12, w * s);
     cluster.add(proj);
   }
 
-  // 3. Flush glossy clearcoated glass lens cover
+  // 3. Ultra-thin flush clearcoated polycarbonate glass lens capping the recess
   const lensMat = new THREE.MeshPhysicalMaterial({
     color: lensTint,
-    roughness: 0.06,
+    roughness: 0.05,
     metalness: 0.08,
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.32,
     depthWrite: false,
   });
-  const lens = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), lensMat);
-  lens.position.set(len * 0.04, 0, 0);
+  const lens = new THREE.Mesh(new THREE.BoxGeometry(d * 0.26, h, w), lensMat);
+  lens.position.set(d * 0.24, 0, 0);
   cluster.add(lens);
 
   group.add(cluster);
@@ -652,38 +677,46 @@ export function addHeadlightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, r
 }
 
 export function addTaillightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
-  const assets = getSharedAssets();
+  const d = Math.min(len, h * 0.85);
   const cluster = new THREE.Group();
   cluster.position.set(x, y, z);
   if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
 
-  // 1. Smoked recessed tail housing
-  addBox(cluster, len * 0.90, h * 0.90, w * 0.94, assets.mats.carbon, len * 0.08, 0, 0);
+  // 1. Opaque dark smoked housing flush inside rear cutout
+  const bucketMat = new THREE.MeshStandardMaterial({
+    color: 0x10080a,
+    roughness: 0.45,
+    metalness: 0.30,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+  });
+  addBox(cluster, d * 0.55, h * 0.96, w * 0.96, bucketMat, d * 0.12, 0, 0);
 
   // 2. Crisp recessed LED light-blade signature
   const ledMat = new THREE.MeshStandardMaterial({
     color: 0xff2626,
     emissive: 0xff1212,
-    emissiveIntensity: opts.intensity ?? 2.0,
+    emissiveIntensity: opts.intensity ?? 2.1,
     roughness: 0.18,
     metalness: 0.1,
   });
-  addBox(cluster, len * 0.32, h * 0.28, w * 0.86, ledMat, -len * 0.14, h * 0.12, 0);
-  addBox(cluster, len * 0.32, h * 0.22, w * 0.72, ledMat, -len * 0.14, -h * 0.18, 0);
+  addBox(cluster, d * 0.22, h * 0.24, w * 0.86, ledMat, -d * 0.14, h * 0.14, 0);
+  addBox(cluster, d * 0.22, h * 0.18, w * 0.72, ledMat, -d * 0.14, -h * 0.18, 0);
 
-  // 3. Flush smoked ruby clearcoated glass lens cover
+  // 3. Thin flush smoked ruby clearcoated glass lens cover
   const lensMat = new THREE.MeshPhysicalMaterial({
     color: 0x6b0808,
-    roughness: 0.07,
-    metalness: 0.1,
+    roughness: 0.06,
+    metalness: 0.10,
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.44,
     depthWrite: false,
   });
-  const lens = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), lensMat);
-  lens.position.set(-len * 0.04, 0, 0);
+  const lens = new THREE.Mesh(new THREE.BoxGeometry(d * 0.26, h, w), lensMat);
+  lens.position.set(-d * 0.24, 0, 0);
   cluster.add(lens);
 
   group.add(cluster);

@@ -38,7 +38,10 @@ export function registerTruckParts() {
       { x:  L * 0.405, pts: makeFacetedRing(bodyBot + L * 0.006, hoodTop * 0.88, W * 0.435, W * 0.405, 0, 0.74, 0.022) },
       { x:  L * 0.465, pts: makeFacetedRing(bodyBot + L * 0.010, hoodTop * 0.76, W * 0.390, W * 0.360, 0, 0.74, 0.018) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations, { smooth: 3 }), mat1)));
+    const bodyCutouts = [
+      { xMin: L * 0.43, xMax: L * 0.47, yMin: bodyBot + L * 0.056, yMax: bodyBot + L * 0.088, zMin: W * 0.23, zMax: W * 0.37, mirrorZ: true },
+    ];
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations, { smooth: 3, cutouts: bodyCutouts }), mat1)));
     addWheelArches(g, m.xF, m.xR, W * 0.460, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
 
     // Subtle hood power bulge & louver
@@ -87,9 +90,9 @@ export function registerTruckParts() {
     }
 
     // Bold flush front pickup grille & glass-lensed LED headlights
-    addBox(g, L * 0.016, L * 0.048, W * 0.46, mats.carbon, L * 0.462, bodyBot + L * 0.058, 0);
+    addBox(g, L * 0.016, L * 0.048, W * 0.46, mats.carbon, L * 0.464, bodyBot + L * 0.058, 0);
     for (const sgn of [-1, 1]) {
-      addHeadlightCluster(g, L * 0.454, bodyBot + L * 0.072, sgn * W * 0.30, L * 0.032, L * 0.028, W * 0.135, 0, sgn * -0.10, -0.06, {
+      addHeadlightCluster(g, L * 0.461, bodyBot + L * 0.072, sgn * W * 0.30, L * 0.018, L * 0.026, W * 0.132, 0, sgn * -0.10, -0.06, {
         intensity: 2.0,
       });
     }
@@ -151,7 +154,7 @@ export function registerTruckParts() {
     const g = new THREE.Group();
     addBox(g, L * 0.028, L * 0.028, W * 0.78, mats.carbon, -L * 0.456, L * 0.044, 0);
     for (const sgn of [-1, 1]) {
-      addTaillightCluster(g, -L * 0.456, L * 0.112, sgn * W * 0.335, L * 0.024, L * 0.042, W * 0.088);
+      addTaillightCluster(g, -L * 0.461, L * 0.112, sgn * W * 0.335, L * 0.016, L * 0.040, W * 0.085);
     }
     return g;
   });

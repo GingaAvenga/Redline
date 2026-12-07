@@ -108,7 +108,10 @@ export function buildTruckMesh(L) {
     { x: L * 0.42, pts: makeFacetedRing(r * 0.60, L * 0.152, W * 0.42, W * 0.39, 0, 0.76, 0.02) },
     { x: L * 0.465, pts: makeFacetedRing(r * 0.62, L * 0.132, W * 0.39, W * 0.36, 0, 0.76, 0.015) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations, { smooth: 3 }), matCab)));
+  const cabCutouts = [
+    { xMin: L * 0.43, xMax: L * 0.47, yMin: L * 0.096, yMax: L * 0.128, zMin: W * 0.24, zMax: W * 0.37, mirrorZ: true },
+  ];
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations, { smooth: 3, cutouts: cabCutouts }), matCab)));
 
   // Curved upper cab greenhouse + painted roof & pillars
   const cabGlassStations = [
@@ -143,7 +146,7 @@ export function buildTruckMesh(L) {
   addBox(group, L * 0.016, L * 0.058, W * 0.50, matChrome, L * 0.464, L * 0.105, 0);
   addBox(group, L * 0.024, L * 0.040, W * 0.80, matChrome, L * 0.478, L * 0.072, 0);
   for (const sgn of [-1, 1]) {
-    addHeadlightCluster(group, L * 0.458, L * 0.112, sgn * W * 0.305, L * 0.030, L * 0.028, W * 0.135, 0, sgn * -0.08, 0, {
+    addHeadlightCluster(group, L * 0.462, L * 0.112, sgn * W * 0.305, L * 0.018, L * 0.026, W * 0.132, 0, sgn * -0.08, 0, {
       intensity: 2.2,
     });
     addCyl(group, L * 0.011, L * 0.011, L * 0.22, 8, matChrome, L * 0.02, L * 0.215, sgn * W * 0.44);

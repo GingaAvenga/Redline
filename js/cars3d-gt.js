@@ -37,7 +37,10 @@ export function registerGtParts() {
       { x:  L * 0.395, pts: makeFacetedRing(L * 0.030, L * 0.122, W * 0.425, W * 0.375, 0, 0.75, 0.028) },
       { x:  L * 0.465, pts: makeFacetedRing(L * 0.032, L * 0.078, W * 0.355, W * 0.295, 0, 0.76, 0.020) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations, { smooth: 3 }), mat1)));
+    const bodyCutouts = [
+      { xMin: L * 0.40, xMax: L * 0.46, yMin: L * 0.082, yMax: L * 0.118, zMin: W * 0.22, zMax: W * 0.35, mirrorZ: true },
+    ];
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations, { smooth: 3, cutouts: bodyCutouts }), mat1)));
 
     // Subtle low-profile wheel arches + dark recessed wheel-well liners
     addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
@@ -65,12 +68,12 @@ export function registerGtParts() {
 
     // Flush recessed glass-lensed GT3 LED headlights & smoked rear LED taillights
     for (const sgn of [-1, 1]) {
-      addHeadlightCluster(g, L * 0.422, L * 0.100, sgn * W * 0.285, L * 0.056, L * 0.024, W * 0.115, 0, sgn * -0.24, -0.28, {
+      addHeadlightCluster(g, L * 0.432, L * 0.098, sgn * W * 0.285, L * 0.024, L * 0.022, W * 0.112, 0, sgn * -0.24, -0.32, {
         drlColor: 0xfff3c4,
         drlEmissive: 0xffd86b,
         intensity: 2.3,
       });
-      addTaillightCluster(g, -L * 0.452, L * 0.116, sgn * W * 0.255, L * 0.026, L * 0.022, W * 0.155, 0, sgn * 0.08, 0);
+      addTaillightCluster(g, -L * 0.456, L * 0.116, sgn * W * 0.255, L * 0.018, L * 0.020, W * 0.152, 0, sgn * 0.08, 0);
     }
 
     // Center hood accent stripe
