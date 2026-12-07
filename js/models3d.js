@@ -922,6 +922,111 @@ function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, 
   return geo;
 }
 
+// Beveled, serrated 3D raised kerb ribbon with longitudinal end tapers and alternating painted rumble ribs
+function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut, colA, colB, stripeLen) {
+  if (!pts || pts.length < 2) return null;
+  const rawYs = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) rawYs[i] = yBaseFn(i);
+  const unf = unfoldOffsetPolyline(pts, rawYs, false);
+  const p = unf.pts, yArr = unf.ys;
+  const n = p.length;
+  if (n < 2) return null;
+
+  const segCount = n - 1;
+  const segN = new Array(segCount);
+  for (let i = 0; i < segCount; i++) {
+    const dx = p[i + 1].x - p[i].x, dz = p[i + 1].z - p[i].z;
+    const dl = Math.hypot(dx, dz) || 1;
+    segN[i] = { nx: -dz / dl, nz: dx / dl };
+  }
+
+  const dirs = new Array(n);
+  const miters = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let nx, nz, miter = 1;
+    if (i === 0) {
+      nx = segN[0].nx; nz = segN[0].nz;
+    } else if (i === n - 1) {
+      nx = segN[segCount - 1].nx; nz = segN[segCount - 1].nz;
+    } else {
+      const n0 = segN[i - 1], n1 = segN[i];
+      const bx = n0.nx + n1.nx, bz = n0.nz + n1.nz;
+      const bl = Math.hypot(bx, bz);
+      if (bl < 1e-4) {
+        nx = n0.nx; nz = n0.nz;
+      } else {
+        nx = bx / bl; nz = bz / bl;
+        miter = Math.min(1.45, 1 / Math.max(0.55, nx * n0.nx + nz * n0.nz));
+      }
+    }
+    dirs[i] = { nx: nx * side, nz: nz * side };
+    miters[i] = miter;
+  }
+
+  const totalW = widthIn + widthOut;
+  const dFracs = [-widthIn, -widthIn + totalW * 0.25, -widthIn + totalW * 0.78, widthOut];
+  const prof = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const taper = Math.min(1, Math.min(i, n - 1 - i) / 2.2);
+    const hHere = kerbH * (0.15 + 0.85 * taper);
+    const rib = (i % 2 === 0) ? 1.0 : 0.84;
+    const y0 = yArr[i];
+    const ys = [y0 - 0.002, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.005];
+    const row = new Array(4);
+    for (let k = 0; k < 4; k++) {
+      const d = dFracs[k] * miters[i];
+      row[k] = [p[i].x + dirs[i].nx * d, ys[k], p[i].z + dirs[i].nz * d];
+    }
+    prof[i] = row;
+  }
+
+  // 3 quads per segment (inner ramp, crest plateau, outer drop) = 12 verts, 18 indices per seg
+  const pos = new Float32Array(segCount * 12 * 3);
+  const norm = new Float32Array(segCount * 12 * 3);
+  const col = new Float32Array(segCount * 12 * 3);
+  const idx = new Uint32Array(segCount * 18);
+
+  let runDist = 0;
+  let vi = 0, ii = 0;
+  const pushQuad = (a, b, cPt, dPt, clr) => {
+    const base = vi;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = cPt[0] - a[0], vy = cPt[1] - a[1], vz = cPt[2] - a[2];
+    let qnx = uy * vz - uz * vy, qny = uz * vx - ux * vz, qnz = ux * vy - uy * vx;
+    const ql = Math.hypot(qnx, qny, qnz) || 1;
+    qnx /= ql; qny /= ql; qnz /= ql;
+    const arr = [a, b, cPt, dPt];
+    for (let k = 0; k < 4; k++) {
+      pos[vi * 3] = arr[k][0]; pos[vi * 3 + 1] = arr[k][1]; pos[vi * 3 + 2] = arr[k][2];
+      norm[vi * 3] = qnx; norm[vi * 3 + 1] = qny; norm[vi * 3 + 2] = qnz;
+      col[vi * 3] = clr.r; col[vi * 3 + 1] = clr.g; col[vi * 3 + 2] = clr.b;
+      vi++;
+    }
+    idx[ii++] = base; idx[ii++] = base + 1; idx[ii++] = base + 2;
+    idx[ii++] = base; idx[ii++] = base + 2; idx[ii++] = base + 3;
+  };
+
+  for (let i = 0; i < segCount; i++) {
+    const segL = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].z - p[i].z);
+    const clr = (colB && stripeLen > 0 && Math.floor(runDist / stripeLen) % 2 === 1) ? colB : colA;
+    runDist += segL;
+    for (let k = 0; k < 3; k++) {
+      if (side > 0) {
+        pushQuad(prof[i][k], prof[i][k + 1], prof[i + 1][k + 1], prof[i + 1][k], clr);
+      } else {
+        pushQuad(prof[i][k + 1], prof[i][k], prof[i + 1][k], prof[i + 1][k + 1], clr);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
+}
+
 /* ---------- Organic Multi-Lobe Tree Geometries ---------- */
 function buildDeciduousCrownGeo() {
   const parts = [];
@@ -1558,13 +1663,21 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
-  const kerbH = Math.max(0.035, 0.16 * scale), kerbHalfW = Math.max(0.05, Math.min(0.45, 0.62 * scale));
-  const kerbOffset = G.hw + 0.42;
+  const kerbH = Math.max(0.032, 0.13 * scale);
+  const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
+  const kerbCenterOffset = G.hw + 0.60;
 
   for (const side of [-1, 1]) {
     const active = new Uint8Array(N);
-    for (const kb of art.kerbs) {
-      if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
+    const gKerb = side < 0 ? G.kerbL : G.kerbR;
+    if (gKerb) {
+      for (let i = 0; i < N; i++) {
+        if (gKerb[i] && !profile.inPitCorridor(i * G.ds, side, 4)) active[i] = gKerb[i];
+      }
+    } else {
+      for (const kb of art.kerbs) {
+        if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
+      }
     }
     let i = 0;
     while (i < N) {
@@ -1575,12 +1688,12 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       const endK = j * sub;
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
-        const dM = side * kerbOffset;
+        const dM = side * kerbCenterOffset;
         runPts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
-        runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw) - 0.005);
+        runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       if (runPts.length >= 2) {
-        const kg = buildWallRibbonGeo(runPts, k => runY[k], kerbH, kerbHalfW, kerbColA, kerbColB, Math.max(0.18, 2.4 * scale), false);
+        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, Math.max(0.16, 1.8 * scale));
         if (kg) kerbGeos.push(kg);
       }
       i = j;

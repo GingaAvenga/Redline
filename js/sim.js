@@ -2,7 +2,7 @@
 // driver: it reads the track (geometry.js), plans a speed, picks a lateral target (racing line,
 // passing lane, defence) and works throttle, brake and steering. Positions are also kept in track
 // coordinates: race distance p (laps), arc length s and lateral offset d (meters from the centreline).
-import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt } from './geometry.js';
+import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt, surfaceHeightAt } from './geometry.js';
 import { buildSpec, maxCornerSpeedTrig, stepVehicle, resolveCarCarCollision, resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './physics.js';
 import { CAR } from './data.js';
 
@@ -47,6 +47,7 @@ function mkCar(o, me, id, st) {
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
     z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false })), interlockT: 0,
+    tireDirt: [0, 0, 0, 0], tireDirtKind: ['dirt', 'dirt', 'dirt', 'dirt'], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'], wheelGroundZ: [0, 0, 0, 0], spillCool: 0,
     steerBias: 0, latGripPen: 0, frontAeroLoss: 0, puncture: 0,
     tgtSmooth: 0, vd: 0, vdSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
@@ -90,6 +91,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     laps, base, k, rateScale, pits: tier.pits, drsZones: track.drsZones || [], wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [], fastest: null,
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
+    spills: [], nextSpillId: 1, trackType: track.type,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   R.inMax = insideLimits(G, R.veh, W);
   R.kCenter = new Float64Array(G.N);
@@ -988,23 +990,181 @@ function pitLane(R, c, h, rng, ev) {
   }
 }
 
+const _wSurf = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+const _wMu = new Float64Array(4);
+const _wCrr = new Float64Array(4);
+const _wZ = new Float64Array(4);
+
+function wrapDs(ds, L) {
+  let d = ds % L;
+  if (d > L * 0.5) d -= L;
+  if (d < -L * 0.5) d += L;
+  return d;
+}
+
+export function addSpill(R, s, d, kind, amount, r = 1.8) {
+  if (!R || !R.G) return null;
+  const G = R.G;
+  if (Math.abs(d) > G.hw + 0.6) return null;
+  if (!R.spills) R.spills = [];
+  const sn = ((s % G.L) + G.L) % G.L;
+  for (let i = 0; i < R.spills.length; i++) {
+    const sp = R.spills[i];
+    if (sp.kind === kind && Math.abs(wrapDs(sp.s - sn, G.L)) < 2.4 && Math.abs(sp.d - d) < 1.8) {
+      sp.amount = Math.min(1, sp.amount + amount * 0.65);
+      sp.r = Math.min(3.4, Math.max(sp.r, r));
+      return sp;
+    }
+  }
+  if (R.spills.length >= 120) {
+    let minIdx = 0;
+    for (let i = 1; i < R.spills.length; i++) {
+      if (R.spills[i].amount < R.spills[minIdx].amount) minIdx = i;
+    }
+    R.spills.splice(minIdx, 1);
+  }
+  const id = R.nextSpillId = (R.nextSpillId || 1) + 1;
+  const wp = pose(G, sn, d);
+  const sp = {
+    id,
+    s: sn,
+    d,
+    wx: wp.x,
+    wy: wp.y,
+    r,
+    kind,
+    amount: clamp(amount, 0.12, 1),
+    seed: (id * 7919) % 1000,
+  };
+  R.spills.push(sp);
+  return sp;
+}
+
+function querySpill(R, s, d) {
+  const spills = R.spills;
+  if (!spills || !spills.length) return null;
+  const L = R.G.L;
+  let bestSp = null, bestW = 0;
+  for (let i = 0; i < spills.length; i++) {
+    const sp = spills[i];
+    if (sp.amount <= 0.02) continue;
+    const dd = sp.d - d;
+    if (Math.abs(dd) > sp.r) continue;
+    const ds = wrapDs(sp.s - s, L);
+    if (Math.abs(ds) > sp.r) continue;
+    const dist = Math.hypot(ds, dd);
+    if (dist < sp.r) {
+      const w = 1 - dist / sp.r;
+      if (w * sp.amount > bestW) { bestW = w * sp.amount; bestSp = sp; }
+    }
+  }
+  return bestSp ? { spill: bestSp, weight: bestW / Math.max(1e-4, bestSp.amount) } : null;
+}
+
 // Integrate the car, collide with barriers, map back to track coordinates, and score the lap.
 function stepCar(R, c, pace, act, h, rng, ev) {
   const G = R.G, { m } = pace;
   const pitActive = c.pitState !== 'none';
 
-  // 2. Step vehicle physics
+  // 2. Per-wheel surface, physical ground height & dirt/gravel spill sampling
   const surf = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
+  if (!c.tireDirt) c.tireDirt = [0, 0, 0, 0];
+  if (!c.tireDirtKind) c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
+  c.spillCool = Math.max(0, (c.spillCool || 0) - h);
+
+  const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
+  const seg0 = c.segIdx;
+  const tx = G.tx ? G.tx[seg0] : Math.cos(G.ang[seg0]);
+  const ty = G.ty ? G.ty[seg0] : Math.sin(G.ang[seg0]);
+  const nx = G.nx[seg0], ny = G.ny[seg0];
+  const lf = R.veh.lf, lr = R.veh.lr, halfT = R.veh.trackW * 0.5;
+  const trackType = R.trackType || G.type;
+
+  for (let i = 0; i < 4; i++) {
+    const lx = i < 2 ? lf : -lr;
+    const ly = (i % 2 === 0 ? 1 : -1) * halfT;
+    const dxW = cosT * lx - sinT * ly;
+    const dyW = sinT * lx + cosT * ly;
+    const s_i = ((c.s + dxW * tx + dyW * ty) % G.L + G.L) % G.L;
+    const d_i = c.d + dxW * nx + dyW * ny;
+    const seg_i = Math.floor(s_i / G.ds) % G.N;
+
+    const surf_i = surfaceAt(G, s_i, d_i, seg_i, pitActive);
+    let gz_i = surfaceHeightAt(G, s_i, d_i, seg_i, surf_i, trackType);
+    let muMult = 1.0;
+    let crrAdd = 0.0;
+
+    if (surf_i === 'asphalt') {
+      const lineD = lineAt(G, s_i) * G.hw;
+      const offLine = Math.abs(d_i - lineD);
+      muMult = clamp(1.015 - Math.max(0, offLine - 1.5) * 0.012, 0.94, 1.015);
+    }
+
+    if (surf_i === 'gravel' || surf_i === 'grass' || surf_i === 'dirt') {
+      const pickKind = surf_i === 'gravel' ? 'gravel' : 'dirt';
+      c.tireDirt[i] = Math.min(1, c.tireDirt[i] + h * (surf_i === 'gravel' ? 1.15 : 0.70));
+      c.tireDirtKind[i] = pickKind;
+      if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 4.2 && c.spillCool <= 0) {
+        const vLatTrack = c.vx * nx + c.vy * ny;
+        if (Math.sign(d_i) * vLatTrack < 1.5 || Math.abs(c.beta || 0) > 0.14) {
+          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.6 - rng() * 2.2);
+          const sp = addSpill(R, s_i, dSpill, pickKind, 0.28 + 0.35 * (c.v / 50), 1.6 + rng() * 0.9);
+          c.spillCool = 0.22;
+          if (sp) ev.push({ type: 'spill', kind: pickKind, s: sp.s, d: sp.d, wx: sp.wx, wy: sp.wy, c });
+        }
+      }
+    } else if (surf_i === 'asphalt' || surf_i === 'kerb') {
+      if (c.tireDirt[i] > 0.02) {
+        muMult *= 1 - c.tireDirt[i] * 0.22;
+        if (c.tireDirt[i] > 0.35 && c.v > 4 && c.spillCool <= 0) {
+          const sp = addSpill(R, s_i, d_i, c.tireDirtKind[i], 0.22 + c.tireDirt[i] * 0.35, 1.5 + rng() * 0.9);
+          c.spillCool = 0.18;
+          if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: sp.s, d: sp.d, wx: sp.wx, wy: sp.wy, c });
+        }
+        c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
+      }
+      const q = querySpill(R, s_i, d_i);
+      if (q) {
+        const w = q.weight * q.spill.amount;
+        if (w > 0.02) {
+          muMult *= 1 - w * (q.spill.kind === 'gravel' ? 0.36 : 0.24);
+          crrAdd += w * (q.spill.kind === 'gravel' ? 0.085 : 0.035);
+          gz_i += w * (q.spill.kind === 'gravel' ? 0.012 : 0.006) * Math.sin(s_i * 6.5 + i);
+          q.spill.amount -= h * (0.035 + 0.0016 * c.v);
+          if (c.v > 10 && c.spillCool <= 0) {
+            ev.push({ type: 'spillKick', kind: q.spill.kind, s: s_i, d: d_i, wx: q.spill.wx, wy: q.spill.wy, intensity: w });
+            c.spillCool = 0.14;
+          }
+        }
+      }
+    }
+
+    _wSurf[i] = surf_i;
+    _wMu[i] = muMult;
+    _wCrr[i] = crrAdd;
+    _wZ[i] = gz_i;
+  }
+
+  if (R.spills && R.spills.length) {
+    for (let i = R.spills.length - 1; i >= 0; i--) {
+      if (R.spills[i].amount < 0.04) R.spills.splice(i, 1);
+    }
+  }
+
   stepVehicle(c, R.veh, h, {
     surface: surf,
+    wheelSurf: _wSurf,
+    wheelMu: _wMu,
+    wheelCrr: _wCrr,
+    wheelZ: _wZ,
     muScale: pace.muScale,
     powerScale: pace.powerScale,
     dragScale: pace.dragScale,
     downforceScale: pace.downforceScale,
     bankRad: G.bank[c.segIdx],
     bankSign: Math.sign(G.signedK[c.segIdx]),
-    trackNx: G.nx[c.segIdx],
-    trackNy: G.ny[c.segIdx],
+    trackNx: nx,
+    trackNy: ny,
     kappa: G.ks[c.segIdx],
     speedLimit: (c.pitState === 'lane' || c.pitState === 'exit') ? (R.carKind === 'kart' ? 16.7 : 22.2) : 0,
   });

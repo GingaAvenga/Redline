@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { geo, pose } from '../js/geometry.js';
+import { geo, pose, kerbHeightAt } from '../js/geometry.js';
+import { newRace, grid, step, addSpill } from '../js/sim.js';
+import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
@@ -553,6 +555,93 @@ test('35. Pit-wall nose end-cap near d=wallAbs stops longitudinally without popp
   assert(Math.hypot(c.x - ps.x, c.y - ps.y) < 0.2, `expected bounded end-cap displacement, moved ${Math.hypot(c.x - ps.x, c.y - ps.y)}m`);
   const latDisp = Math.abs((c.x - ps.x) * nx + (c.y - ps.y) * ny);
   assert(latDisp < 0.02, `expected no lateral pop at pit-wall nose, latDisp=${latDisp}m`);
+});
+
+test('36. kerbHeightAt returns 0 on asphalt/straights, >0.04m on apex kerb with sawtooth ribs', () => {
+  const G = geo(TRACKS.monza);
+  let apexIdx = -1, apexSide = 1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 && G.kerbEndL[i] === 255) { apexIdx = i; apexSide = -1; break; }
+    if (G.kerbR[i] === 1 && G.kerbEndR[i] === 255) { apexIdx = i; apexSide = 1; break; }
+  }
+  assert(apexIdx >= 0, 'Monza must have a full-height apex kerb');
+  const sApex = apexIdx * G.ds;
+  assert.equal(kerbHeightAt(G, sApex, 0, apexIdx), 0, 'asphalt center must have 0 kerb height');
+  const hs = [0, 0.2125, 0.425, 0.6375].map(off => kerbHeightAt(G, sApex + off, apexSide * (G.hw + 0.55), apexIdx));
+  assert(Math.min(...hs) > 0.04, `apex kerb crest must be > 0.04m, got ${Math.min(...hs)}`);
+  assert(Math.max(...hs) - Math.min(...hs) > 0.008, `sawtooth kerb ribs must vary along s, got ${hs.join(', ')}`);
+  const straightIdx = G.kerbL.findIndex((v, i) => v === 0 && G.kerbR[i] === 0);
+  assert(straightIdx >= 0);
+  assert.equal(kerbHeightAt(G, straightIdx * G.ds, G.hw + 0.55, straightIdx), 0, 'straight without kerb must be 0');
+});
+
+test('37. Asymmetric raised kerb climb compresses inside suspension and induces roll', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 40, theta: 0, in: { thr: 0.5, brk: 0, str: 0, rev: false } });
+  let maxCompDiff = 0;
+  for (let i = 0; i < 12; i++) {
+    stepVehicle(c, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['kerb', 'asphalt', 'kerb', 'asphalt'],
+      wheelZ: [0.065, 0, 0.065, 0],
+    });
+    maxCompDiff = Math.max(maxCompDiff, c.comp[0] - c.comp[1]);
+  }
+  assert(maxCompDiff > 0.02, `left suspension must compress more than right on kerb climb (maxDiff=${maxCompDiff.toFixed(4)})`);
+  assert(Math.abs(c.roll) > 0.005, `asymmetric kerb must induce chassis roll, got ${c.roll}`);
+});
+
+test('38. Split-surface gravel drag pulls yaw toward gravel side', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 45, theta: 0, in: { thr: 0.3, brk: 0, str: 0, rev: false } });
+  for (let i = 0; i < 20; i++) {
+    stepVehicle(c, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['asphalt', 'gravel', 'asphalt', 'gravel'],
+    });
+  }
+  assert(c.omega < -0.02, `right-side gravel drag must induce negative omega, got ${c.omega}`);
+});
+
+test('39. Gravel off-track picks up tireDirt, deposits spill on track, and traffic sweeps it', () => {
+  let seed = 17;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const grvIdx = G.gravelSide.findIndex(v => v !== 0);
+  assert(grvIdx >= 0, 'Monza must have a gravelSide section');
+  const side = G.gravelSide[grvIdx];
+  const sGrv = grvIdx * G.ds;
+  const c = R.cars[0];
+  // Place car in gravel moving back toward asphalt
+  const pGrv = pose(G, sGrv, side * (G.hw + 2.5));
+  c.s = sGrv; c.d = side * (G.hw + 2.5); c.segIdx = grvIdx;
+  c.x = pGrv.x; c.y = pGrv.y; c.theta = pGrv.a - side * 0.35;
+  c.vx = Math.cos(c.theta) * 28; c.vy = Math.sin(c.theta) * 28; c.v = 28;
+  c.inCmd = { thr: 0.4, brk: 0, str: 0, rev: false };
+  for (let k = 0; k < 25; k++) step(R, 0.05, rng);
+  assert(R.spills.length > 0, 'off-track car rejoining from gravel must deposit at least one spill');
+  const sp = R.spills[0];
+  assert(Math.abs(sp.d) <= G.hw + 0.6, `spill must land on racing surface (|d| <= ${G.hw + 0.6}), got ${sp.d}`);
+
+  // Sweep test: car driving directly over a fresh centerline spill sweeps sp.amount down
+  const sTest = (sGrv + 120) % G.L;
+  const sp2 = addSpill(R, sTest, 0, 'gravel', 0.8, 2.5);
+  assert(sp2, 'addSpill must create centerline spill');
+  const amtBefore = sp2.amount;
+  const c2 = R.cars[1];
+  const sSweep = ((sTest - 1.5) % G.L + G.L) % G.L;
+  const pSp = pose(G, sSweep, R.veh.trackW * 0.5);
+  c2.p = sSweep / G.L; c2.s = sSweep; c2.d = R.veh.trackW * 0.5; c2.segIdx = Math.floor(sSweep / G.ds) % G.N;
+  c2.x = pSp.x; c2.y = pSp.y; c2.theta = pSp.a;
+  c2.vx = Math.cos(pSp.a) * 45; c2.vy = Math.sin(pSp.a) * 45; c2.v = 45;
+  for (let k = 0; k < 4; k++) step(R, 0.05, rng);
+  assert(sp2.amount < amtBefore, `traffic driving over spill must sweep amount down (${amtBefore} -> ${sp2.amount})`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

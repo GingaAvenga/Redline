@@ -229,7 +229,7 @@ export function makeView(cv) {
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
   let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
-  let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
+  let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
   let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
@@ -276,6 +276,37 @@ export function makeView(cv) {
     color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
+  const spillGeo = new THREE.PlaneGeometry(2, 2);
+  spillGeo.rotateX(-Math.PI / 2);
+  const makeSpillTex = isGravel => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 6, 64, 64, 60);
+    gr.addColorStop(0, isGravel ? 'rgba(182,162,128,0.52)' : 'rgba(98,74,48,0.56)');
+    gr.addColorStop(0.65, isGravel ? 'rgba(168,148,116,0.24)' : 'rgba(84,62,38,0.26)');
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 128);
+    let seed = isGravel ? 1337 : 4242;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    for (let k = 0; k < (isGravel ? 160 : 120); k++) {
+      const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 56;
+      const x = 64 + Math.cos(a) * r, y = 64 + Math.sin(a) * r;
+      const sz = isGravel ? (1.2 + rnd() * 2.6) : (1.5 + rnd() * 3.2);
+      g.fillStyle = isGravel
+        ? (rnd() > 0.45 ? 'rgba(204,186,154,0.85)' : 'rgba(136,118,92,0.85)')
+        : (rnd() > 0.5 ? 'rgba(112,86,58,0.78)' : 'rgba(66,48,30,0.82)');
+      g.beginPath();
+      g.arc(x, y, sz, 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+  const gravelSpillTex = makeSpillTex(true);
+  const dirtSpillTex = makeSpillTex(false);
 
   const projVec = new THREE.Vector3();
 
@@ -434,6 +465,8 @@ export function makeView(cv) {
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
     for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
+    for (const m of spillMeshes.values()) { fxGroup.remove(m); m.material.dispose(); }
+    spillMeshes.clear();
     marks = []; debris = []; parts = []; rings = [];
   }
 
@@ -714,6 +747,20 @@ export function makeView(cv) {
         }
         for (let i = 0; i < 3; i++) {
           emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.18, 0x26282c, 0.42, 'smoke');
+        }
+      } else if (e.type === 'spill' || e.type === 'spillKick') {
+        const isGrv = e.kind === 'gravel';
+        const col = isGrv ? 0xc8b28e : 0x7d6245;
+        const hexCol = isGrv ? '#b8a484' : '#6b533b';
+        const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
+        const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
+        const nPuff = e.type === 'spill' ? 3 : 2;
+        for (let i = 0; i < nPuff; i++) {
+          emit(wx, wy, e.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, col, 0.42, 'smoke');
+        }
+        if (Math.random() < (e.type === 'spill' ? 0.8 : 0.45)) {
+          const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.4);
+          spawnDebris(wx, wy, e.s, Math.cos(a) * sp, Math.sin(a) * sp, 'rubber', hexCol, carW * 0.55);
         }
       }
     }
@@ -1140,6 +1187,15 @@ export function makeView(cv) {
                 emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.6, (Math.random() - 0.5) * u * 0.6, carW * (0.12 + 0.08 * slipInt), 0xebedf0, 0.45 + 0.15 * slipInt, 'smoke');
               }
             }
+            const ws = c.wheelSurf?.[i];
+            if (ws === 'gravel' && Math.random() < 0.45) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * 0.18, 0xc8b28e, 0.48, 'smoke');
+              if (Math.random() < 0.25) spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * u * 1.6, (Math.random() - 0.5) * u * 1.6, 'rubber', '#b8a484', carW * 0.45);
+            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.35) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.9, (Math.random() - 0.5) * u * 0.9, carW * 0.16, 0x7d6847, 0.44, 'smoke');
+            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.22) {
+              emit(wx, wy, c.s, (Math.random() - 0.5) * u * 0.5, (Math.random() - 0.5) * u * 0.5, carW * 0.11, 0x9b8669, 0.34, 'smoke');
+            }
           }
           if (c.offTrack && Math.random() < 0.4) {
             emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 1.2, (Math.random() - 0.5) * u * 1.2, carW * 0.2, 0xc9b08a, 0.45, 'smoke');
@@ -1232,6 +1288,43 @@ export function makeView(cv) {
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
         } else {
           tm.mesh.visible = false;
+        }
+      }
+
+      // Sync dynamic dirt/gravel spill patches on track
+      const spills = R.spills || [];
+      const activeSpillIds = new Set();
+      for (let i = 0; i < spills.length; i++) {
+        const sp = spills[i];
+        activeSpillIds.add(sp.id);
+        let mesh = spillMeshes.get(sp.id);
+        if (!mesh) {
+          const mat = new THREE.MeshBasicMaterial({
+            map: sp.kind === 'gravel' ? gravelSpillTex : dirtSpillTex,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -0.5,
+            polygonOffsetUnits: -1,
+          });
+          mesh = new THREE.Mesh(spillGeo, mat);
+          const w = toWorld(sp.wx, sp.wy, sp.s, sp.d);
+          mesh.position.set(w.x, w.y + 0.0055, w.z);
+          mesh.rotation.y = (sp.seed || 0) * 0.628;
+          mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+          mesh.renderOrder = 16;
+          fxGroup.add(mesh);
+          spillMeshes.set(sp.id, mesh);
+        }
+        mesh.material.opacity = Math.min(0.88, 0.18 + sp.amount * 0.72);
+        mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+      }
+      for (const [id, mesh] of spillMeshes.entries()) {
+        if (!activeSpillIds.has(id)) {
+          fxGroup.remove(mesh);
+          mesh.material.dispose();
+          spillMeshes.delete(id);
         }
       }
 

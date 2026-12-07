@@ -1427,7 +1427,7 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
       // Vertical heave from physics suspension compression
       const rawComp = comp ? comp[i] || 0 : 0;
-      const dy = Math.max(-wa.r * 0.14, Math.min(wa.r * 0.18, (rawComp - 0.012) * scale * 1.8));
+      const dy = Math.max(-wa.r * 0.22, Math.min(wa.r * 0.28, (rawComp - 0.012) * scale * 2.2));
       wa.uprightGroup.position.y = dy;
 
       // Articulate wishbones, pushrod & steering tie-rod to upright

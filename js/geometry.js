@@ -264,8 +264,55 @@ export function geo(t) {
     else { taper(wallPos, minClear); taper(wallNeg, minClear); }
   }
 
+  // Per-segment apex/exit kerbs (matching render-art.js) & longitudinal end tapers
+  const kerbL = new Uint8Array(N); // side = -1
+  const kerbR = new Uint8Array(N); // side = +1
+  const kerbEndL = new Uint8Array(N);
+  const kerbEndR = new Uint8Array(N);
+  if (t.type !== 'oval') {
+    const turnDir = new Int8Array(N);
+    for (let i = 0; i < N; i++) {
+      const dAng = wrapA(ang[(i + 1) % N] - ang[(i - 1 + N) % N]);
+      turnDir[i] = Math.abs(dAng) > 1e-4 ? Math.sign(dAng) : 0;
+    }
+    const inPitCorridor = (sPos, side) => {
+      if (side !== pit.side) return false;
+      const sr = ((((sPos + L * 0.5) % L) + L) % L) - L * 0.5;
+      return sr >= pit.entryStartS - 4 && sr <= pit.exitEndS + 4;
+    };
+    for (let i = 0; i < N; i++) {
+      const dir = turnDir[i];
+      if (cn[i] >= 0.45 && dir !== 0 && !inPitCorridor(i * ds, dir)) {
+        if (dir < 0) kerbL[i] = 1;
+        else kerbR[i] = 1;
+      }
+      const prev1 = (i - 1 + N) % N;
+      const prev2 = (i - 2 + N) % N;
+      if (cn[i] >= 0.22 && cn[i] < 0.6 && cn[prev1] >= 0.4 && cn[prev2] > cn[i]) {
+        const exitDir = turnDir[prev1] || turnDir[prev2] || dir;
+        if (exitDir !== 0 && !inPitCorridor(i * ds, -exitDir)) {
+          if (-exitDir < 0 && !kerbL[i]) kerbL[i] = 2;
+          else if (-exitDir > 0 && !kerbR[i]) kerbR[i] = 2;
+        }
+      }
+    }
+    const computeEndTaper = (kArr, endArr) => {
+      const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
+      for (let i = 0; i < N; i++) {
+        if (!kArr[i]) continue;
+        let df = 0, db = 0;
+        while (df < N && kArr[(i + df + 1) % N]) df++;
+        while (db < N && kArr[(i - db - 1 + N) % N]) db++;
+        const frac = Math.min(1, (Math.min(df, db) + 0.5) / taperSegs);
+        endArr[i] = Math.round(frac * 255);
+      }
+    };
+    computeEndTaper(kerbL, kerbEndL);
+    computeEndTaper(kerbR, kerbEndR);
+  }
+
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
@@ -320,6 +367,22 @@ export function pitOffsetAt(G, sRel) {
   return fastD + (edgeD - fastD) * b;
 }
 
+export function kerbHeightAt(G, s, d, segIdx) {
+  if (!G || G.type === 'oval' || !G.kerbL || !G.kerbR) return 0;
+  const side = d >= 0 ? 1 : -1;
+  const kerbKind = side < 0 ? G.kerbL[segIdx] : G.kerbR[segIdx];
+  if (!kerbKind) return 0;
+  const dIn = G.hw - 0.15;
+  const u = (Math.abs(d) - dIn) / 1.50;
+  if (u < 0 || u > 1) return 0;
+  const peakH = kerbKind === 1 ? 0.068 : 0.052;
+  const ramp = u < 0.25 ? u / 0.25 : u <= 0.78 ? 1 : Math.max(0.18, 1 - ((u - 0.78) / 0.22) * 0.82);
+  const rib = (u >= 0.18 && u <= 0.85) ? 0.014 * (0.5 + 0.5 * Math.sin(s * ((Math.PI * 2) / 0.85))) : 0;
+  const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
+  const taper = endArr ? endArr[segIdx] / 255 : 1;
+  return (peakH * ramp + rib * ramp) * taper;
+}
+
 export function surfaceAt(G, s, d, segIdx, inPit = false) {
   const { L, hw, pit, gravelSide } = G;
   const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
@@ -327,8 +390,24 @@ export function surfaceAt(G, s, d, segIdx, inPit = false) {
     return 'pit';
   }
   if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
-  if (Math.abs(d) <= hw) return 'asphalt';
-  if (Math.abs(d) <= hw + 1.5) return 'kerb';
+  const absD = Math.abs(d);
+  if (absD <= hw - 0.15) return 'asphalt';
+  if (absD <= hw + 1.35) {
+    const hasKerb = G.type !== 'oval' && (d < 0 ? G.kerbL?.[segIdx] : G.kerbR?.[segIdx]);
+    if (hasKerb) return 'kerb';
+    if (absD <= hw) return 'asphalt';
+  }
   if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';
   return 'grass';
+}
+
+export function surfaceHeightAt(G, s, d, segIdx, surf, trackType) {
+  if (surf === 'kerb') return kerbHeightAt(G, s, d, segIdx);
+  if (surf === 'grass') return -0.008 + 0.020 * Math.sin(s * 1.15 + d * 0.7) + 0.010 * Math.cos(s * 2.9 - d * 1.4);
+  if (surf === 'gravel') return -0.018 + 0.022 * Math.sin(s * 2.4 + d * 1.3) + 0.014 * Math.cos(s * 5.1 + d * 2.1);
+  if (surf === 'dirt') return -0.006 + 0.015 * Math.sin(s * 1.9 + d * 1.1);
+  const amp = trackType === 'street' ? 0.008 : trackType === 'oval' ? 0.003 : 0.004;
+  const undul = amp * (0.6 * Math.sin(s * 0.21) + 0.4 * Math.sin(s * 0.67 + 1.3));
+  const crown = G ? 0.003 * (1 - Math.min(1, (d / Math.max(1, G.hw)) ** 2)) : 0;
+  return undul + crown;
 }
