@@ -205,4 +205,16 @@ for (const tier of TIERS) {
   }
 }
 
+// Headless/muted audio engine onEvents safety check
+{
+  const engine = createAudioEngine();
+  assert.equal(typeof engine.onEvents, 'function', 'createAudioEngine exposes onEvents');
+  engine.onEvents([], { cars: [] });
+  engine.onEvents([
+    { type: 'contact', id: 0, sev: 0.8 },
+    { type: 'wall', id: 0, imp: 1.2 },
+    { type: 'partBreak', id: 0 },
+  ], { cars: [{ id: 0, x: 0, y: 0, z: 0 }] });
+}
+
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

@@ -518,6 +518,35 @@ export function createAudioEngine() {
     tireGain.connect(dryMix);
     tireSrc.start(0, Math.random() * 1.5);
 
+    // Resonant tire squeal layer (dual detuned FM-modulated oscillators, silent during mild grip)
+    const squealOsc1 = ctx.createOscillator();
+    squealOsc1.type = 'sawtooth';
+    squealOsc1.frequency.value = 920;
+    const squealOsc2 = ctx.createOscillator();
+    squealOsc2.type = 'sawtooth';
+    squealOsc2.frequency.value = 935;
+    const squealMod = ctx.createOscillator();
+    squealMod.type = 'sine';
+    squealMod.frequency.value = 28;
+    const squealModGain = ctx.createGain();
+    squealModGain.gain.value = 14;
+    squealMod.connect(squealModGain);
+    squealModGain.connect(squealOsc1.frequency);
+    squealModGain.connect(squealOsc2.frequency);
+    const squealBp = ctx.createBiquadFilter();
+    squealBp.type = 'bandpass';
+    squealBp.frequency.value = 960;
+    squealBp.Q.value = 5.0;
+    const squealGain = ctx.createGain();
+    squealGain.gain.value = 0;
+    squealOsc1.connect(squealBp);
+    squealOsc2.connect(squealBp);
+    squealBp.connect(squealGain);
+    squealGain.connect(dryMix);
+    squealOsc1.start(0);
+    squealOsc2.start(0);
+    squealMod.start(0);
+
     const rumbleSrc = ctx.createBufferSource();
     rumbleSrc.buffer = noiseBuf;
     rumbleSrc.loop = true;
@@ -591,6 +620,12 @@ export function createAudioEngine() {
       tireSrc,
       tireBp,
       tireGain,
+      squealOsc1,
+      squealOsc2,
+      squealMod,
+      squealModGain,
+      squealBp,
+      squealGain,
       rumbleSrc,
       rumbleGain,
       directDelay,
@@ -612,6 +647,7 @@ export function createAudioEngine() {
       disposeSource(v.src);
       try {
         v.tireSrc.stop(); v.rumbleSrc.stop();
+        v.squealOsc1.stop(); v.squealOsc2.stop(); v.squealMod.stop();
         v.dryMix.disconnect();
         v.directPanner.disconnect();
         for (const r of v.reflSlots) r.panner.disconnect();
@@ -684,52 +720,168 @@ export function createAudioEngine() {
     }
   }
 
+  const lastEventAt = new Map();
+
   function onEvents(evs, R) {
-    if (!enabled || !ctx || ctx.state !== 'running' || !evs || !evs.length || !R) return;
+    if (!enabled || !ctx || ctx.state !== 'running' || !Array.isArray(evs) || !evs.length || !R || !R.cars) return;
     const now = ctx.currentTime;
     let spawned = 0;
-    for (let i = 0; i < evs.length && spawned < 3; i++) {
+    const maxVoicesPerTick = 4;
+
+    for (let i = 0; i < evs.length && spawned < maxVoicesPerTick; i++) {
       const e = evs[i];
-      if (e.type !== 'crash' && e.type !== 'wall' && e.type !== 'blowup' && e.type !== 'rub') continue;
+      if (!e || !e.type) continue;
+      const isContact = e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub';
+      const isHeavy = e.type === 'wall' || e.type === 'landing' || e.type === 'rollImpact' || e.type === 'crash' || e.type === 'blowup';
+      const isBreak = e.type === 'partBreak' || e.type === 'aeroLoss' || e.type === 'interlock';
+      if (!isContact && !isHeavy && !isBreak) continue;
+
+      const prevT = lastEventAt.get(e.type) ?? -1;
+      if (now - prevT < 0.035) continue;
+
       const car = e.c || R.cars[e.id];
       if (!car) continue;
       const ac = solveCarAcoustics(world, car, mic, { maxReflections: 0 });
       if (ac.dist > 450) continue;
+
+      lastEventAt.set(e.type, now);
       spawned++;
 
-      const src = ctx.createBufferSource();
-      src.buffer = noiseBuf;
-      const filt = ctx.createBiquadFilter();
-      filt.type = e.type === 'rub' ? 'bandpass' : 'lowpass';
-      filt.frequency.value = e.type === 'blowup' ? 950 : e.type === 'rub' ? 1400 : 620;
-      const env = ctx.createGain();
-      const peak = clamp(ac.gain * (e.type === 'rub' ? 0.25 : 0.72), 0.01, 0.75);
-      const dur = e.type === 'blowup' ? 0.65 : e.type === 'rub' ? 0.14 : 0.34;
       const startAt = now + ac.delaySec;
-      env.gain.setValueAtTime(0.0001, startAt);
-      env.gain.exponentialRampToValueAtTime(peak, startAt + 0.015);
-      env.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
-
       const panner = ctx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
       panner.rolloffFactor = 0;
       setPannerPos(panner, ac.carX, ac.carY, ac.carZ, now);
-
-      src.connect(filt);
-      filt.connect(env);
-      env.connect(panner);
       panner.connect(masterGain);
 
-      if (revBuses) {
+      const cleanupNodes = [panner];
+      const sendReverb = (node, amount) => {
+        if (!revBuses || amount <= 0) return;
         const rs = ctx.createGain();
-        rs.gain.value = clamp(ac.reverb.concrete * 0.65 + ac.reverb.open * 0.25, 0.05, 0.8);
-        env.connect(rs);
+        rs.gain.value = clamp((ac.reverb.concrete * 0.65 + ac.reverb.open * 0.25) * amount, 0.02, 0.7);
+        node.connect(rs);
         rs.connect(revBuses.concrete.conv);
-      }
+        cleanupNodes.push(rs);
+      };
 
-      src.start(startAt, Math.random() * 0.5, dur + 0.05);
-      src.onended = () => { try { panner.disconnect(); env.disconnect(); } catch { } };
+      if (isContact) {
+        const sev = clamp(e.sev ?? 0.5, 0.15, 1.5);
+        const peak = clamp(ac.gain * (0.22 + sev * 0.32), 0.015, 0.65);
+
+        // Sharp metallic/carbon clack
+        const clackSrc = ctx.createBufferSource();
+        clackSrc.buffer = noiseBuf;
+        const clackBp = ctx.createBiquadFilter();
+        clackBp.type = 'bandpass';
+        clackBp.frequency.value = 1550 + sev * 650;
+        clackBp.Q.value = 2.6;
+        const clackEnv = ctx.createGain();
+        clackEnv.gain.setValueAtTime(0.0001, startAt);
+        clackEnv.gain.exponentialRampToValueAtTime(peak, startAt + 0.006);
+        clackEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.11);
+        clackSrc.connect(clackBp);
+        clackBp.connect(clackEnv);
+        clackEnv.connect(panner);
+        sendReverb(clackEnv, 0.45);
+        clackSrc.start(startAt, Math.random() * 0.5, 0.14);
+
+        // Body thud
+        const thudOsc = ctx.createOscillator();
+        thudOsc.type = 'triangle';
+        thudOsc.frequency.setValueAtTime(125 + sev * 35, startAt);
+        thudOsc.frequency.exponentialRampToValueAtTime(48, startAt + 0.09);
+        const thudEnv = ctx.createGain();
+        thudEnv.gain.setValueAtTime(0.0001, startAt);
+        thudEnv.gain.exponentialRampToValueAtTime(peak * 0.75, startAt + 0.008);
+        thudEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.1);
+        thudOsc.connect(thudEnv);
+        thudEnv.connect(panner);
+        thudOsc.start(startAt);
+        thudOsc.stop(startAt + 0.11);
+        cleanupNodes.push(clackEnv, thudEnv);
+
+        clackSrc.onended = () => {
+          for (const n of cleanupNodes) { try { n.disconnect(); } catch { } }
+        };
+      } else if (isHeavy) {
+        const imp = clamp(e.imp ?? 0.65, 0.2, 1.8);
+        const dur = e.type === 'blowup' ? 0.62 : clamp(0.26 + imp * 0.16, 0.26, 0.52);
+        const peak = clamp(ac.gain * (0.38 + imp * 0.34), 0.02, 0.8);
+
+        // Deep sub-bass chassis thump
+        const subOsc = ctx.createOscillator();
+        subOsc.type = 'sine';
+        subOsc.frequency.setValueAtTime(92 + imp * 20, startAt);
+        subOsc.frequency.exponentialRampToValueAtTime(32, startAt + 0.18);
+        const subEnv = ctx.createGain();
+        subEnv.gain.setValueAtTime(0.0001, startAt);
+        subEnv.gain.exponentialRampToValueAtTime(peak * 0.9, startAt + 0.01);
+        subEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.22);
+        subOsc.connect(subEnv);
+        subEnv.connect(panner);
+        subOsc.start(startAt);
+        subOsc.stop(startAt + 0.24);
+
+        // Crunch / scrape noise burst
+        const crunchSrc = ctx.createBufferSource();
+        crunchSrc.buffer = noiseBuf;
+        const crunchLp = ctx.createBiquadFilter();
+        crunchLp.type = 'lowpass';
+        crunchLp.frequency.value = 720 + imp * 320;
+        const crunchEnv = ctx.createGain();
+        crunchEnv.gain.setValueAtTime(0.0001, startAt);
+        crunchEnv.gain.exponentialRampToValueAtTime(peak * 0.85, startAt + 0.014);
+        crunchEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+        crunchSrc.connect(crunchLp);
+        crunchLp.connect(crunchEnv);
+        crunchEnv.connect(panner);
+        sendReverb(crunchEnv, 0.85);
+        crunchSrc.start(startAt, Math.random() * 0.5, dur + 0.05);
+
+        // High metallic rattle
+        const rattleSrc = ctx.createBufferSource();
+        rattleSrc.buffer = noiseBuf;
+        const rattleHp = ctx.createBiquadFilter();
+        rattleHp.type = 'highpass';
+        rattleHp.frequency.value = 2400;
+        const rattleEnv = ctx.createGain();
+        rattleEnv.gain.setValueAtTime(0.0001, startAt);
+        rattleEnv.gain.exponentialRampToValueAtTime(peak * 0.42, startAt + 0.008);
+        rattleEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur * 0.65);
+        rattleSrc.connect(rattleHp);
+        rattleHp.connect(rattleEnv);
+        rattleEnv.connect(panner);
+        rattleSrc.start(startAt, Math.random() * 0.5, dur * 0.7);
+        cleanupNodes.push(subEnv, crunchEnv, rattleEnv);
+
+        crunchSrc.onended = () => {
+          for (const n of cleanupNodes) { try { n.disconnect(); } catch { } }
+        };
+      } else {
+        // partBreak / aeroLoss / interlock: crisp carbon shatter/snap transient
+        const peak = clamp(ac.gain * 0.55, 0.02, 0.7);
+        const snapSrc = ctx.createBufferSource();
+        snapSrc.buffer = noiseBuf;
+        const snapBp = ctx.createBiquadFilter();
+        snapBp.type = 'bandpass';
+        snapBp.frequency.value = 2850;
+        snapBp.Q.value = 1.8;
+        const snapEnv = ctx.createGain();
+        snapEnv.gain.setValueAtTime(0.0001, startAt);
+        snapEnv.gain.exponentialRampToValueAtTime(peak, startAt + 0.004);
+        snapEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.14);
+        snapSrc.connect(snapBp);
+        snapBp.connect(snapEnv);
+        snapEnv.connect(panner);
+        sendReverb(snapEnv, 0.55);
+        snapSrc.start(startAt, Math.random() * 0.5, 0.16);
+        cleanupNodes.push(snapEnv);
+
+        snapSrc.onended = () => {
+          for (const n of cleanupNodes) { try { n.disconnect(); } catch { } }
+        };
+      }
     }
   }
 
@@ -877,6 +1029,23 @@ export function createAudioEngine() {
         const tireAmt = dtState.running && (car.v || 0) > 6 ? clamp((slip - 0.55) * 0.45 + lock * 0.25, 0, 0.35) : 0;
         safeSet(v.tireGain.gain, tireAmt, now, 0.04);
         safeSet(v.tireBp.frequency, 950 + slip * 750, now, 0.05);
+
+        // Resonant tire squeal (silent during mild grip scrubbing, ramps sharply on slide/lockup)
+        const slideDrive = clamp((slip - 0.72) / 0.28, 0, 1);
+        const lockDrive = lock > 0 ? 0.75 : 0;
+        const squealDrive = Math.max(slideDrive, lockDrive);
+        const squealSpeed = clamp(((car.v || 0) - 5) / 25, 0, 1);
+        const squealAmt = dtState.running && (car.v || 0) > 5 && squealDrive > 0
+          ? Math.pow(squealDrive, 1.35) * squealSpeed * 0.16
+          : 0;
+        const squealFreq = 880 + squealDrive * 560 + clamp((car.v || 0) / 80, 0, 1) * 110;
+        safeSet(v.squealOsc1.frequency, squealFreq, now, 0.04);
+        safeSet(v.squealOsc2.frequency, squealFreq * 1.016, now, 0.04);
+        safeSet(v.squealBp.frequency, squealFreq * 1.05, now, 0.04);
+        safeSet(v.squealBp.Q, 4.5 + squealDrive * 5.0, now, 0.05);
+        safeSet(v.squealMod.frequency, 26 + squealDrive * 24, now, 0.05);
+        safeSet(v.squealModGain.gain, 12 + squealDrive * 38, now, 0.05);
+        safeSet(v.squealGain.gain, squealAmt, now, 0.035);
 
         const onRough = car.surface === 'kerb' || car.surface === 'gravel' || car.surface === 'grass';
         const rumbleAmt = onRough && (car.v || 0) > 4 ? clamp((car.v / 50) * (car.surface === 'gravel' ? 0.32 : 0.22), 0, 0.35) : 0;
