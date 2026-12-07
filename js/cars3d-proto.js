@@ -136,12 +136,14 @@ export function registerProtoParts() {
     // Dark interior tub base
     addBox(g, L * 0.24, L * 0.045, W * 0.24, mats.dark, L * 0.01, L * 0.125, 0);
 
-    // Low teardrop endurance bubble canopy
-    const canopyGeo = new THREE.SphereGeometry(1, 20, 14);
-    canopyGeo.scale(L * 0.175, L * 0.068, W * 0.165);
-    const canopy = setShadow(new THREE.Mesh(canopyGeo, mats.glass));
-    canopy.position.set(L * 0.01, L * 0.148, 0);
-    g.add(canopy);
+    // Faceted low-drag endurance teardrop canopy (matches open-wheel/LMH faceted style)
+    const canopyStations = [
+      { x: -L * 0.16, pts: makeFacetedRing(L * 0.132, L * 0.168, W * 0.135, W * 0.085, 0, 0.72, 0.02) },
+      { x: -L * 0.04, pts: makeFacetedRing(L * 0.132, L * 0.208, W * 0.175, W * 0.120, 0, 0.72, 0.03) },
+      { x:  L * 0.07, pts: makeFacetedRing(L * 0.132, L * 0.198, W * 0.170, W * 0.115, 0, 0.72, 0.03) },
+      { x:  L * 0.18, pts: makeFacetedRing(L * 0.128, L * 0.142, W * 0.130, W * 0.095, 0, 0.74, 0.02) },
+    ];
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations), mats.glass)));
 
     // Narrow roof scoop / airbox
     addBox(g, L * 0.12, L * 0.026, W * 0.062, mat1, -L * 0.04, L * 0.205, 0);
