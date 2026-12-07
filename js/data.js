@@ -4,56 +4,81 @@
 // Car footprint: real length lm in meters, width w as a fraction of length. Shared by physics and drawing.
 export const CAR = { kart: { lm: 2.0, w: .62 }, formula: { lm: 4.8, w: .42 }, gp: { lm: 5.5, w: .4 }, indy: { lm: 5.1, w: .42 }, gt: { lm: 4.6, w: .47 }, proto: { lm: 4.75, w: .46 }, hyper: { lm: 5.0, w: .47 }, stock: { lm: 4.9, w: .46 }, truck: { lm: 5.2, w: .47 } };
 
-// Normalized body-frame compound colliders (units of halfL, halfW) mapped 1:1 to OPEN_WHEEL_SLOTS in cars3d.js.
+// Normalized body-frame compound colliders (units of halfL, halfW) matched to 3D slot meshes in cars3d*.js.
 const openShapes = (wingW, podLy, podHw, rwW) => [
-  { kind: 'chassis', slot: 'engineCover', lx: -0.66, ly: 0, hl: 0.22, hw: 0.24 },
-  { kind: 'chassis', slot: 'sidepods',    lx: -0.11, ly:  podLy, hl: 0.35, hw: podHw },
-  { kind: 'chassis', slot: 'sidepods',    lx: -0.11, ly: -podLy, hl: 0.35, hw: podHw },
-  { kind: 'chassis', slot: 'monocoque',   lx: -0.06, ly: 0, hl: 0.38, hw: 0.28 },
-  { kind: 'chassis', slot: 'monocoque',   lx:  0.64, ly: 0, hl: 0.32, hw: 0.16 },
-  { kind: 'wing',    slot: 'frontWing',   lx:  0.92, ly: 0, hl: 0.10, hw: wingW, front: true },
-  { kind: 'wing',    slot: 'rearWing',    lx: -0.93, ly: 0, hl: 0.08, hw: rwW, front: false },
+  { kind: 'chassis', slot: 'engineCover', lx: -0.695, ly: 0, hl: 0.255, hw: 0.244 },
+  { kind: 'chassis', slot: 'sidepods',    lx: -0.128, ly:  podLy, hl: 0.362, hw: podHw },
+  { kind: 'chassis', slot: 'sidepods',    lx: -0.128, ly: -podLy, hl: 0.362, hw: podHw },
+  { kind: 'chassis', slot: 'monocoque',   lx: -0.06,  ly: 0, hl: 0.38,  hw: 0.29 },
+  { kind: 'chassis', slot: 'monocoque',   lx:  0.66,  ly: 0, hl: 0.34,  hw: 0.16 },
+  { kind: 'wing',    slot: 'frontWing',   lx:  0.905, ly: 0, hl: 0.097, hw: wingW, front: true },
+  { kind: 'wing',    slot: 'rearWing',    lx: -0.933, ly: 0, hl: 0.087, hw: rwW, front: false },
   { kind: 'wheel',   slot: 'wheels', shape: 'cylinder', lx:  0.55, ly:  0.83, hl: 0.144, hw: 0.175, front: true,  right: false, ci: 0 },
   { kind: 'wheel',   slot: 'wheels', shape: 'cylinder', lx:  0.55, ly: -0.83, hl: 0.144, hw: 0.175, front: true,  right: true,  ci: 1 },
   { kind: 'wheel',   slot: 'wheels', shape: 'cylinder', lx: -0.68, ly:  0.83, hl: 0.152, hw: 0.215, front: false, right: false, ci: 2 },
   { kind: 'wheel',   slot: 'wheels', shape: 'cylinder', lx: -0.68, ly: -0.83, hl: 0.152, hw: 0.215, front: false, right: true,  ci: 3 },
 ];
 const kartShapes = [
-  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.66, hw: 0.52 },
-  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.36, hw: 0.92 },
-  { kind: 'chassis', slot: 'bumpers', lx:  0.80, ly: 0, hl: 0.16, hw: 0.58, front: true },
-  { kind: 'chassis', slot: 'bumpers', lx: -0.89, ly: 0, hl: 0.07, hw: 0.90, front: false },
+  { kind: 'chassis', slot: 'chassis', lx: -0.02, ly: 0, hl: 0.70,  hw: 0.52 },
+  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.34,  hw: 0.94 },
+  { kind: 'chassis', slot: 'bumpers', lx:  0.80, ly: 0, hl: 0.16,  hw: 0.62, front: true },
+  { kind: 'chassis', slot: 'bumpers', lx: -0.89, ly: 0, hl: 0.065, hw: 0.90, front: false },
   { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx:  0.61, ly:  0.81, hl: 0.176, hw: 0.145, front: true,  right: false, ci: 0 },
   { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx:  0.61, ly: -0.81, hl: 0.176, hw: 0.145, front: true,  right: true,  ci: 1 },
   { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.61, ly:  0.81, hl: 0.196, hw: 0.195, front: false, right: false, ci: 2 },
   { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.61, ly: -0.81, hl: 0.196, hw: 0.195, front: false, right: true,  ci: 3 },
 ];
-const closedAeroShapes = (noseW, bodyW, tailW) => [
-  { kind: 'chassis', slot: 'body', lx: 0.0, ly: 0, hl: 0.68, hw: bodyW },
-  { kind: 'chassis', slot: 'body', lx: 0.52, ly: 0, hl: 0.42, hw: noseW },
-  { kind: 'chassis', slot: 'body', lx: -0.52, ly: 0, hl: 0.42, hw: tailW },
-  { kind: 'chassis', slot: 'splitter', lx: 0.90, ly: 0, hl: 0.10, hw: noseW * 0.98, front: true },
-  { kind: 'chassis', slot: 'diffuser', lx: -0.90, ly: 0, hl: 0.10, hw: tailW * 0.92, front: false },
-  { kind: 'wing', slot: 'rearWing', lx: -0.92, ly: 0, hl: 0.09, hw: tailW * 0.96, front: false },
+const closedAeroShapes = (b, sp, df, rw) => [
+  { kind: 'chassis', slot: 'body',     lx: 0.0,   ly: 0, hl: 0.68,  hw: b.midW },
+  { kind: 'chassis', slot: 'body',     lx: b.fx,  ly: 0, hl: b.fhl, hw: b.noseW },
+  { kind: 'chassis', slot: 'body',     lx: b.rx,  ly: 0, hl: b.rhl, hw: b.tailW },
+  { kind: 'chassis', slot: 'splitter', lx: sp.lx, ly: 0, hl: sp.hl, hw: sp.hw, front: true },
+  { kind: 'chassis', slot: 'diffuser', lx: df.lx, ly: 0, hl: df.hl, hw: df.hw, front: false },
+  { kind: 'wing',    slot: 'rearWing', lx: rw.lx, ly: 0, hl: rw.hl, hw: rw.hw, front: false },
 ];
-const ovalShapes = (noseW, bodyW, tailW) => [
-  { kind: 'chassis', slot: 'body', lx: 0.0, ly: 0, hl: 0.68, hw: bodyW },
-  { kind: 'chassis', slot: 'body', lx: 0.52, ly: 0, hl: 0.42, hw: noseW },
-  { kind: 'chassis', slot: 'body', lx: -0.52, ly: 0, hl: 0.42, hw: tailW },
-  { kind: 'chassis', slot: 'frontBumper', lx: 0.91, ly: 0, hl: 0.09, hw: noseW, front: true },
-  { kind: 'chassis', slot: 'rearBumper', lx: -0.91, ly: 0, hl: 0.09, hw: tailW, front: false },
-  { kind: 'wing', slot: 'spoiler', lx: -0.92, ly: 0, hl: 0.08, hw: tailW * 0.94, front: false },
+const ovalShapes = (b, fb, rb, sp) => [
+  { kind: 'chassis', slot: 'body',        lx: 0.0,   ly: 0, hl: 0.68,  hw: b.midW },
+  { kind: 'chassis', slot: 'body',        lx: b.fx,  ly: 0, hl: b.fhl, hw: b.noseW },
+  { kind: 'chassis', slot: 'body',        lx: b.rx,  ly: 0, hl: b.rhl, hw: b.tailW },
+  { kind: 'chassis', slot: 'frontBumper', lx: fb.lx, ly: 0, hl: fb.hl, hw: fb.hw, front: true },
+  { kind: 'chassis', slot: 'rearBumper',  lx: rb.lx, ly: 0, hl: rb.hl, hw: rb.hw, front: false },
+  { kind: 'wing',    slot: 'spoiler',     lx: sp.lx, ly: 0, hl: sp.hl, hw: sp.hw, front: false },
 ];
 export const CAR_SHAPES = {
   kart: kartShapes,
-  formula: openShapes(0.88, 0.45, 0.17, 0.54),
-  gp: openShapes(0.94, 0.50, 0.22, 0.56),
-  indy: openShapes(0.88, 0.45, 0.17, 0.50),
-  gt: closedAeroShapes(0.82, 0.94, 0.88),
-  proto: closedAeroShapes(0.72, 0.92, 0.84),
-  hyper: closedAeroShapes(0.74, 0.92, 0.84),
-  stock: ovalShapes(0.84, 0.94, 0.88),
-  truck: ovalShapes(0.86, 0.94, 0.90),
+  formula: openShapes(0.888, 0.47, 0.19, 0.552),
+  gp: openShapes(0.969, 0.49, 0.21, 0.572),
+  indy: openShapes(0.888, 0.47, 0.19, 0.512),
+  gt: closedAeroShapes(
+    { midW: 0.944, fx: 0.556, fhl: 0.416, noseW: 0.88, rx: -0.548, rhl: 0.408, tailW: 0.90 },
+    { lx: 0.900, hl: 0.088, hw: 0.898 },
+    { lx: -0.838, hl: 0.122, hw: 0.720 },
+    { lx: -0.879, hl: 0.107, hw: 0.896 },
+  ),
+  proto: closedAeroShapes(
+    { midW: 0.942, fx: 0.580, fhl: 0.420, noseW: 0.88, rx: -0.530, rhl: 0.400, tailW: 0.90 },
+    { lx: 0.930, hl: 0.085, hw: 0.981 },
+    { lx: -0.872, hl: 0.126, hw: 0.560 },
+    { lx: -0.880, hl: 0.140, hw: 0.940 },
+  ),
+  hyper: closedAeroShapes(
+    { midW: 0.894, fx: 0.580, fhl: 0.420, noseW: 0.84, rx: -0.530, rhl: 0.400, tailW: 0.86 },
+    { lx: 0.935, hl: 0.115, hw: 0.951 },
+    { lx: -0.864, hl: 0.142, hw: 0.720 },
+    { lx: -0.919, hl: 0.171, hw: 0.950 },
+  ),
+  stock: ovalShapes(
+    { midW: 0.974, fx: 0.552, fhl: 0.412, noseW: 0.87, rx: -0.546, rhl: 0.406, tailW: 0.90 },
+    { lx: 0.900, hl: 0.072, hw: 0.870 },
+    { lx: -0.916, hl: 0.036, hw: 0.720 },
+    { lx: -0.892, hl: 0.049, hw: 0.800 },
+  ),
+  truck: ovalShapes(
+    { midW: 0.983, fx: 0.550, fhl: 0.410, noseW: 0.86, rx: -0.544, rhl: 0.404, tailW: 0.90 },
+    { lx: 0.900, hl: 0.068, hw: 0.860 },
+    { lx: -0.908, hl: 0.028, hw: 0.760 },
+    { lx: -0.890, hl: 0.044, hw: 0.800 },
+  ),
 };
 
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
