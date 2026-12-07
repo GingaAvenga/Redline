@@ -217,9 +217,10 @@ function getSharedAssets() {
       map: tireMap,
       bumpMap: tireBump,
       bumpScale: 0.008,
+      side: THREE.DoubleSide,
     })),
     rim: markShared(makeStdMat(0x8e99a8, 0.30, 0.85)),
-    rimDark: markShared(makeStdMat(0x232832, 0.34, 0.72)),
+    rimDark: markShared(makeStdMat(0x232832, 0.34, 0.72, { side: THREE.DoubleSide })),
     rotor: markShared(makeStdMat(0x8e98a6, 0.38, 0.85)),
     caliper: markShared(makeStdMat(0xd92b22, 0.35, 0.35)),
     exhaust: markShared(makeStdMat(0x7c8594, 0.28, 0.88)),
@@ -424,8 +425,10 @@ export function buildWingBladeGeo(span, chordRoot, chordTip, thick, sweep = 0, c
   const spanSegs = 8;
   const profPts = 10;
   const S = spanSegs + 1;
-  const pos = new Float32Array(S * profPts * 3);
-  const uv = new Float32Array(S * profPts * 2);
+  const ringVerts = S * profPts;
+  const capVerts = 2 * (profPts + 1);
+  const pos = new Float32Array((ringVerts + capVerts) * 3);
+  const uv = new Float32Array((ringVerts + capVerts) * 2);
   const indices = [];
 
   for (let s = 0; s < S; s++) {
@@ -437,7 +440,7 @@ export function buildWingBladeGeo(span, chordRoot, chordTip, thick, sweep = 0, c
     const yOff = dihedral * tAbs;
     const cosA = Math.cos(aoa), sinA = Math.sin(aoa);
 
-    // Closed airfoil loop ordered clockwise when viewed from +Z toward -Z
+    // Closed airfoil loop ordered counter-clockwise when viewed from +Z toward -Z
     for (let k = 0; k < profPts; k++) {
       const ang = (k / profPts) * Math.PI * 2;
       const uChord = 0.5 * (1 + Math.cos(ang)); // 1 at LE (+X), 0 at TE (-X)
@@ -467,6 +470,37 @@ export function buildWingBladeGeo(span, chordRoot, chordTip, thick, sweep = 0, c
       indices.push(i00, i11, i10);
     }
   }
+
+  // Seal both airfoil tips so narrower flaps and beam wings are watertight
+  let vCursor = ringVerts;
+  const addTipCap = (sIdx, dirZ) => {
+    let cx = 0, cy = 0;
+    const cz = pos[(sIdx * profPts) * 3 + 2];
+    for (let k = 0; k < profPts; k++) {
+      const src = (sIdx * profPts + k) * 3;
+      cx += pos[src];
+      cy += pos[src + 1];
+    }
+    cx /= profPts;
+    cy /= profPts;
+    const cIdx = vCursor++;
+    pos[cIdx * 3] = cx; pos[cIdx * 3 + 1] = cy; pos[cIdx * 3 + 2] = cz;
+    uv[cIdx * 2] = 0.5; uv[cIdx * 2 + 1] = 0.5;
+    const rimStart = vCursor;
+    for (let k = 0; k < profPts; k++) {
+      const src = (sIdx * profPts + k) * 3;
+      const vi = vCursor++;
+      pos[vi * 3] = pos[src]; pos[vi * 3 + 1] = pos[src + 1]; pos[vi * 3 + 2] = cz;
+      uv[vi * 2] = 0.5; uv[vi * 2 + 1] = 0.5;
+    }
+    for (let k = 0; k < profPts; k++) {
+      const kn = (k + 1) % profPts;
+      if (dirZ > 0) indices.push(cIdx, rimStart + k, rimStart + kn);
+      else indices.push(cIdx, rimStart + kn, rimStart + k);
+    }
+  };
+  addTipCap(0, -1);
+  addTipCap(S - 1, 1);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -605,16 +639,24 @@ function buildWheelAssembly(opts) {
   if (sideSign > 0) swInner.rotation.y = Math.PI;
   spinGroup.add(swInner);
 
-  // 3. Rim barrel & outer lip
-  const rimBarrelGeo = new THREE.CylinderGeometry(rRim, rRim, w * 0.84, 18, 1, true);
+  // 3. Sealed rim barrel, solid inner wheel dish & outer/inner lips (zero see-through)
+  const rimBarrelGeo = new THREE.CylinderGeometry(rRim, rRim, w * 0.96, 18, 1, true);
   rimBarrelGeo.rotateX(Math.PI / 2);
   const rimBarrel = new THREE.Mesh(rimBarrelGeo, mats.rimDark);
   spinGroup.add(rimBarrel);
 
+  // Solid recessed inner wheel drum/backplate behind the brake rotor
+  const innerDrum = addCyl(spinGroup, rRim * 0.99, rRim * 0.99, w * 0.08, 18, mats.rimDark, 0, 0, -sideSign * (hw * 0.36), Math.PI / 2, 0, 0);
+  innerDrum.castShadow = false;
+
   const lipGeo = new THREE.TorusGeometry(rRim * 0.98, Math.max(0.004, r * 0.035), 6, 18);
   const lipMesh = new THREE.Mesh(lipGeo, mats.rim);
-  lipMesh.position.z = sideSign * (hw * 0.42);
+  lipMesh.position.z = sideSign * (hw * 0.44);
   spinGroup.add(lipMesh);
+
+  const innerLip = new THREE.Mesh(lipGeo.clone(), mats.rimDark);
+  innerLip.position.z = -sideSign * (hw * 0.44);
+  spinGroup.add(innerLip);
 
   // 4. Center hub + radial spokes + center-lock nut
   const hubZ = sideSign * (hw * 0.24);
@@ -770,28 +812,29 @@ function registerDefaultOpenWheelParts() {
       const { L, W, m, mat1, mat2, numMat, mats } = ctx;
       const g = new THREE.Group();
       const stations = [
-        { x: -L * 0.22, pts: makeFacetedRing(L * 0.024, L * 0.116, W * 0.115, W * 0.100) },
-        { x: -L * 0.04, pts: makeFacetedRing(L * 0.022, L * 0.122, W * 0.145, W * 0.128) },
-        { x:  L * 0.12, pts: makeFacetedRing(L * 0.025, L * 0.116, W * 0.122, W * 0.105) },
+        { x: -L * 0.38, pts: makeFacetedRing(L * 0.024, L * 0.080, W * 0.062, W * 0.050) },
+        { x: -L * 0.22, pts: makeFacetedRing(L * 0.024, L * 0.110, W * 0.115, W * 0.098) },
+        { x: -L * 0.04, pts: makeFacetedRing(L * 0.022, L * 0.112, W * 0.145, W * 0.128, 0, 0.72, 0.02) },
+        { x:  L * 0.12, pts: makeFacetedRing(L * 0.025, L * 0.110, W * 0.122, W * 0.105, 0, 0.72, 0.03) },
         { x:  L * 0.27, pts: makeFacetedRing(L * 0.032, L * 0.092, W * 0.084, W * 0.068) },
         { x:  L * 0.40, pts: makeFacetedRing(L * 0.030, L * 0.062, W * 0.058, W * 0.044) },
         { x:  L * 0.50, pts: makeFacetedRing(L * 0.024, L * 0.038, W * 0.040, W * 0.028) },
       ];
       g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations), mat1)));
 
-      // Flush livery accent nose stripe
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(L * 0.22, L * 0.0025, W * 0.046), mat2);
-      stripe.position.set(L * 0.37, L * 0.069, 0);
-      stripe.rotation.z = -0.23;
+      // Flush livery accent nose stripe (tracks exact nose upper slope)
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(L * 0.20, L * 0.0025, W * 0.044), mat2);
+      stripe.position.set(L * 0.365, L * 0.0755, 0);
+      stripe.rotation.z = -0.244;
       g.add(stripe);
 
       // Crisp nose number decal
-      const numGeo = new THREE.PlaneGeometry(L * 0.060, L * 0.060);
+      const numGeo = new THREE.PlaneGeometry(L * 0.058, L * 0.058);
       numGeo.rotateX(-Math.PI / 2);
       numGeo.rotateY(Math.PI / 2);
       const numPlane = new THREE.Mesh(numGeo, numMat);
-      numPlane.position.set(L * 0.34, L * 0.079, 0);
-      numPlane.rotation.z = -0.23;
+      numPlane.position.set(L * 0.34, L * 0.0825, 0);
+      numPlane.rotation.z = -0.244;
       numPlane.userData.numDecal = true;
       g.add(numPlane);
 
@@ -875,10 +918,10 @@ function registerDefaultOpenWheelParts() {
         inlet.rotation.z = -0.18;
         g.add(inlet);
 
-        // Thin flush livery accent stripe along upper shoulder
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(L * 0.24, L * 0.004, hwMid * 0.24), mat2);
-        stripe.position.set(-L * 0.03, L * 0.109, sgn * W * 0.225);
-        stripe.rotation.z = 0.12;
+        // Thin flush livery accent stripe along upper shoulder (matches sidepod slope)
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(L * 0.19, L * 0.003, hwMid * 0.24), mat2);
+        stripe.position.set(-L * 0.045, L * 0.108, sgn * W * 0.215);
+        stripe.rotation.z = 0.175;
         g.add(stripe);
 
         // GP cooling louver slits
@@ -899,9 +942,9 @@ function registerDefaultOpenWheelParts() {
       const g = new THREE.Group();
 
       const stations = [
-        { x: -L * 0.430, pts: makeFacetedRing(L * 0.046, L * 0.086, W * 0.048, W * 0.022, 0, 0.65, 0.08) },
-        { x: -L * 0.240, pts: makeFacetedRing(L * 0.055, L * 0.132, W * 0.082, W * 0.032, 0, 0.65, 0.08) },
-        { x: -L * 0.075, pts: makeFacetedRing(L * 0.095, L * 0.168, W * 0.105, W * 0.042, 0, 0.68, 0.08) },
+        { x: -L * 0.430, pts: makeFacetedRing(L * 0.036, L * 0.086, W * 0.048, W * 0.022, 0, 0.65, 0.08) },
+        { x: -L * 0.240, pts: makeFacetedRing(L * 0.045, L * 0.132, W * 0.092, W * 0.036, 0, 0.65, 0.08) },
+        { x: -L * 0.068, pts: makeFacetedRing(L * 0.058, L * 0.168, W * 0.122, W * 0.044, 0, 0.68, 0.08) },
       ];
       g.add(setShadow(new THREE.Mesh(buildLoftedHull(stations), mat1)));
 
@@ -1065,37 +1108,37 @@ function registerDefaultOpenWheelParts() {
       const { L, W, m, mat1, mat2, mats } = ctx;
       const g = new THREE.Group();
 
-      // Dark recessed cockpit tub interior (flush inside monocoque)
-      const well = new THREE.Mesh(new THREE.BoxGeometry(L * 0.16, L * 0.020, W * 0.135), mats.carbon);
-      well.position.set(L * 0.01, L * 0.114, 0);
+      // Dark recessed cockpit tub interior (sits cleanly above monocoque deck, zero z-fighting)
+      const well = new THREE.Mesh(new THREE.BoxGeometry(L * 0.165, L * 0.012, W * 0.140), mats.carbon);
+      well.position.set(L * 0.012, L * 0.116, 0);
       g.add(well);
 
       // Contoured headrest padding
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(L * 0.045, L * 0.018, W * 0.13), mat2);
-      pad.position.set(-L * 0.060, L * 0.128, 0);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(L * 0.045, L * 0.018, W * 0.132), mat2);
+      pad.position.set(-L * 0.058, L * 0.130, 0);
       g.add(pad);
 
       // Low-tucked driver shoulders, arms, realistic helmet (r=0.031*L) & visor
-      const torso = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.07, L * 0.022, W * 0.115), mat1));
-      torso.position.set(-L * 0.020, L * 0.116, 0);
+      const torso = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.07, L * 0.020, W * 0.115), mat1));
+      torso.position.set(-L * 0.018, L * 0.122, 0);
       g.add(torso);
       for (const sgn of [-1, 1]) {
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.010, W * 0.026), mat1);
-        arm.position.set(L * 0.035, L * 0.118, sgn * W * 0.044);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.011, W * 0.026), mat1);
+        arm.position.set(L * 0.036, L * 0.124, sgn * W * 0.044);
         arm.rotation.y = sgn * 0.22;
         g.add(arm);
       }
 
       const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.031, 14, 10), mat2));
-      helm.position.set(-L * 0.015, L * 0.130, 0);
+      helm.position.set(-L * 0.014, L * 0.138, 0);
       g.add(helm);
       const visor = new THREE.Mesh(new THREE.BoxGeometry(L * 0.028, L * 0.012, L * 0.046), mats.glass);
-      visor.position.set(L * 0.005, L * 0.132, 0);
+      visor.position.set(L * 0.006, L * 0.140, 0);
       g.add(visor);
 
       // Compact rectangular steering wheel on live column pivot
       const swPivot = new THREE.Group();
-      swPivot.position.set(L * 0.075, L * 0.116, 0);
+      swPivot.position.set(L * 0.075, L * 0.124, 0);
       swPivot.rotation.z = -0.32;
       swPivot.add(new THREE.Mesh(new THREE.BoxGeometry(L * 0.007, L * 0.016, W * 0.068), mats.carbon));
       const dash = new THREE.Mesh(new THREE.BoxGeometry(L * 0.008, L * 0.006, W * 0.034), mats.titanium);
@@ -1508,6 +1551,246 @@ function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   };
 }
 
+/* ---------- High-Detail Procedural CIK Racing Kart ---------- */
+function createKartRig(L, W, c1, c2, opts = {}) {
+  const assets = getSharedAssets();
+  const mats = assets.mats;
+  const group = new THREE.Group();
+  const mat1 = makePaintMat(c1);
+  const mat2 = makePaintMat(c2);
+  let numMat = makeNumberDecalMaterial(opts.num ?? 7, mat1.color);
+
+  const rF = L * 0.088;
+  const rR = L * 0.098;
+  const wF = W * 0.145;
+  const wR = W * 0.195;
+  const xF = L * 0.305;
+  const xR = -L * 0.305;
+  const zWheel = W * 0.405;
+
+  // 1. Watertight 5-spoke kart slicks
+  const wh = addStandardWheels(group, xF, xR, zWheel, rF, rR, wF, wR, {
+    spokes: 5,
+    compound: 'gray',
+    nutMat: mat2,
+  });
+  const wheels = wh.wheels;
+  const frontWheels = wh.frontWheels;
+
+  // 2. Tubular steel frame rails, crossmembers & floor tray
+  const frameY = rF * 0.62;
+  const tubeR = Math.max(0.003, L * 0.011);
+  for (const sgn of [-1, 1]) {
+    addCyl(group, tubeR, tubeR, L * 0.70, 8, mats.titanium, -L * 0.01, frameY, sgn * W * 0.195, 0, 0, Math.PI / 2);
+    // Side nerf bars protecting sidepods
+    addCyl(group, tubeR * 0.85, tubeR * 0.85, L * 0.34, 8, mats.titanium, -L * 0.02, frameY + L * 0.025, sgn * W * 0.34, 0, 0, Math.PI / 2);
+  }
+  addCyl(group, tubeR, tubeR, W * 0.52, 8, mats.titanium, xF, frameY, 0, Math.PI / 2, 0, 0);
+  addCyl(group, tubeR, tubeR, W * 0.44, 8, mats.titanium, -L * 0.18, frameY, 0, Math.PI / 2, 0, 0);
+  // Dark composite floor tray + aluminum heel rest + twin pedals
+  addBox(group, L * 0.58, L * 0.014, W * 0.36, mats.carbon, L * 0.04, frameY - L * 0.008, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.020, L * 0.048, W * 0.045, mats.titanium, L * 0.27, frameY + L * 0.032, sgn * W * 0.075, 0, 0, -0.25);
+  }
+
+  // 3. Sculpted CIK aerodynamic front nosecone fairing
+  const noseStations = [
+    { x: L * 0.32, pts: makeFacetedRing(rF * 0.46, rF * 1.38, W * 0.28, W * 0.24, 0, 0.70, 0.05) },
+    { x: L * 0.41, pts: makeFacetedRing(rF * 0.44, rF * 1.20, W * 0.31, W * 0.26, 0, 0.70, 0.05) },
+    { x: L * 0.48, pts: makeFacetedRing(rF * 0.42, rF * 0.90, W * 0.26, W * 0.20, 0, 0.65, 0.04) },
+  ];
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(noseStations), mat1)));
+  addBox(group, L * 0.14, L * 0.005, W * 0.10, mat2, L * 0.40, rF * 1.18, 0, 0, 0, -0.24);
+
+  // 4. Angled Nassau panel (steering column fairing) + live number decal
+  const nassauStations = [
+    { x: L * 0.12, pts: makeFacetedRing(rF * 1.10, rF * 2.15, W * 0.14, W * 0.11, 0, 0.72, 0.06) },
+    { x: L * 0.22, pts: makeFacetedRing(rF * 0.96, rF * 1.68, W * 0.15, W * 0.12, 0, 0.72, 0.05) },
+    { x: L * 0.31, pts: makeFacetedRing(rF * 0.88, rF * 1.32, W * 0.13, W * 0.10, 0, 0.70, 0.04) },
+  ];
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(nassauStations), mat1)));
+  const numGeo = new THREE.PlaneGeometry(L * 0.115, L * 0.115);
+  numGeo.rotateX(-Math.PI / 2);
+  numGeo.rotateY(Math.PI / 2);
+  const numPlane = new THREE.Mesh(numGeo, numMat);
+  numPlane.position.set(L * 0.215, rF * 1.76, 0);
+  numPlane.rotation.z = -0.39;
+  numPlane.userData.numDecal = true;
+  group.add(numPlane);
+
+  // 5. Sculpted left & right CIK sidepods with livery accent stripes
+  for (const sgn of [-1, 1]) {
+    const podStations = [
+      { x: -L * 0.19, pts: makeFacetedRing(rF * 0.44, rF * 1.36, W * 0.11, W * 0.095, sgn * W * 0.325, 0.72, 0.04) },
+      { x: -L * 0.02, pts: makeFacetedRing(rF * 0.44, rF * 1.48, W * 0.125, W * 0.11, sgn * W * 0.345, 0.72, 0.04) },
+      { x:  L * 0.15, pts: makeFacetedRing(rF * 0.46, rF * 1.24, W * 0.105, W * 0.09, sgn * W * 0.320, 0.70, 0.04) },
+    ];
+    group.add(setShadow(new THREE.Mesh(buildLoftedHull(podStations), mat1)));
+    addBox(group, L * 0.24, L * 0.005, W * 0.055, mat2, -L * 0.02, rF * 1.50, sgn * W * 0.345);
+  }
+
+  // 6. Full-width CIK composite rear bumper + twin frame mounts
+  addBox(group, L * 0.065, L * 0.075, W * 0.90, mats.carbon, -L * 0.445, rR * 0.96, 0);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.12, L * 0.026, W * 0.04, mats.carbon, -L * 0.38, rR * 0.90, sgn * W * 0.21);
+  }
+
+  // 7. Exposed rear live axle, drive sprocket, rear brake rotor & red caliper
+  addCyl(group, L * 0.015, L * 0.015, W * 0.74, 12, mats.titanium, xR, rR, 0, Math.PI / 2, 0, 0);
+  addCyl(group, rR * 0.56, rR * 0.56, L * 0.016, 16, mats.rotor, xR, rR, W * 0.06, Math.PI / 2, 0, 0);
+  addBox(group, rR * 0.38, rR * 0.46, L * 0.036, mats.caliper, xR + rR * 0.36, rR + rR * 0.10, W * 0.06);
+  addCyl(group, rR * 0.48, rR * 0.48, L * 0.014, 16, mats.rim, xR, rR, -W * 0.14, Math.PI / 2, 0, 0);
+
+  // 8. Exposed right-side 2-stroke racing engine & curved expansion-chamber exhaust
+  const engX = -L * 0.13;
+  const engZ = -W * 0.215;
+  addBox(group, L * 0.13, L * 0.11, W * 0.12, mats.rimDark, engX, frameY + L * 0.06, engZ);
+  for (let fi = 0; fi < 4; fi++) {
+    addBox(group, L * 0.145, L * 0.008, W * 0.135, mats.titanium, engX, frameY + L * (0.045 + fi * 0.020), engZ);
+  }
+  addBox(group, L * 0.11, L * 0.026, W * 0.11, mats.rim, engX, frameY + L * 0.132, engZ);
+  // Carbon airbox intake
+  addCyl(group, L * 0.034, L * 0.028, L * 0.11, 10, mats.carbon, engX + L * 0.085, frameY + L * 0.10, engZ - W * 0.02, 0, 0, Math.PI / 2);
+  // Swept metallic expansion-chamber exhaust
+  const exhCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(engX - L * 0.04, frameY + L * 0.095, engZ),
+    new THREE.Vector3(-L * 0.28, frameY + L * 0.125, engZ - W * 0.03),
+    new THREE.Vector3(-L * 0.37, frameY + L * 0.105, -W * 0.06),
+    new THREE.Vector3(-L * 0.37, frameY + L * 0.090, W * 0.12),
+  ]);
+  group.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(exhCurve, 14, L * 0.022, 8, false), mats.exhaust)));
+
+  // 9. Contoured racing bucket seat & full driver with turning steering wheel
+  addBox(group, L * 0.14, L * 0.022, W * 0.22, mats.carbon, -L * 0.04, frameY + L * 0.024, 0);
+  addBox(group, L * 0.030, L * 0.16, W * 0.21, mats.carbon, -L * 0.115, frameY + L * 0.095, 0, 0, 0, 0.28);
+  for (const sgn of [-1, 1]) {
+    addBox(group, L * 0.13, L * 0.10, W * 0.024, mats.carbon, -L * 0.06, frameY + L * 0.072, sgn * W * 0.112);
+  }
+
+  // Driver suit torso, shoulder stripes, legs/boots, arms & helmet
+  addBox(group, L * 0.11, L * 0.155, W * 0.175, mat1, -L * 0.068, frameY + L * 0.115, 0, 0, 0, 0.22);
+  addBox(group, L * 0.114, L * 0.155, W * 0.055, mat2, -L * 0.068, frameY + L * 0.116, 0, 0, 0, 0.22);
+  for (const sgn of [-1, 1]) {
+    // Seated legs reaching forward to pedals + dark racing boots
+    addBox(group, L * 0.20, L * 0.045, W * 0.062, mat1, L * 0.08, frameY + L * 0.044, sgn * W * 0.062, 0, 0, -0.06);
+    addBox(group, L * 0.065, L * 0.048, W * 0.052, mats.carbon, L * 0.22, frameY + L * 0.042, sgn * W * 0.068);
+    // Arms reaching forward to steering wheel
+    addBox(group, L * 0.15, L * 0.036, W * 0.048, mat1, L * 0.025, frameY + L * 0.162, sgn * W * 0.092, 0, sgn * 0.18, 0.12);
+  }
+  const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.076, 16, 12), mat2));
+  helm.position.set(-L * 0.055, frameY + L * 0.245, 0);
+  group.add(helm);
+  // Curved wrap-around dark visor
+  const visorGeo = new THREE.CylinderGeometry(L * 0.079, L * 0.079, L * 0.044, 14, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
+  visorGeo.rotateY(Math.PI / 2);
+  const visor = new THREE.Mesh(visorGeo, mats.glass);
+  visor.position.set(-L * 0.052, frameY + L * 0.250, 0);
+  group.add(visor);
+
+  // Angled steering column + live turning round kart steering wheel
+  addCyl(group, L * 0.008, L * 0.008, L * 0.20, 8, mats.titanium, L * 0.155, frameY + L * 0.105, 0, 0, 0, -0.68);
+  const swPivot = new THREE.Group();
+  swPivot.position.set(L * 0.090, frameY + L * 0.178, 0);
+  swPivot.rotation.z = -0.58;
+  const swRimGeo = new THREE.TorusGeometry(L * 0.056, L * 0.0085, 8, 18);
+  swRimGeo.rotateY(Math.PI / 2);
+  swPivot.add(new THREE.Mesh(swRimGeo, mats.carbon));
+  for (let si = 0; si < 3; si++) {
+    const sa = (si / 3) * Math.PI * 2 + Math.PI / 6;
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(L * 0.008, L * 0.052, L * 0.011), mats.titanium);
+    sp.position.set(0, Math.sin(sa) * L * 0.026, Math.cos(sa) * L * 0.026);
+    sp.rotation.x = -sa + Math.PI / 2;
+    swPivot.add(sp);
+  }
+  group.add(swPivot);
+
+  // Live front steering tie-rods
+  const tieRods = [-1, 1].map(sgn => {
+    const rod = makeStrut(mats.titanium, Math.max(0.0025, L * 0.0055));
+    group.add(rod);
+    return {
+      rod,
+      sgn,
+      inPt: new THREE.Vector3(L * 0.23, frameY + L * 0.025, sgn * W * 0.04),
+      outPt: new THREE.Vector3(xF, rF, sgn * (zWheel - wF * 0.45)),
+    };
+  });
+
+  const brakeLights = addBrakeLights(group, -L * 0.48, rR * 1.02, W * 0.24, L);
+  const boostMesh = addBoostMesh(group, -L * 0.49, rR * 0.92, L, W);
+
+  const camAnchors = {
+    tcam: new THREE.Object3D(),
+    nose: new THREE.Object3D(),
+    cockpit: new THREE.Object3D(),
+    rearWing: new THREE.Object3D(),
+  };
+  camAnchors.tcam.position.set(-L * 0.08, frameY + L * 0.36, 0);
+  camAnchors.nose.position.set(L * 0.46, rF * 1.25, 0);
+  camAnchors.cockpit.position.set(-L * 0.04, frameY + L * 0.28, 0);
+  camAnchors.rearWing.position.set(-L * 0.46, rR * 1.35, 0);
+  for (const a of Object.values(camAnchors)) group.add(a);
+
+  function setNumber(newNum) {
+    const oldMat = numMat;
+    numMat = makeNumberDecalMaterial(newNum, mat1.color);
+    group.traverse(ch => {
+      if (ch.userData?.numDecal) ch.material = numMat;
+    });
+    if (oldMat) {
+      if (oldMat.map && !oldMat.map.userData?.shared) oldMat.map.dispose();
+      oldMat.dispose();
+    }
+  }
+
+  function updateRig(state, dt = 0.016, _scale = 1, carLMeters = 1.9) {
+    const steer = state?.steer || 0;
+    const steerRad = -steer * 0.42;
+    const v = state?.v || 0;
+    const wheelLock = state?.wheelLock;
+    const wheelSpin = state?.wheelSpin;
+    const cornerDmg = state?.cornerDmg;
+
+    swPivot.rotation.x = steer * 1.15;
+    for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
+    for (let i = 0; i < tieRods.length; i++) {
+      const tr = tieRods[i];
+      const cosS = Math.cos(steerRad), sinS = Math.sin(steerRad);
+      const knuckleX = L * 0.036;
+      tr.outPt.set(xF - knuckleX * cosS, rF * 0.85, tr.sgn * (zWheel - wF * 0.42) + knuckleX * sinS);
+      aimStrut(tr.rod, tr.inPt, tr.outPt);
+    }
+    for (let i = 0; i < wheels.length; i++) {
+      const wa = wheels[i];
+      const det = !!(cornerDmg && cornerDmg[i]?.detached);
+      wa.uprightGroup.visible = !det;
+      if (!det) {
+        const rMeters = Math.max(0.08, carLMeters * (wa.r / L));
+        let omega = v / rMeters;
+        if (wheelLock && wheelLock[i]) omega = 0;
+        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
+        wa.spinGroup.rotation.z = wa.spinAngle;
+      }
+    }
+  }
+
+  updateRig({ steer: 0, v: 0 }, 0.016, 1, CAR.kart?.lm || 1.9);
+
+  return {
+    group,
+    mat1,
+    mat2,
+    brakeLights,
+    boostMesh,
+    frontWheels,
+    wheels: wheels.map(w => w.uprightGroup),
+    camAnchors,
+    setNumber,
+    updateRig,
+  };
+}
+
 /* ---------- Main Car Builder (All 9 Classes + Safety + Recovery Truck) ---------- */
 export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const spec = CAR[kind] || {};
@@ -1516,6 +1799,9 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   if (kind === 'formula' || kind === 'gp' || kind === 'indy') {
     return createOpenWheelRig(kind, L, W, c1, c2, opts);
   }
+  if (kind === 'kart') {
+    return createKartRig(L, W, c1, c2, opts);
+  }
 
   const assets = getSharedAssets();
   const mats = assets.mats;
@@ -1523,34 +1809,15 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
 
-  const rF = kind === 'kart' ? L * 0.115 : L * 0.132;
-  const rR = kind === 'kart' ? L * 0.125 : L * 0.142;
-  const wF = kind === 'kart' ? W * 0.18 : W * 0.155;
-  const wR = kind === 'kart' ? W * 0.21 : W * 0.185;
+  const rF = L * 0.132;
+  const rR = L * 0.142;
+  const wF = W * 0.155;
+  const wR = W * 0.185;
 
   let wheels = [];
   let frontWheels = [];
 
-  if (kind === 'kart') {
-    const wh = addStandardWheels(group, L * 0.31, -L * 0.31, W * 0.44, rF, rR, wF, wR, {
-      spokes: 5,
-      compound: 'gray',
-      nutMat: mat2,
-    });
-    wheels = wh.wheels;
-    frontWheels = wh.frontWheels;
-    addBox(group, L * 0.84, L * 0.045, W * 0.36, mats.carbon, 0, rF * 0.72, 0);
-    addBox(group, L * 0.26, L * 0.09, W * 0.52, mat1, L * 0.36, rF * 1.05, 0);
-    addBox(group, L * 0.42, L * 0.085, W * 0.22, mat2, L * 0.16, rF * 1.18, 0);
-    addBox(group, L * 0.38, L * 0.09, W * 0.18, mat1, -L * 0.02, rF * 1.05, -W * 0.33);
-    addBox(group, L * 0.38, L * 0.09, W * 0.18, mat1, -L * 0.02, rF * 1.05, W * 0.33);
-    addBox(group, L * 0.18, L * 0.12, W * 0.24, mats.carbon, -L * 0.26, rF * 1.4, W * 0.12);
-    addBox(group, L * 0.16, L * 0.15, W * 0.26, mats.carbon, -L * 0.04, rF * 1.55, 0);
-    const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.082, 12, 10), mat2));
-    helm.position.set(-L * 0.02, rF * 2.55, 0);
-    group.add(helm);
-    addBox(group, L * 0.06, L * 0.04, L * 0.11, mats.glass, L * 0.045, rF * 2.58, 0);
-  } else if (kind === 'proto' || kind === 'hyper') {
+  if (kind === 'proto' || kind === 'hyper') {
     const isHyper = kind === 'hyper';
     const wh = addStandardWheels(group, L * 0.32, -L * 0.32, W * 0.41, rF, rR, wF * 0.9, wR * 0.9, {
       spokes: 7,

@@ -215,8 +215,12 @@ const {
   assert.ok(pos.count > 0 && norm.count === pos.count);
   for (let i = 0; i < pos.count; i++) {
     const py = pos.array[i * 3 + 1];
+    const pz = pos.array[i * 3 + 2];
     const ny = norm.array[i * 3 + 1];
-    if (Math.abs(py) > 0.01) {
+    const nz = norm.array[i * 3 + 2];
+    if (Math.abs(nz) >= 0.9) {
+      assert.ok(pz * nz > 0, `wing blade tip cap vertex ${i} normal Z (${nz}) must face outward (pz=${pz})`);
+    } else if (Math.abs(py) > 0.01) {
       assert.ok(py * ny > 0, `wing blade vertex ${i} normal Y (${ny}) must match sign of Y (${py})`);
     }
   }
@@ -303,6 +307,18 @@ for (const kind of ['kart', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
   rig.updateRig({ steer: -0.3, v: 35 }, 0.05, 1, 4.6);
   assert.ok(rig.wheels[0].children[0].rotation.z < before, `${kind} wheels must spin`);
   assert.ok(Math.abs(rig.frontWheels[0].rotation.y - 0.3 * 0.42) < 1e-6, `${kind} front wheels must steer`);
+  // Verify wheel tire and inner rim barrel are double-sided (no see-through wheels)
+  const spinMeshes = rig.wheels[0].children[0].children;
+  const tireM = spinMeshes[0]?.material;
+  const barrelM = spinMeshes[3]?.material;
+  assert.equal(tireM?.side, THREE_MOCK.DoubleSide, `${kind} tire material must be DoubleSide`);
+  assert.equal(barrelM?.side, THREE_MOCK.DoubleSide, `${kind} rim barrel material must be DoubleSide`);
+  if (kind === 'kart') {
+    assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, 'kart must expose camAnchors');
+    assert.equal(typeof rig.setNumber, 'function', 'kart must expose setNumber');
+    rig.setNumber(21);
+    assert.ok(rig.group.children.length >= 25, `kart must have detailed procedural geometry, got ${rig.group.children.length} children`);
+  }
 }
 const sc = buildSafetyCarMesh(4.8);
 assert.ok(sc.group && sc.beacon && sc.updateRig);
