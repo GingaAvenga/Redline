@@ -243,12 +243,12 @@ export function evalPolicyMode(R, c) {
 
 // One physics substep for the whole field.
 function sub(R, h, rng, ev) {
-  const G = R.G, lim = G.hw - R.W * .55;
+  const G = R.G, lim = G.hw - R.W * 0.72;
   R.t += h;
   const act = R._act || (R._act = []);
   act.length = 0;
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
-  if (R.sc > 0) scTick(R, act, h, ev);
+  if (R.sc > 0 || R.scCar) scTick(R, act, h, ev);
   if (R.sc > 0 || R.trucks.length > 0) trucksTick(R, h, rng, ev);
   for (let i = 0; i < act.length; i++) act[i].s = (((act[i].p % 1) + 1) % 1) * G.L;
 
@@ -297,7 +297,7 @@ function sub(R, h, rng, ev) {
       } else {
         c.laneOff += stepOff;
       }
-      const kerbLim = G.hw - R.W * 0.14;
+      const kerbLim = G.hw - R.W * 0.42;
       const loLim = (!R.oval && !R.street && G.kerbL?.[c.segIdx]) ? -kerbLim : -lim;
       const hiLim = (!R.oval && !R.street && G.kerbR?.[c.segIdx]) ? kerbLim : lim;
       c.tgt = clamp(lineAt(G, c.s) + c.laneOff, loLim, hiLim);
@@ -680,7 +680,7 @@ function planSpeed(R, c, act, pace, lim, rng) {
 // Continuous path-tracking steering (feed-forward curvature + Stanley cross-track + heading), damped against slides.
 function steer(R, c) {
   const G = R.G;
-  const lim = G.hw - R.W * .55;
+  const lim = G.hw - R.W * 0.72;
   const dDes = c.pitState === 'none' ? clampInside(R, c.s, c.tgtSmooth) : c.tgtSmooth;
   const s0 = ((c.s % G.L) + G.L) % G.L;
   const u0 = s0 / G.ds, i0 = Math.floor(u0) % G.N, j0 = (i0 + 1) % G.N, f0 = u0 - Math.floor(u0);
@@ -1154,7 +1154,7 @@ function trackCleanIndex(R, seg_i, d_i) {
   return row * TRACK_CLEAN_COLS + col;
 }
 
-export function addSpill(R, s, d, kind, amount, r = 1.8) {
+export function addSpill(R, s, d, kind, amount, r = 1.8, ang = null) {
   if (!R || !R.G) return null;
   const G = R.G;
   if (Math.abs(d) > G.hw + 0.6) return null;
@@ -1195,6 +1195,7 @@ export function addSpill(R, s, d, kind, amount, r = 1.8) {
     d,
     wx: wp.x,
     wy: wp.y,
+    ang: Number.isFinite(ang) ? ang : wp.a,
     r,
     kind,
     peak: base,
@@ -1299,9 +1300,9 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 3.2 && c.spillCool <= 0) {
         const vLatTrack = c.vx * nx + c.vy * ny;
         if (Math.sign(d_i) * vLatTrack < 1.5 || Math.abs(c.beta || 0) > 0.14) {
-          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.35 - rng() * 0.55);
-          const sp = addSpill(R, s_i, dSpill, pickKind, 0.24 + 0.30 * (c.v / 50), 0.70 + rng() * 0.40);
-          c.spillCool = 0.22;
+          const dSpill = Math.sign(d_i) * Math.max(0, G.hw - 0.35 - rng() * 0.65);
+          const sp = addSpill(R, s_i, dSpill, pickKind, 0.22 + 0.28 * (c.v / 50), 1.05 + rng() * 0.75, c.theta);
+          c.spillCool = 0.07 + rng() * 0.24;
           if (sp) ev.push({ type: 'spill', kind: pickKind, s: s_i, d: dSpill, wx: wx_i, wy: wy_i, c });
         }
       }
@@ -1309,8 +1310,8 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       if (c.tireDirt[i] > 0.02) {
         muMult *= 1 - c.tireDirt[i] * 0.22;
         if (c.tireDirt[i] > 0.35 && c.v > 4 && c.spillCool <= 0) {
-          const sp = addSpill(R, s_i, d_i, c.tireDirtKind[i], 0.20 + c.tireDirt[i] * 0.30, 0.65 + rng() * 0.35);
-          c.spillCool = 0.18;
+          const sp = addSpill(R, s_i, d_i + (rng() - 0.5) * 0.35, c.tireDirtKind[i], 0.18 + c.tireDirt[i] * 0.28, 0.95 + rng() * 0.70, c.theta);
+          c.spillCool = 0.06 + rng() * 0.22;
           if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
         }
         c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
@@ -1502,7 +1503,7 @@ function think(R, c, act, rng, lim) {
   const G = R.G;
   const baseLine = lineAt(G, c.s);
   const cnNow = G.cn[c.segIdx];
-  const kerbLim = G.hw - R.W * 0.14;
+  const kerbLim = G.hw - R.W * 0.42;
   const kerbLHere = !!G.kerbL?.[c.segIdx];
   const kerbRHere = !!G.kerbR?.[c.segIdx];
   let wantD = R.sc > 0
@@ -1910,10 +1911,17 @@ export function deploySafetyCar(R, ev = []) {
 function stepSafetyCar(R, lead, h) {
   const G = R.G, sc = R.scCar, spec = R.scSpec;
   if (!sc || !spec) return;
+  const pitting = !!sc.pitting;
+  const sRel = ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+  if (pitting) sc.pitDoneT = (sc.pitDoneT || 0) + h;
   if ((sc.aiT = (sc.aiT || 0) - h) <= 0) {
     sc.aiT = 0.05;
     let vTgt = Math.min(R.k * 0.50, spec.vmax * 0.65);
-    if (lead) {
+    if (pitting) {
+      if (sRel >= -4 && sRel <= G.pit.limitEndS) vTgt = 0;
+      else if (sRel >= G.pit.entryStartS - 20 && sRel <= G.pit.limitEndS) vTgt = Math.min(vTgt, 18);
+      else vTgt = Math.min(R.k * 0.58, spec.vmax * 0.72);
+    } else if (lead) {
       const gLead = (sc.p - lead.p) * G.L;
       if (gLead > R.L * 6.0) vTgt *= 0.82;
       else if (gLead < R.L * 2.2) vTgt *= 1.12;
@@ -1940,7 +1948,18 @@ function stepSafetyCar(R, lead, h) {
   }
   const vd = sc.vd ?? Math.min(R.k * 0.50, spec.vmax * 0.65);
   const Ld = Math.max(R.L * 1.4, Math.min(24, R.L * 1.1 + sc.v * 0.32));
-  const tp = pose(G, sc.s + Ld, clampInside(R, sc.s + Ld, lineAt(G, sc.s + Ld)));
+  let dLook = clampInside(R, sc.s + Ld, lineAt(G, sc.s + Ld));
+  if (pitting && G.pit) {
+    const sLookRel = ((((sc.s + Ld + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    if (sLookRel >= G.pit.entryStartS - 18 && sLookRel <= G.pit.exitEndS) {
+      const blend = clamp((sLookRel - (G.pit.entryStartS - 12)) / Math.max(10, G.pit.blendLen), 0, 1);
+      const edgeD = G.pit.side * (G.hw - R.W * 0.8);
+      dLook = edgeD + ((G.pit.fastD ?? G.pit.laneD) - edgeD) * blend;
+    } else if (sLookRel < G.pit.entryStartS && sLookRel > G.pit.entryStartS - 120) {
+      dLook = G.pit.side * (G.hw - R.W * 1.1);
+    }
+  }
+  const tp = pose(G, sc.s + Ld, dLook);
   const alpha = wrapA(Math.atan2(tp.y - sc.y, tp.x - sc.x) - sc.theta);
   const ppStr = Math.atan2(2 * spec.wb * Math.sin(alpha), Ld) / spec.maxSteer;
   const omegaRef = sc.v * G.signedK[sc.segIdx];
@@ -1980,8 +1999,9 @@ function stepSafetyCar(R, lead, h) {
   sc.in.brk = clamp(sc.in.brk + (brkTgt - sc.in.brk) * lag, 0, 1);
   sc.braking = sc.in.brk > 0.25;
 
+  const scInPit = pitting && G.pit && sRel >= G.pit.entryStartS - 20 && sRel <= G.pit.exitEndS + 10;
   stepVehicle(sc, spec, h, {
-    surface: surfaceAt(G, sc.s, sc.d, sc.segIdx, false),
+    surface: surfaceAt(G, sc.s, sc.d, sc.segIdx, scInPit),
     muScale: 1.0,
     bankRad: G.bank[sc.segIdx],
     bankSign: Math.sign(G.signedK[sc.segIdx]),
@@ -1989,7 +2009,7 @@ function stepSafetyCar(R, lead, h) {
     trackNy: G.ny[sc.segIdx],
     kappa: G.ks[sc.segIdx],
   });
-  resolveCarWallCollision(sc, R.L * 0.5, R.W * 0.5, spec.mass, spec.Iz, G, R.wall, false);
+  resolveCarWallCollision(sc, R.L * 0.5, R.W * 0.5, spec.mass, spec.Iz, G, R.wall, scInPit);
   const prevS = sc.s;
   const proj = project(G, sc.x, sc.y, sc.segIdx);
   sc.segIdx = proj.segIdx; sc.s = proj.s; sc.d = proj.d;
@@ -1998,7 +2018,14 @@ function stepSafetyCar(R, lead, h) {
   else if (deltaS > G.L * 0.5) deltaS -= G.L;
   sc.p += deltaS / G.L;
   sc.yaw = wrapA(sc.theta - proj.heading);
-  if ((sc.v < 2 || Math.abs(sc.yaw || 0) > 1.3) && R.scT > 2) sc.stallT = (sc.stallT || 0) + h;
+  if (pitting) {
+    const sRelAfter = ((((sc.s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    if ((sRelAfter >= -6 && sRelAfter <= G.pit.limitEndS && Math.abs(sc.d) > G.hw * 1.1 && sc.v < 1.8) || sc.pitDoneT > 45) {
+      R.scCar = null;
+      return;
+    }
+  }
+  if (!pitting && (sc.v < 2 || Math.abs(sc.yaw || 0) > 1.3) && R.scT > 2) sc.stallT = (sc.stallT || 0) + h;
   else sc.stallT = 0;
   if (sc.stallT > 3) {
     const ps = pose(G, sc.s, lineAt(G, sc.s));
@@ -2009,6 +2036,10 @@ function stepSafetyCar(R, lead, h) {
 }
 
 function scTick(R, act, h, ev) {
+  if (R.sc <= 0) {
+    if (R.scCar) stepSafetyCar(R, null, h);
+    return;
+  }
   const G = R.G, train = act.filter(c => !c.done).sort((a, b) => b.p - a.p), lead = train[0];
   R.scT += h; R.scLead = lead || null;
   if (R.scCar) stepSafetyCar(R, lead, h);
@@ -2025,7 +2056,11 @@ function scTick(R, act, h, ev) {
       for (const tr of R.trucks) tr.state = 'return';
       R.scPhase = 'in'; R.scEnd = lead.p + .7; ev.push({ type: 'scIn' });
     }
-  } else if (lead.p >= R.scEnd) { R.sc = 0; R.scLead = null; R.scCar = null; ev.push({ type: 'scEnd' }); }
+  } else if (lead.p >= R.scEnd) {
+    R.sc = 0; R.scLead = null; R.scPhase = 'pit';
+    if (R.scCar) { R.scCar.pitting = true; R.scCar.pitDoneT = 0; }
+    ev.push({ type: 'scEnd' });
+  }
 }
 
 // Drag a wreck just beyond the barrier line so it no longer sits on the racing surface.

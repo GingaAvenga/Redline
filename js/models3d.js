@@ -1663,7 +1663,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
-  const kerbH = Math.max(0.004, (G.type === 'kart' ? 0.024 : 0.055) * scale);
+  const kerbH = Math.max(0.004, (G.type === 'kart' || G.type === 'oval' ? 0.024 : 0.055) * scale);
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
   const kerbCenterOffset = G.hw + 0.60;
 

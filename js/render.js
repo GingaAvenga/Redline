@@ -307,47 +307,74 @@ export function makeView(cv) {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d');
-    const gr = g.createRadialGradient(64, 64, 6, 64, 64, 60);
-    gr.addColorStop(0, isGravel ? 'rgba(182,162,128,0.52)' : 'rgba(98,74,48,0.56)');
-    gr.addColorStop(0.65, isGravel ? 'rgba(168,148,116,0.24)' : 'rgba(84,62,38,0.26)');
-    gr.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = gr;
-    g.fillRect(0, 0, 128, 128);
     let seed = isGravel ? 1337 : 4242;
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-    for (let k = 0; k < (isGravel ? 160 : 120); k++) {
-      const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 56;
-      const x = 64 + Math.cos(a) * r, y = 64 + Math.sin(a) * r;
-      const sz = isGravel ? (1.2 + rnd() * 2.6) : (1.5 + rnd() * 3.2);
-      g.fillStyle = isGravel
-        ? (rnd() > 0.45 ? 'rgba(204,186,154,0.85)' : 'rgba(136,118,92,0.85)')
-        : (rnd() > 0.5 ? 'rgba(112,86,58,0.78)' : 'rgba(66,48,30,0.82)');
+    // Wispy longitudinal streaks (no round polka-dot blob)
+    for (let s = 0; s < 14; s++) {
+      const x0 = 8 + rnd() * 34;
+      const x1 = 86 + rnd() * 34;
+      const y0 = 64 + (rnd() - 0.5) * 34;
+      const y1 = y0 + (rnd() - 0.5) * 14;
+      const lg = g.createLinearGradient(x0, y0, x1, y1);
+      const col = isGravel ? '184,164,130' : '96,72,46';
+      const aPeak = (isGravel ? 0.16 : 0.20) + rnd() * 0.14;
+      lg.addColorStop(0, `rgba(${col},0)`);
+      lg.addColorStop(0.32, `rgba(${col},${aPeak.toFixed(2)})`);
+      lg.addColorStop(0.70, `rgba(${col},${(aPeak * 0.72).toFixed(2)})`);
+      lg.addColorStop(1, `rgba(${col},0)`);
+      g.strokeStyle = lg;
+      g.lineWidth = 2.5 + rnd() * 6.5;
+      g.lineCap = 'round';
       g.beginPath();
-      g.arc(x, y, sz, 0, Math.PI * 2);
+      g.moveTo(x0, y0);
+      g.quadraticCurveTo((x0 + x1) * 0.5, (y0 + y1) * 0.5 + (rnd() - 0.5) * 10, x1, y1);
+      g.stroke();
+    }
+    // Scattered loose grains & pebbles flung along and outward from the streak
+    const nGrains = isGravel ? 240 : 190;
+    for (let k = 0; k < nGrains; k++) {
+      const u = (rnd() + rnd()) * 0.5; // denser in middle along length
+      const x = 6 + u * 116;
+      const spread = 12 + (1 - Math.abs(u - 0.5) * 1.4) * 32;
+      const y = 64 + (rnd() - 0.5) * 2 * spread * Math.pow(rnd(), 0.7);
+      const rx = isGravel ? (0.8 + rnd() * 2.1) : (0.9 + rnd() * 2.4);
+      const ry = rx * (0.45 + rnd() * 0.45);
+      const a = 0.35 + rnd() * 0.5;
+      g.fillStyle = isGravel
+        ? (rnd() > 0.45 ? `rgba(208,190,158,${a.toFixed(2)})` : `rgba(138,120,94,${a.toFixed(2)})`)
+        : (rnd() > 0.5 ? `rgba(116,88,58,${a.toFixed(2)})` : `rgba(68,50,32,${a.toFixed(2)})`);
+      g.save();
+      g.translate(x, y);
+      g.rotate((rnd() - 0.5) * 0.7);
+      g.beginPath();
+      g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       g.fill();
+      g.restore();
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   };
-  const SPILL_TEX_SIZE = 96;
+  const SPILL_TEX_SIZE = 128;
   const gravelSpillTex = makeSpillTex(true);
   const dirtSpillTex = makeSpillTex(false);
-  function stampSpillTexture(ctx, isGravel, seed, alpha = 1) {
+  function stampSpillTexture(ctx, isGravel, ang, seed, alpha = 1) {
     const src = (isGravel ? gravelSpillTex : dirtSpillTex).image;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = alpha;
     ctx.translate(SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE * 0.5);
-    ctx.rotate((seed || 0) * 0.628);
+    const rot = Number.isFinite(ang) ? ang + ((seed % 11) - 5) * 0.035 : (seed || 0) * 0.628;
+    ctx.rotate(rot);
+    ctx.scale(1.0, 0.72 + ((seed % 7) * 0.05));
     ctx.drawImage(src, -SPILL_TEX_SIZE * 0.5, -SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
     ctx.restore();
   }
-  function createSpillCanvas(isGravel, seed) {
+  function createSpillCanvas(isGravel, ang, seed) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = SPILL_TEX_SIZE;
     const ctx = canvas.getContext('2d');
-    stampSpillTexture(ctx, isGravel, seed, 1);
+    stampSpillTexture(ctx, isGravel, ang, seed, 1);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     return { canvas, ctx, tex };
@@ -1380,8 +1407,8 @@ export function makeView(cv) {
         }
       }
 
-      // Safety car
-      if (R.sc > 0 && (R.scCar || R.scLead)) {
+      // Safety car (remains visible while physically driving back into pit lane)
+      if ((R.sc > 0 && (R.scCar || R.scLead)) || R.scCar) {
         if (!scMesh) {
           const sb = buildSafetyCarMesh(carL * 1.05);
           scMesh = sb.group || sb;
@@ -1421,7 +1448,7 @@ export function makeView(cv) {
           for (const fw of scFrontWheels) fw.rotation.y = scSteer;
         }
         if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
-        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (Math.floor(fxT * 8) % 2) ? 3.5 : 0.4;
+        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (R.sc > 0 && !sc?.pitting && (Math.floor(fxT * 8) % 2)) ? 3.5 : 0.25;
       } else {
         if (scMesh) scMesh.visible = false;
         if (scShadow) scShadow.visible = false;
@@ -1458,7 +1485,7 @@ export function makeView(cv) {
         activeSpillIds.add(sp.id);
         let rec = spillMeshes.get(sp.id);
         if (!rec) {
-          const { canvas, ctx, tex } = createSpillCanvas(sp.kind === 'gravel', sp.seed);
+          const { canvas, ctx, tex } = createSpillCanvas(sp.kind === 'gravel', sp.ang, sp.seed);
           const mat = new THREE.MeshBasicMaterial({
             map: tex,
             transparent: true,
@@ -1478,7 +1505,7 @@ export function makeView(cv) {
           rec = { mesh, canvas, ctx, tex, depositVer: sp.depositVer || 1, dirty: false };
           spillMeshes.set(sp.id, rec);
         } else if ((sp.depositVer || 1) > rec.depositVer) {
-          stampSpillTexture(rec.ctx, sp.kind === 'gravel', (sp.seed || 0) + sp.depositVer * 17, 0.55);
+          stampSpillTexture(rec.ctx, sp.kind === 'gravel', sp.ang, (sp.seed || 0) + sp.depositVer * 17, 0.55);
           rec.depositVer = sp.depositVer;
           rec.tex.needsUpdate = true;
         }

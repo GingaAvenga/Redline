@@ -493,8 +493,25 @@ export function createAudioEngine() {
     const vmax = (tier.vmax || 220) / 3.6;
     const drivetrain = createDrivetrain(tier.id, vmax);
 
+    // Per-car deterministic acoustic fingerprint so pack cars sound distinct rather than robotic unison
+    const h1 = Math.abs(Math.sin((car.id + 1) * 12.9898 + (car.num || 1) * 78.233) * 43758.5453) % 1;
+    const h2 = Math.abs(Math.sin((car.id + 3) * 39.3468 + (car.num || 1) * 11.135) * 24634.6345) % 1;
+    const h3 = Math.abs(Math.sin((car.id + 7) * 93.9898 + (car.num || 1) * 67.345) * 19532.1234) % 1;
+    const pitchDetune = 0.962 + h1 * 0.076;
+    const squealDetune = 0.86 + h2 * 0.30;
+    const squealRatio = 1.012 + h3 * 0.022;
+    const wobblePhase = h1 * 6.283;
+
     const dryMix = ctx.createGain();
-    dryMix.gain.value = prof.vol * 0.48;
+    dryMix.gain.value = prof.vol * (0.44 + h3 * 0.08);
+
+    // Per-car exhaust formant EQ for distinct tonal character across the field
+    const toneEq = ctx.createBiquadFilter();
+    toneEq.type = 'peaking';
+    toneEq.frequency.value = 240 + h2 * 880;
+    toneEq.Q.value = 1.2 + h3 * 1.6;
+    toneEq.gain.value = -3.5 + h1 * 8.5;
+    dryMix.connect(toneEq);
 
     const bank = customBanks.get(tier.id);
     const src = bank
@@ -560,6 +577,21 @@ export function createAudioEngine() {
     rumbleGain.connect(dryMix);
     rumbleSrc.start(0, Math.random() * 1.5);
 
+    // Speed-synced rhythmic kerb rumble strip oscillator (rib-crossing thump)
+    const kerbOsc = ctx.createOscillator();
+    kerbOsc.type = 'sawtooth';
+    kerbOsc.frequency.value = 32;
+    const kerbLp = ctx.createBiquadFilter();
+    kerbLp.type = 'lowpass';
+    kerbLp.frequency.value = 210;
+    kerbLp.Q.value = 3.2;
+    const kerbGain = ctx.createGain();
+    kerbGain.gain.value = 0;
+    kerbOsc.connect(kerbLp);
+    kerbLp.connect(kerbGain);
+    kerbGain.connect(dryMix);
+    kerbOsc.start(0);
+
     // Direct speed-of-sound path
     const directDelay = ctx.createDelay(3.0);
     const directLpf = ctx.createBiquadFilter();
@@ -572,7 +604,7 @@ export function createAudioEngine() {
     directPanner.distanceModel = 'inverse';
     directPanner.rolloffFactor = 0;
 
-    dryMix.connect(directDelay);
+    toneEq.connect(directDelay);
     directDelay.connect(directLpf);
     directLpf.connect(directGain);
     directGain.connect(directPanner);
@@ -590,7 +622,7 @@ export function createAudioEngine() {
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
       panner.rolloffFactor = 0;
-      dryMix.connect(delay);
+      toneEq.connect(delay);
       delay.connect(lpf);
       lpf.connect(gain);
       gain.connect(panner);
@@ -605,9 +637,9 @@ export function createAudioEngine() {
     revOpen.gain.value = 0;
     revForest.gain.value = 0;
     revConcrete.gain.value = 0;
-    dryMix.connect(revOpen);
-    dryMix.connect(revForest);
-    dryMix.connect(revConcrete);
+    toneEq.connect(revOpen);
+    toneEq.connect(revForest);
+    toneEq.connect(revConcrete);
     revOpen.connect(revBuses.open.conv);
     revForest.connect(revBuses.forest.conv);
     revConcrete.connect(revBuses.concrete.conv);
@@ -617,6 +649,11 @@ export function createAudioEngine() {
       drivetrain,
       src,
       dryMix,
+      toneEq,
+      pitchDetune,
+      squealDetune,
+      squealRatio,
+      wobblePhase,
       tireSrc,
       tireBp,
       tireGain,
@@ -627,7 +664,11 @@ export function createAudioEngine() {
       squealBp,
       squealGain,
       rumbleSrc,
+      rumbleLp,
       rumbleGain,
+      kerbOsc,
+      kerbLp,
+      kerbGain,
       directDelay,
       directLpf,
       directGain,
@@ -646,7 +687,7 @@ export function createAudioEngine() {
     for (const v of voices.values()) {
       disposeSource(v.src);
       try {
-        v.tireSrc.stop(); v.rumbleSrc.stop();
+        v.tireSrc.stop(); v.rumbleSrc.stop(); v.kerbOsc.stop();
         v.squealOsc1.stop(); v.squealOsc2.stop(); v.squealMod.stop();
         v.dryMix.disconnect();
         v.directPanner.disconnect();
@@ -786,11 +827,12 @@ export function createAudioEngine() {
         sendReverb(clackEnv, 0.45);
         clackSrc.start(startAt, Math.random() * 0.5, 0.14);
 
-        // Body thud
+        // Body thud (randomized per-hit pitch/decay for organic impacts)
+        const hitVar = 0.80 + Math.random() * 0.42;
         const thudOsc = ctx.createOscillator();
         thudOsc.type = 'triangle';
-        thudOsc.frequency.setValueAtTime(125 + sev * 35, startAt);
-        thudOsc.frequency.exponentialRampToValueAtTime(48, startAt + 0.09);
+        thudOsc.frequency.setValueAtTime((118 + sev * 38) * hitVar, startAt);
+        thudOsc.frequency.exponentialRampToValueAtTime(42 * (0.85 + Math.random() * 0.3), startAt + 0.09);
         const thudEnv = ctx.createGain();
         thudEnv.gain.setValueAtTime(0.0001, startAt);
         thudEnv.gain.exponentialRampToValueAtTime(peak * 0.75, startAt + 0.008);
@@ -809,11 +851,12 @@ export function createAudioEngine() {
         const dur = e.type === 'blowup' ? 0.62 : clamp(0.26 + imp * 0.16, 0.26, 0.52);
         const peak = clamp(ac.gain * (0.38 + imp * 0.34), 0.02, 0.8);
 
-        // Deep sub-bass chassis thump
+        // Deep sub-bass chassis thump (randomized per-hit character)
+        const hVar = 0.78 + Math.random() * 0.44;
         const subOsc = ctx.createOscillator();
         subOsc.type = 'sine';
-        subOsc.frequency.setValueAtTime(92 + imp * 20, startAt);
-        subOsc.frequency.exponentialRampToValueAtTime(32, startAt + 0.18);
+        subOsc.frequency.setValueAtTime((88 + imp * 22) * hVar, startAt);
+        subOsc.frequency.exponentialRampToValueAtTime(28 + Math.random() * 12, startAt + 0.18);
         const subEnv = ctx.createGain();
         subEnv.gain.setValueAtTime(0.0001, startAt);
         subEnv.gain.exponentialRampToValueAtTime(peak * 0.9, startAt + 0.01);
@@ -865,8 +908,8 @@ export function createAudioEngine() {
         snapSrc.buffer = noiseBuf;
         const snapBp = ctx.createBiquadFilter();
         snapBp.type = 'bandpass';
-        snapBp.frequency.value = 2850;
-        snapBp.Q.value = 1.8;
+        snapBp.frequency.value = 2200 + Math.random() * 1400;
+        snapBp.Q.value = 1.4 + Math.random() * 1.2;
         const snapEnv = ctx.createGain();
         snapEnv.gain.setValueAtTime(0.0001, startAt);
         snapEnv.gain.exponentialRampToValueAtTime(peak, startAt + 0.004);
@@ -998,17 +1041,20 @@ export function createAudioEngine() {
       if (audioActive && v && ac) {
         const now = ctx.currentTime;
         const prof = dtState.prof;
+        const ph = v.wobblePhase || 0;
+        const jitter = 1 + Math.sin(now * 5.7 + ph) * 0.0045 + Math.sin(now * 13.3 + ph * 2.1) * 0.0028;
+        const carPitch = (v.pitchDetune || 1) * jitter;
         if (v.src.kind === 'worklet') {
           const prm = v.src.node.parameters;
-          safeSet(prm.get('rpm'), dtState.rpm, now, 0.025);
+          safeSet(prm.get('rpm'), dtState.rpm * carPitch, now, 0.025);
           safeSet(prm.get('load'), dtState.load, now, 0.025);
           safeSet(prm.get('shiftCut'), dtState.shiftCutT > 0 ? 1 : 0, now, 0.005);
           safeSet(prm.get('limiter'), dtState.limiter, now, 0.01);
           safeSet(prm.get('pop'), dtState.pop, now, 0.01);
           safeSet(prm.get('running'), dtState.running, now, 0.04);
         } else if (v.src.kind === 'osc') {
-          safeSet(v.src.osc1.frequency, Math.max(24, dtState.firingHz), now, 0.03);
-          safeSet(v.src.osc2.frequency, Math.max(48, dtState.firingHz * 2), now, 0.03);
+          safeSet(v.src.osc1.frequency, Math.max(24, dtState.firingHz * carPitch), now, 0.03);
+          safeSet(v.src.osc2.frequency, Math.max(48, dtState.firingHz * 2 * carPitch), now, 0.03);
           safeSet(v.src.filter.frequency, prof.exhaustHz * (1 + dtState.load * 1.8), now, 0.03);
           safeSet(v.src.gain.gain, dtState.running ? (0.14 + dtState.load * 0.22) : 0, now, 0.03);
         } else if (v.src.kind === 'bank') {
@@ -1016,8 +1062,8 @@ export function createAudioEngine() {
           for (let zi = 0; zi < v.src.zones.length; zi++) {
             const zn = v.src.zones[zi];
             const m = mix[zi];
-            safeSet(zn.onSrc.playbackRate, m.rate, now, 0.03);
-            safeSet(zn.offSrc.playbackRate, m.rate, now, 0.03);
+            safeSet(zn.onSrc.playbackRate, clamp(m.rate * carPitch, 0.35, 3.2), now, 0.03);
+            safeSet(zn.offSrc.playbackRate, clamp(m.rate * carPitch, 0.35, 3.2), now, 0.03);
             safeSet(zn.onGain.gain, dtState.running ? m.onGain : 0, now, 0.03);
             safeSet(zn.offGain.gain, dtState.running ? m.offGain : 0, now, 0.03);
           }
@@ -1028,28 +1074,44 @@ export function createAudioEngine() {
         const lock = Array.isArray(car.wheelLock) && car.wheelLock.some(Boolean) ? 0.5 : 0;
         const tireAmt = dtState.running && (car.v || 0) > 6 ? clamp((slip - 0.55) * 0.45 + lock * 0.25, 0, 0.35) : 0;
         safeSet(v.tireGain.gain, tireAmt, now, 0.04);
-        safeSet(v.tireBp.frequency, 950 + slip * 750, now, 0.05);
+        safeSet(v.tireBp.frequency, (900 + slip * 780) * (v.squealDetune || 1), now, 0.05);
 
-        // Resonant tire squeal (silent during mild grip scrubbing, ramps sharply on slide/lockup)
+        // Resonant tire squeal with organic pitch warble & per-car timbre
         const slideDrive = clamp((slip - 0.72) / 0.28, 0, 1);
         const lockDrive = lock > 0 ? 0.75 : 0;
         const squealDrive = Math.max(slideDrive, lockDrive);
         const squealSpeed = clamp(((car.v || 0) - 5) / 25, 0, 1);
+        const sqWarble = 1 + Math.sin(now * 11.4 + ph * 1.7) * 0.025 + Math.sin(now * 23.1 + ph) * 0.015;
         const squealAmt = dtState.running && (car.v || 0) > 5 && squealDrive > 0
-          ? Math.pow(squealDrive, 1.35) * squealSpeed * 0.16
+          ? Math.pow(squealDrive, 1.35) * squealSpeed * 0.16 * (0.88 + 0.12 * Math.sin(now * 17.2 + ph))
           : 0;
-        const squealFreq = 880 + squealDrive * 560 + clamp((car.v || 0) / 80, 0, 1) * 110;
+        const squealFreq = (860 + squealDrive * 560 + clamp((car.v || 0) / 80, 0, 1) * 110) * (v.squealDetune || 1) * sqWarble;
         safeSet(v.squealOsc1.frequency, squealFreq, now, 0.04);
-        safeSet(v.squealOsc2.frequency, squealFreq * 1.016, now, 0.04);
-        safeSet(v.squealBp.frequency, squealFreq * 1.05, now, 0.04);
-        safeSet(v.squealBp.Q, 4.5 + squealDrive * 5.0, now, 0.05);
-        safeSet(v.squealMod.frequency, 26 + squealDrive * 24, now, 0.05);
-        safeSet(v.squealModGain.gain, 12 + squealDrive * 38, now, 0.05);
+        safeSet(v.squealOsc2.frequency, squealFreq * (v.squealRatio || 1.018), now, 0.04);
+        safeSet(v.squealBp.frequency, squealFreq * 1.04, now, 0.04);
+        safeSet(v.squealBp.Q, 4.2 + squealDrive * 4.8, now, 0.05);
+        safeSet(v.squealMod.frequency, 19 + squealDrive * 27 + Math.sin(now * 4.3 + ph) * 5, now, 0.05);
+        safeSet(v.squealModGain.gain, 10 + squealDrive * 42, now, 0.05);
         safeSet(v.squealGain.gain, squealAmt, now, 0.035);
 
-        const onRough = car.surface === 'kerb' || car.surface === 'gravel' || car.surface === 'grass';
-        const rumbleAmt = onRough && (car.v || 0) > 4 ? clamp((car.v / 50) * (car.surface === 'gravel' ? 0.32 : 0.22), 0, 0.35) : 0;
+        const kerbWheels = Array.isArray(car.wheelSurf) ? car.wheelSurf.filter(s => s === 'kerb').length : (car.surface === 'kerb' ? 2 : 0);
+        const onRough = kerbWheels > 0 || car.surface === 'gravel' || car.surface === 'grass';
+        const windRush = (car.v || 0) > 22 ? clamp(((car.v - 22) / 75) * 0.06, 0, 0.06) : 0;
+        const rumbleAmt = onRough && (car.v || 0) > 4
+          ? clamp((car.v / 50) * (car.surface === 'gravel' ? 0.34 : 0.24), 0, 0.36)
+          : windRush;
+        const rumbleHz = car.surface === 'gravel' ? 540 : kerbWheels > 0 ? 155 : (210 + (car.v || 0) * 3.5);
+        safeSet(v.rumbleLp.frequency, rumbleHz, now, 0.05);
         safeSet(v.rumbleGain.gain, rumbleAmt, now, 0.04);
+
+        // Rhythmic kerb rumble strip thump synced to rib spacing (0.85m)
+        const kerbAmt = kerbWheels > 0 && (car.v || 0) > 4
+          ? clamp((car.v / 45) * (0.14 + kerbWheels * 0.06), 0, 0.36)
+          : 0;
+        const ribHz = clamp((car.v || 0) / 0.85, 14, 110);
+        safeSet(v.kerbOsc.frequency, ribHz, now, 0.025);
+        safeSet(v.kerbLp.frequency, 150 + ribHz * 1.8, now, 0.03);
+        safeSet(v.kerbGain.gain, kerbAmt, now, 0.02);
 
         // Speed-of-sound DelayNode Doppler & occlusion (60 Hz delay tracking with silent snap on camera cuts)
         const carZ = Math.max(0.35, (car.z || 0) + 0.5);

@@ -416,17 +416,24 @@ export function geo(t) {
   const kerbR = new Uint8Array(N); // side = +1
   const kerbEndL = new Uint8Array(N);
   const kerbEndR = new Uint8Array(N);
-  if (t.type !== 'oval') {
+  const inPitCorridor = (sPos, side) => {
+    if (side !== pit.side) return false;
+    const sr = ((((sPos + L * 0.5) % L) + L) % L) - L * 0.5;
+    return sr >= pit.entryStartS - 4 && sr <= pit.exitEndS + 4;
+  };
+  if (t.type === 'oval') {
+    for (let i = 0; i < N; i++) {
+      if (cn[i] >= 0.35 && !inPitCorridor(i * ds, pit.side)) {
+        if (pit.side < 0) kerbL[i] = 1;
+        else kerbR[i] = 1;
+      }
+    }
+  } else {
     const turnDir = new Int8Array(N);
     for (let i = 0; i < N; i++) {
       const dAng = wrapA(ang[(i + 1) % N] - ang[(i - 1 + N) % N]);
       turnDir[i] = Math.abs(dAng) > 1e-4 ? Math.sign(dAng) : 0;
     }
-    const inPitCorridor = (sPos, side) => {
-      if (side !== pit.side) return false;
-      const sr = ((((sPos + L * 0.5) % L) + L) % L) - L * 0.5;
-      return sr >= pit.entryStartS - 4 && sr <= pit.exitEndS + 4;
-    };
     for (let i = 0; i < N; i++) {
       const dir = turnDir[i];
       if (cn[i] >= 0.45 && dir !== 0 && !inPitCorridor(i * ds, dir)) {
@@ -443,20 +450,20 @@ export function geo(t) {
         }
       }
     }
-    const computeEndTaper = (kArr, endArr) => {
-      const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
-      for (let i = 0; i < N; i++) {
-        if (!kArr[i]) continue;
-        let df = 0, db = 0;
-        while (df < N && kArr[(i + df + 1) % N]) df++;
-        while (db < N && kArr[(i - db - 1 + N) % N]) db++;
-        const frac = Math.min(1, (Math.min(df, db) + 0.5) / taperSegs);
-        endArr[i] = Math.round(frac * 255);
-      }
-    };
-    computeEndTaper(kerbL, kerbEndL);
-    computeEndTaper(kerbR, kerbEndR);
   }
+  const computeEndTaper = (kArr, endArr) => {
+    const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
+    for (let i = 0; i < N; i++) {
+      if (!kArr[i]) continue;
+      let df = 0, db = 0;
+      while (df < N && kArr[(i + df + 1) % N]) df++;
+      while (db < N && kArr[(i - db - 1 + N) % N]) db++;
+      const frac = Math.min(1, (Math.min(df, db) + 0.5) / taperSegs);
+      endArr[i] = Math.round(frac * 255);
+    }
+  };
+  computeEndTaper(kerbL, kerbEndL);
+  computeEndTaper(kerbR, kerbEndR);
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
   return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
@@ -532,8 +539,8 @@ export function kerbColliderAt(G, s, d, segIdx, out = null) {
     res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
     return res;
   }
-  const isKart = G.type === 'kart';
-  const peakH = isKart ? (kerbKind === 1 ? 0.024 : 0.018) : (kerbKind === 1 ? 0.055 : 0.042);
+  const isLowKerb = G.type === 'kart' || G.type === 'oval';
+  const peakH = isLowKerb ? (kerbKind === 1 ? 0.024 : 0.018) : (kerbKind === 1 ? 0.055 : 0.042);
   const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
   const taper = endArr ? endArr[segIdx] / 255 : 1;
 
@@ -554,7 +561,7 @@ export function kerbColliderAt(G, s, d, segIdx, out = null) {
   }
 
   const kRib = (Math.PI * 2) / 0.85;
-  const ribAmp = isKart ? 0.004 : 0.010;
+  const ribAmp = isLowKerb ? 0.004 : 0.010;
   const onRib = u >= 0.18 && u <= 0.85;
   const rib = onRib ? ribAmp * (0.5 + 0.5 * Math.sin(s * kRib)) : 0;
   const dRibDs = onRib ? ribAmp * 0.5 * kRib * Math.cos(s * kRib) : 0;
