@@ -159,7 +159,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     * (c.diveT > 0 ? 1.035 : 1)
     * (1 + (R.sc <= 0 && c.pitState === 'none' ? c.paceBias * (cn > 0.18 ? 1 : 0.25) : 0));
   const muPlan = Math.max(0.35, pace.muScale * (c.offTrack ? 0.58 : 1) * (1 - (c.latGripPen || 0)) * (c.puncture > 0 ? 0.55 : 1));
-  const dfPlan = Math.max(0.2, pace.downforceScale * (1 - (c.frontAeroLoss || 0) * 0.45));
+  const aeroMargin = (R.veh.ClA || 0) > 2.5 ? 0.93 : 1.0;
+  const dfPlan = Math.max(0.2, pace.downforceScale * aeroMargin * (1 - (c.frontAeroLoss || 0) * 0.45));
   const nLook = Math.min(70, Math.floor(G.N * 0.4));
   const aeroK = (0.5 * 1.225 * (R.veh.ClA || 0) * dfPlan) / (R.veh.mass * 9.81);
   const dragK = (0.5 * 1.225 * (R.veh.CdA || 0) * pace.dragScale) / R.veh.mass;
@@ -172,14 +173,15 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
   const muBase = muPlan * (R.carKind === 'kart' ? 0.77 : 0.81) * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
+  const refLine = R.corridorLine || G.line;
   let lastKEff = 0;
   const capAt = k => {
     const j = (i0 + k) % G.N;
     const dist = k * G.ds;
     const laneD = holdDist > 0
-      ? (dist <= holdDist ? planTgt : G.line[j] + (planTgt - G.line[j]) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
-      : G.line[j] + (c.d - G.line[j]) * Math.max(0, 1 - dist / (R.L * 10));
-    const off = Math.abs(laneD - G.line[j]);
+      ? (dist <= holdDist ? planTgt : refLine[j] + (planTgt - refLine[j]) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
+      : refLine[j] + (c.d - refLine[j]) * Math.max(0, 1 - dist / (R.L * 10));
+    const off = Math.abs(laneD - refLine[j]);
     let kEff = R.kLocal[j];
     if (off > 0.25 && R.kLocal[j] > 1e-4) {
       const kc = R.kCenter[j];
@@ -333,7 +335,7 @@ export function steer(R, c) {
   const s0 = ((c.s % G.L) + G.L) % G.L;
   const u0 = s0 / G.ds, i0 = Math.floor(u0) % G.N, j0 = (i0 + 1) % G.N, f0 = u0 - Math.floor(u0);
   const lineNow = G.line[i0] + (G.line[j0] - G.line[i0]) * f0;
-  const kerbWeight = (R.sc <= 0 && !R.oval && !R.street) ? (0.65 + 0.35 * modeAgg(c)) : 0;
+  const kerbWeight = (R.sc <= 0 && !R.oval) ? (0.72 + 0.28 * modeAgg(c)) : 0;
   let lineD1AtS = kerbWeight > 0
     ? corridorD1At(R, c.s, kerbWeight)
     : (G.lineD1 ? (G.lineD1[i0] + (G.lineD1[j0] - G.lineD1[i0]) * f0) : 0);
@@ -348,9 +350,9 @@ export function steer(R, c) {
   if (c.recState === 'REJOINING' || c._extTgt || c.pitState !== 'none') {
     dPrime = 0;
   } else {
-    dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.32, 0.32);
-    const limHi = (!R.oval && !R.street && R.corridorLine) ? Math.max(lim, R.corridorLine[i0]) : lim;
-    const limLo = (!R.oval && !R.street && R.corridorLine) ? Math.min(-lim, R.corridorLine[i0]) : -lim;
+    dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.34, 0.34);
+    const limHi = R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim;
+    const limLo = R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim;
     if (dDes >= limHi - 1e-4) dPrime = Math.min(0, dPrime);
     else if (dDes <= limLo + 1e-4) dPrime = Math.max(0, dPrime);
   }
@@ -358,7 +360,8 @@ export function steer(R, c) {
   const kC = R.kCenter[i0] + (R.kCenter[j0] - R.kCenter[i0]) * f0;
   const sP = (((c.s + clamp(c.v * 0.105, 1.2, 9.0)) % G.L) + G.L) % G.L;
   const uP = sP / G.ds, iP = Math.floor(uP) % G.N, jP = (iP + 1) % G.N, fP = uP - Math.floor(uP);
-  const kLine = G.signedK[iP] + (G.signedK[jP] - G.signedK[iP]) * fP;
+  const skArr = (kerbWeight > 0 && R.corridorSignedK) ? R.corridorSignedK : G.signedK;
+  const kLine = skArr[iP] + (skArr[jP] - skArr[iP]) * fP;
   const kCPrev = R.kCenter[iP] + (R.kCenter[jP] - R.kCenter[iP]) * fP;
   const psiPath = psiC + Math.atan(dPrime / Math.max(0.35, 1 - kC * dDes));
   const ey = dDes - c.d;
@@ -429,7 +432,8 @@ export function pedals(R, c, vd, pace, rng) {
   } else {
     c.inCmd.thr = 0;
     // Feed-forward downforce-aware threshold braking around live front tire grip capacity
-    const rawDemand = clamp((-vErr - coastBand) / Math.max(0.8, R.k * 0.014), 0, 1);
+    const overspeed = -vErr - coastBand;
+    const rawDemand = clamp(overspeed / Math.max(0.8, R.k * 0.014), 0, 1);
     const fzF = (c.fz && (c.fz[0] + c.fz[1]) > 1)
       ? (c.fz[0] + c.fz[1])
       : (R.veh.mass * 9.81 * R.veh.wf + 0.5 * 1.225 * (R.veh.ClA || 0) * pace.downforceScale * c.v * c.v * R.veh.aeroBal * (1 - clamp(c.frontAeroLoss || 0, 0, 1)));
@@ -441,27 +445,30 @@ export function pedals(R, c, vd, pace, rng) {
     const latF = Math.abs(c.ayLat || 0) * R.veh.mass * R.veh.wf;
     const availFxF = Math.sqrt(Math.max(0, maxFxF * maxFxF - latF * latF));
     const maxCmdFxF = R.veh.mass * 9.81 * R.veh.maxBrakeG * R.veh.brakeBias;
-    const brkCapFF = clamp(availFxF / Math.max(1, maxCmdFxF), 0.12, 1.0);
+    const brkCapStraight = clamp(maxFxF / Math.max(1, maxCmdFxF), 0.14, 1.0);
+    const brkCapFF = clamp(availFxF / Math.max(1, maxCmdFxF), 0.14, 1.0);
     const tierPrec = clamp((R.tierDepth || 0) / 5, 0, 1);
     const drvPrec = clamp(((c.drv?.skill ?? .6) + (c.drv?.braking ?? .6) + (c.drv?.consistency ?? .6)) / 3, 0.2, 1);
     const prec = 0.45 * tierPrec + 0.55 * drvPrec;
-    const brkVar = 1 + ((c.noise || 1) - 1) * 0.6 + ((c.drv?.braking ?? .6) - 0.6) * 0.12;
+    const brkVar = 1 + ((c.noise || 1) - 1) * 0.6 + ((c.drv?.braking ?? .6) - 0.6) * 0.10;
     const press = (c.mode === 'push' ? 0.14 : 0) + (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING' ? 0.08 : 0);
     const overshoot = (1 - prec) * (0.28 + press * 1.4);
     const sat = c.frontSatSmooth;
-    let peakBrk = rawDemand * brkVar * clamp(0.86 + prec * 0.10, 0.78, 0.96) * brkCapFF;
+    let peakBrk = rawDemand * brkVar * clamp(0.86 + prec * 0.09, 0.78, 0.95) * brkCapFF;
     if (press > 0 && rawDemand > 0.65 && (c.in.brk || 0) < 0.25 && c.brkOverT <= 0 && rng() < overshoot * 0.5) {
       c.brkOverT = 0.25;
       c.brkOverAmt = 0.08 + overshoot * 0.14;
     }
     if (c.brkOverT > 0) peakBrk = Math.min(1.0, peakBrk + c.brkOverAmt * brkCapFF * 1.35);
     let brkMod = 1.0;
-    if (sat > 0.88) brkMod = Math.min(brkMod, clamp(1 - (sat - 0.88) * (2.0 + prec * 1.2), 0.42, 1.0));
-    // Trail-brake release: the front tyres can't brake hard and steer hard at once, and rear instability needs brake relief.
+    if (sat > 0.88) brkMod = Math.min(brkMod, clamp(1 - (sat - 0.88) * (2.0 + prec * 1.2), 0.45, 1.0));
+    // Trail-brake release (avoid double-penalizing when availFxF already cut brkCapFF)
     const latUse = Math.abs(c.alphaF || 0) / Math.max(0.08, R.alphaPeak || 0.14);
-    if (latUse > 0.48) brkMod = Math.min(brkMod, clamp(1 - (latUse - 0.48) * 0.82, 0.40, 1));
-    if ((c.rearSat || 0) > 0.92) brkMod = Math.min(brkMod, clamp(1 - ((c.rearSat || 0) - 0.92) * 2.5, 0.40, 1));
-    if (Math.abs(c.beta || 0) > 0.12) brkMod = Math.min(brkMod, clamp(1 - (Math.abs(c.beta || 0) - 0.12) * 3.0, 0.35, 1));
+    if (latUse > 0.50 && brkCapFF > brkCapStraight * 0.60) {
+      brkMod = Math.min(brkMod, clamp(1 - (latUse - 0.50) * 0.78, 0.45, 1.0));
+    }
+    if ((c.rearSat || 0) > 0.92) brkMod = Math.min(brkMod, clamp(1 - ((c.rearSat || 0) - 0.92) * 2.5, 0.40, 1.0));
+    if (Math.abs(c.beta || 0) > 0.12) brkMod = Math.min(brkMod, clamp(1 - (Math.abs(c.beta || 0) - 0.12) * 3.0, 0.35, 1.0));
     peakBrk *= brkMod;
     c.inCmd.brk = clamp(peakBrk, 0, 1);
   }
@@ -657,10 +664,7 @@ export function think(R, c, act, rng, lim) {
   const G = R.G;
   const baseLine = lineAt(G, c.s);
   const cnNow = G.cn[c.segIdx];
-  const kerbLim = G.hw - R.W * 0.42;
-  const kerbLHere = !!G.kerbL?.[c.segIdx];
-  const kerbRHere = !!G.kerbR?.[c.segIdx];
-  const kerbWeight = (R.sc <= 0 && !R.oval && !R.street) ? (0.65 + 0.35 * modeAgg(c)) : 0;
+  const kerbWeight = (R.sc <= 0 && !R.oval) ? (0.72 + 0.28 * modeAgg(c)) : 0;
   const smoothLine = kerbWeight > 0 ? corridorAt(R, c.s, kerbWeight) : baseLine;
   const adaptBias = (R.sc <= 0 && c.adaptD) ? adaptValAt(c.adaptD, G, c.s) : 0;
   let wantD = R.sc > 0
@@ -705,9 +709,8 @@ export function think(R, c, act, rng, lim) {
   }
 
   // Check lateral overlap (SIDE_BY_SIDE) + 2D time-to-collision (TTC) avoidance
-  const corrHere = R.corridorLine ? R.corridorLine[c.segIdx] : 0;
-  let lo = (!R.oval && !R.street && (kerbLHere || corrHere < -lim)) ? -kerbLim : -lim;
-  let hi = (!R.oval && !R.street && (kerbRHere || corrHere > lim)) ? kerbLim : lim;
+  let lo = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
+  let hi = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
   let beside = false;
   const sideMargin = R.openWheel ? R.W * 1.65 : R.W * 1.3;
   const angC = G.ang[c.segIdx];

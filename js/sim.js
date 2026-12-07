@@ -1,5 +1,5 @@
 // Race simulation: pure logic, no DOM. Orchestrates race lifecycle, vehicle stepping, collisions, and scoring.
-import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt } from './geometry.js';
+import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt, solveRacingLine } from './geometry.js';
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './collisions.js';
 import { CAR } from './data.js';
@@ -103,32 +103,52 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const kTight = kl / 4;
     R.kLocal[i] = kTight > 0.022 ? Math.max(G.ks[i], kTight) : G.ks[i];
   }
-  // Smooth multi-corner kerb corridor profile & geometric chicane-reversal factor (track-agnostic)
-  const kerbLim = G.hw - W * 0.44;
-  const kerbDelta = new Float64Array(G.N);
-  if (!R.oval && !R.street && G.kerbL && G.kerbR) {
-    for (let i = 0; i < G.N; i++) {
-      if (G.kerbL[i] === 1 && G.line[i] < -G.hw * 0.30) {
-        kerbDelta[i] = Math.min(0, -kerbLim - G.line[i]);
-      } else if (G.kerbR[i] === 1 && G.line[i] > G.hw * 0.30) {
-        kerbDelta[i] = Math.max(0, kerbLim - G.line[i]);
-      }
-    }
-    const tmp = new Float64Array(G.N);
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < G.N; i++) {
-        let s = 0;
-        for (let j = -2; j <= 2; j++) s += kerbDelta[(i + j + G.N) % G.N] * gw5[j + 2];
-        tmp[i] = s / 16;
-      }
-      kerbDelta.set(tmp);
-    }
+  // Vehicle- and kerb-aware global minimum-curvature corridor (straight-lines S-chicanes, including street circuits)
+  const baseLim = G.hw - W * 0.62;
+  const corrLo = new Float64Array(G.N);
+  const corrHi = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) {
+    const sPos = i * G.ds;
+    const sRel = ((((sPos + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    const inPitSpan = !!(G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS + 10);
+    const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
+    const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
+    const kerbAllow = G.hw - W * (R.street ? 0.28 : 0.36);
+    const pitCap = G.hw - W * 0.78;
+    const hiBase = Math.min(baseLim, wPos, (inPitSpan && G.pitSide > 0) ? pitCap : Infinity);
+    const loBase = Math.min(baseLim, wNeg, (inPitSpan && G.pitSide < 0) ? pitCap : Infinity);
+    corrHi[i] = (!R.oval && G.kerbR?.[i] === 1 && !(inPitSpan && G.pitSide > 0)) ? Math.min(kerbAllow, wPos) : hiBase;
+    corrLo[i] = -((!R.oval && G.kerbL?.[i] === 1 && !(inPitSpan && G.pitSide < 0)) ? Math.min(kerbAllow, wNeg) : loBase);
   }
-  R.corridorLine = new Float64Array(G.N);
+  R.corridorLo = corrLo;
+  R.corridorHi = corrHi;
+  R.corridorLine = R.oval ? new Float64Array(G.line) : solveRacingLine(G.cx, G.cy, G.nx, G.ny, G.ds, G.hw, corrLo, false, corrHi);
   R.corridorD1 = new Float64Array(G.N);
-  for (let i = 0; i < G.N; i++) R.corridorLine[i] = G.line[i] + kerbDelta[i];
+  R.corridorSignedK = new Float64Array(G.signedK);
   for (let i = 0; i < G.N; i++) {
     R.corridorD1[i] = (R.corridorLine[(i + 1) % G.N] - R.corridorLine[(i - 1 + G.N) % G.N]) / (2 * G.ds);
+  }
+  // Compute signed curvature of the solved corridor for steering feed-forward and chicane speed-up
+  if (!R.oval) {
+    const crx = new Float64Array(G.N), cry = new Float64Array(G.N), cHead = new Float64Array(G.N), cSk = new Float64Array(G.N);
+    for (let i = 0; i < G.N; i++) {
+      crx[i] = G.cx[i] + R.corridorLine[i] * G.nx[i];
+      cry[i] = G.cy[i] + R.corridorLine[i] * G.ny[i];
+    }
+    for (let i = 0; i < G.N; i++) {
+      const im = (i - 1 + G.N) % G.N, ip = (i + 1) % G.N;
+      cHead[i] = Math.atan2(cry[ip] - cry[im], crx[ip] - crx[im]);
+    }
+    for (let i = 0; i < G.N; i++) {
+      const im = (i - 1 + G.N) % G.N, ip = (i + 1) % G.N;
+      cSk[i] = wrapA(cHead[ip] - cHead[im]) / (2 * G.ds);
+    }
+    const kw7 = [1, 4, 10, 14, 10, 4, 1];
+    for (let i = 0; i < G.N; i++) {
+      let sSk = 0;
+      for (let j = -3; j <= 3; j++) sSk += cSk[(i + j + G.N) % G.N] * kw7[j + 3];
+      R.corridorSignedK[i] = sSk / 44;
+    }
   }
   R.chicaneFactor = new Float64Array(G.N).fill(1.0);
   if (!R.oval) {
@@ -287,10 +307,8 @@ function sub(R, h, rng, ev) {
       } else {
         c.laneOff += stepOff;
       }
-      const kerbLim = G.hw - R.W * 0.42;
-      const corrHere = R.corridorLine ? R.corridorLine[c.segIdx] : 0;
-      const loLim = (!R.oval && !R.street && (G.kerbL?.[c.segIdx] || corrHere < -lim)) ? -kerbLim : -lim;
-      const hiLim = (!R.oval && !R.street && (G.kerbR?.[c.segIdx] || corrHere > lim)) ? kerbLim : lim;
+      const loLim = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
+      const hiLim = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
       c.tgt = clamp(lineAt(G, c.s) + c.laneOff, loLim, hiLim);
       c.tgtSmooth = c.tgt;
       c._lastTgt = c.tgt;
