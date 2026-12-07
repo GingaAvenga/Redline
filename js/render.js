@@ -23,17 +23,17 @@ function disposeObject(obj) {
   const seenGeo = new Set(), seenMat = new Set(), seenTex = new Set();
   obj.traverse(child => {
     if (child.userData && child.userData.shared) return;
-    if (child.geometry && !seenGeo.has(child.geometry)) {
+    if (child.geometry && !child.geometry.userData?.shared && !seenGeo.has(child.geometry)) {
       seenGeo.add(child.geometry);
       child.geometry.dispose();
     }
     if (child.material) {
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (!m || seenMat.has(m)) continue;
+        if (!m || m.userData?.shared || seenMat.has(m)) continue;
         seenMat.add(m);
         for (const k of ['map', 'bumpMap', 'roughnessMap', 'normalMap']) {
-          if (m[k] && !seenTex.has(m[k])) { seenTex.add(m[k]); m[k].dispose(); }
+          if (m[k] && !m[k].userData?.shared && !seenTex.has(m[k])) { seenTex.add(m[k]); m[k].dispose(); }
         }
         m.dispose();
       }
@@ -201,7 +201,7 @@ export function makeView(cv) {
   scene.add(rim);
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
-  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.5, 2200);
+  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.08, 2200);
   let camMode = 'iso';
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
@@ -227,7 +227,7 @@ export function makeView(cv) {
   let trackObj = null, trackGroup = null;
   let pitTeamKey = '';
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
-  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, truckMeshes = [];
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   let parts = [], debris = [], marks = [], rings = [], shake = 0, flashT = 0, fxT = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
@@ -309,8 +309,8 @@ export function makeView(cv) {
     const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
     const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
     const carPxAt1 = Math.max(0.08, (carL * scale) / worldPerPxAt1);
-    const wantPx = 0.16 * Math.min(W, H);
-    return Math.max(14, Math.min(90, wantPx / carPxAt1));
+    const wantPx = 0.42 * Math.min(W, H);
+    return Math.max(24, Math.min(220, wantPx / carPxAt1));
   }
 
   function wantFollowZoom() {
@@ -449,7 +449,7 @@ export function makeView(cv) {
       if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
     }
     carMeshes.clear();
-    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; }
+    if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; scUpdateRig = null; }
     if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
     for (const tm of truckMeshes) { scene.remove(tm.mesh); disposeObject(tm.mesh); }
     truckMeshes = [];
@@ -954,6 +954,7 @@ export function makeView(cv) {
     const halfH = baseHalfH / cam.zoom;
     const halfW = halfH * aspect;
 
+    const carL = (R?.L || 4.8) * scale;
     const targetX = cam.panX + sx, targetZ = cam.panY + sz;
     if (camMode === 'ground' && G) {
       scene.fog = horizonFog;
@@ -966,8 +967,8 @@ export function makeView(cv) {
       const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
       const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
       const sideX = -dirZ, sideZ = dirX;
-      const distBack = Math.max(2.2, 14 * scale);
-      const camH = Math.max(0.55, 2.6 * scale);
+      const distBack = Math.max(carL * 2.2, 8.5 * scale);
+      const camH = Math.max(carL * 0.56, 2.0 * scale);
       perspCamera.position.set(
         gw.x - dirX * distBack + sideX * distBack * 0.16,
         gw.y + camH,
@@ -994,7 +995,6 @@ export function makeView(cv) {
     skyMesh.position.copy(activeCamera.position);
 
     // Projected screen length of a car to decide overview dot assist
-    const carL = (R?.L || 4.8) * scale;
     const carScreenPx = carL * (H / (halfH * 2));
     const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
 
@@ -1005,7 +1005,7 @@ export function makeView(cv) {
       for (const c of R.cars) {
         let entry = carMeshes.get(c.id);
         if (!entry) {
-          const built = buildCarMesh(kind, carL, c.c1, c.c2);
+          const built = buildCarMesh(kind, carL, c.c1, c.c2, { num: c.num });
           const mesh = built.group || built;
           const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
           // Contact shadow sits slightly above asphalt (never buried underneath!)
@@ -1024,15 +1024,20 @@ export function makeView(cv) {
             mat2: built.mat2,
             c1: c.c1,
             c2: c.c2,
+            num: c.num,
             brakeLights: built.brakeLights,
             boostMesh: built.boostMesh,
             frontWheels: built.frontWheels || [],
             wheels: built.wheels || [],
+            updateRig: built.updateRig || null,
+            setNumber: built.setNumber || null,
+            camAnchors: built.camAnchors || null,
           };
           carMeshes.set(c.id, entry);
         }
         if (entry.c1 !== c.c1 && entry.mat1) { entry.mat1.color.set(c.c1); entry.c1 = c.c1; }
         if (entry.c2 !== c.c2 && entry.mat2) { entry.mat2.color.set(c.c2); entry.c2 = c.c2; }
+        if (entry.num !== c.num && entry.setNumber) { entry.setNumber(c.num); entry.num = c.num; }
 
         const wq = carWorldPose(c);
         const w = toWorld(wq.x, wq.y, c.s, c.d);
@@ -1065,9 +1070,28 @@ export function makeView(cv) {
           entry.shadow.material.opacity = airFade;
         }
 
-        // Live front-wheel steering angle
-        const steerRad = -(c.in?.str || 0) * 0.42;
-        for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
+        // Live rig animation (steering, wheel spin, suspension, DRS/AA flap, wing damage)
+        if (entry.updateRig) {
+          const sNorm = ((c.s % G.L) + G.L) % G.L;
+          const sIdx = Math.floor(sNorm / G.ds) % G.N;
+          const drsOpen = c.boost === 'DRS' || (
+            kind === 'gp' && !!R.feat?.aa && R.sc <= 0 && c.pitT <= 0 && !c.out && !c.braking &&
+            G.cn[sIdx] < 0.08 && (c.v || 0) > 45
+          );
+          entry.updateRig({
+            steer: c.in?.str || 0,
+            v: c.v || 0,
+            comp: c.comp,
+            wheelLock: c.wheelLock,
+            wheelSpin: c.wheelSpin,
+            cornerDmg: c.cornerDmg,
+            drsOpen,
+            frontAeroLoss: c.frontAeroLoss || 0,
+          }, dt, scale, R.L || 4.8);
+        } else {
+          const steerRad = -(c.in?.str || 0) * 0.42;
+          for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
+        }
 
         if (entry.brakeLights) {
           entry.brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
@@ -1149,6 +1173,7 @@ export function makeView(cv) {
           scBeacon = sb.beacon || null;
           scFrontWheels = sb.frontWheels || [];
           scBrakeLights = sb.brakeLights || null;
+          scUpdateRig = sb.updateRig || null;
           scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
           scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
@@ -1174,8 +1199,12 @@ export function makeView(cv) {
           scShadow.renderOrder = 17;
           scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
         }
-        const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
-        for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        if (scUpdateRig) {
+          scUpdateRig({ steer: sc ? (sc.in?.str || 0) : 0, v: sc ? (sc.v || 0) : 0 }, dt, scale, (R.L || 4.8) * 1.05);
+        } else {
+          const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
+          for (const fw of scFrontWheels) fw.rotation.y = scSteer;
+        }
         if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
         if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (Math.floor(fxT * 8) % 2) ? 3.5 : 0.4;
       } else {
