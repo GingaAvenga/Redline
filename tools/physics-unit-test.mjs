@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
-import { newRace, grid, step, addSpill } from '../js/sim.js';
+import { newRace, grid, step, addSpill, querySpill } from '../js/sim.js';
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
@@ -791,6 +791,42 @@ test('45. 3D kerb collider generates bevel slopes, lateral deflection, and under
   assert(Number.isFinite(cScrape.v) && !cScrape.isAirborne, 'floor scrape must stay finite and grounded');
   assert(maxScrape > 0.2, `expected kerbScrape > 0.2 on low GP plank hit, got ${maxScrape}`);
   assert(cScrape.v < cCtrl.v - 0.02, `floor scrape must slow car vs control (${cScrape.v} vs ${cCtrl.v})`);
+});
+
+test('46. Vehicles driving through a spill clean their driven line while off-line dirt remains', () => {
+  let seed = 23;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const sTest = 260;
+  const sp = addSpill(R, sTest, 0, 'gravel', 0.9, 3.2);
+  assert(sp && Array.isArray(sp.bins) && sp.bins.length === 8, 'spill must initialize 8 lateral sweep bins');
+
+  // Drive a car repeatedly so its left wheels pass over +dLine while symmetric -dLine stays untouched
+  const dCar = 0.8;
+  const dLine = dCar + R.veh.trackW * 0.5;
+  const c = R.cars[0];
+  for (let pass = 0; pass < 8; pass++) {
+    const sStart = ((sTest - 3.5) % G.L + G.L) % G.L;
+    const p0 = pose(G, sStart, dCar);
+    c.p = sStart / G.L; c.s = sStart; c.d = dCar; c.segIdx = Math.floor(sStart / G.ds) % G.N;
+    c.x = p0.x; c.y = p0.y; c.theta = p0.a;
+    c.vx = Math.cos(p0.a) * 45; c.vy = Math.sin(p0.a) * 45; c.v = 45;
+    c.inCmd = { thr: 0.5, brk: 0, str: 0, rev: false };
+    for (let k = 0; k < 4; k++) step(R, 0.04, rng);
+  }
+
+  const qDriven = querySpill(R, sTest, dLine);
+  const qUntouched = querySpill(R, sTest, -dLine);
+  const drivenDensity = qDriven ? qDriven.density : 0;
+  const untouchedDensity = qUntouched ? qUntouched.density : 0;
+  assert(untouchedDensity > 0.2, `off-line untouched side must remain dirty, got ${untouchedDensity}`);
+  assert(drivenDensity < untouchedDensity * 0.65, `driven line (${drivenDensity.toFixed(3)}) must be cleaner than untouched side (${untouchedDensity.toFixed(3)})`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

@@ -1119,6 +1119,8 @@ function wrapDs(ds, L) {
   return d;
 }
 
+const SPILL_BINS = 8;
+
 export function addSpill(R, s, d, kind, amount, r = 1.8) {
   if (!R || !R.G) return null;
   const G = R.G;
@@ -1128,8 +1130,19 @@ export function addSpill(R, s, d, kind, amount, r = 1.8) {
   for (let i = 0; i < R.spills.length; i++) {
     const sp = R.spills[i];
     if (sp.kind === kind && Math.abs(wrapDs(sp.s - sn, G.L)) < 2.4 && Math.abs(sp.d - d) < 1.8) {
-      sp.amount = Math.min(1, sp.amount + amount * 0.65);
       sp.r = Math.min(3.4, Math.max(sp.r, r));
+      if (!sp.bins) sp.bins = new Array(SPILL_BINS).fill(sp.amount);
+      const bf = clamp((d - (sp.d - sp.r)) / (2 * sp.r), 0, 1) * (SPILL_BINS - 1);
+      let sum = 0, peak = 0;
+      for (let b = 0; b < SPILL_BINS; b++) {
+        const w = Math.max(0.35, 1 - Math.abs(b - bf) * 0.28);
+        sp.bins[b] = Math.min(1, sp.bins[b] + amount * 0.65 * w);
+        sum += sp.bins[b];
+        if (sp.bins[b] > peak) peak = sp.bins[b];
+      }
+      sp.amount = sum / SPILL_BINS;
+      sp.peak = peak;
+      sp.depositVer = (sp.depositVer || 1) + 1;
       return sp;
     }
   }
@@ -1142,6 +1155,7 @@ export function addSpill(R, s, d, kind, amount, r = 1.8) {
   }
   const id = R.nextSpillId = (R.nextSpillId || 1) + 1;
   const wp = pose(G, sn, d);
+  const base = clamp(amount, 0.12, 1);
   const sp = {
     id,
     s: sn,
@@ -1150,18 +1164,21 @@ export function addSpill(R, s, d, kind, amount, r = 1.8) {
     wy: wp.y,
     r,
     kind,
-    amount: clamp(amount, 0.12, 1),
+    peak: base,
+    amount: base,
+    bins: new Array(SPILL_BINS).fill(base),
+    depositVer: 1,
     seed: (id * 7919) % 1000,
   };
   R.spills.push(sp);
   return sp;
 }
 
-function querySpill(R, s, d) {
+export function querySpill(R, s, d) {
   const spills = R.spills;
   if (!spills || !spills.length) return null;
   const L = R.G.L;
-  let bestSp = null, bestW = 0;
+  let bestSp = null, bestW = 0, bestBinF = 3.5;
   for (let i = 0; i < spills.length; i++) {
     const sp = spills[i];
     if (sp.amount <= 0.02) continue;
@@ -1171,11 +1188,19 @@ function querySpill(R, s, d) {
     if (Math.abs(ds) > sp.r) continue;
     const dist = Math.hypot(ds, dd);
     if (dist < sp.r) {
-      const w = 1 - dist / sp.r;
-      if (w * sp.amount > bestW) { bestW = w * sp.amount; bestSp = sp; }
+      const rw = 1 - dist / sp.r;
+      let binD = sp.amount, binF = 3.5;
+      if (sp.bins) {
+        binF = clamp((d - (sp.d - sp.r)) / (2 * sp.r), 0, 1) * (sp.bins.length - 1);
+        const b0 = Math.floor(binF), b1 = Math.min(sp.bins.length - 1, b0 + 1);
+        const f = binF - b0;
+        binD = sp.bins[b0] * (1 - f) + sp.bins[b1] * f;
+      }
+      const eff = rw * binD;
+      if (eff > bestW) { bestW = eff; bestSp = sp; bestBinF = binF; }
     }
   }
-  return bestSp ? { spill: bestSp, weight: bestW / Math.max(1e-4, bestSp.amount) } : null;
+  return bestSp ? { spill: bestSp, weight: bestW / Math.max(1e-4, bestSp.amount), density: bestW, binF: bestBinF } : null;
 }
 
 // Integrate the car, collide with barriers, map back to track coordinates, and score the lap.
@@ -1253,12 +1278,29 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       }
       const q = querySpill(R, s_i, d_i);
       if (q) {
-        const w = q.weight * q.spill.amount;
+        const w = q.density;
         if (w > 0.02) {
           muMult *= 1 - w * (q.spill.kind === 'gravel' ? 0.36 : 0.24);
           crrAdd += w * (q.spill.kind === 'gravel' ? 0.085 : 0.035);
           gz_i += w * (q.spill.kind === 'gravel' ? 0.012 : 0.006) * Math.sin(s_i * 6.5 + i);
-          q.spill.amount -= h * (0.035 + 0.0016 * c.v);
+          if (q.spill.bins) {
+            const bins = q.spill.bins, nB = bins.length;
+            const bc = Math.round(q.binF);
+            const sweep = h * (0.12 + 0.006 * c.v);
+            const wake = h * (0.015 + 0.0006 * c.v);
+            let sum = 0, peak = 0;
+            for (let b = 0; b < nB; b++) {
+              const distB = Math.abs(b - bc);
+              const dec = distB === 0 ? sweep : distB === 1 ? sweep * 0.6 : wake;
+              bins[b] = Math.max(0, bins[b] - dec);
+              sum += bins[b];
+              if (bins[b] > peak) peak = bins[b];
+            }
+            q.spill.amount = sum / nB;
+            q.spill.peak = peak;
+          } else {
+            q.spill.amount -= h * (0.035 + 0.0016 * c.v);
+          }
           if (c.v > 10 && c.spillCool <= 0) {
             ev.push({ type: 'spillKick', kind: q.spill.kind, s: s_i, d: d_i, wx: q.spill.wx, wy: q.spill.wy, intensity: w });
             c.spillCool = 0.14;

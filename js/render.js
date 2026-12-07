@@ -305,8 +305,28 @@ export function makeView(cv) {
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   };
+  const SPILL_TEX_SIZE = 96;
   const gravelSpillTex = makeSpillTex(true);
   const dirtSpillTex = makeSpillTex(false);
+  function stampSpillTexture(ctx, isGravel, seed, alpha = 1) {
+    const src = (isGravel ? gravelSpillTex : dirtSpillTex).image;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = alpha;
+    ctx.translate(SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE * 0.5);
+    ctx.rotate((seed || 0) * 0.628);
+    ctx.drawImage(src, -SPILL_TEX_SIZE * 0.5, -SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
+    ctx.restore();
+  }
+  function createSpillCanvas(isGravel, seed) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = SPILL_TEX_SIZE;
+    const ctx = canvas.getContext('2d');
+    stampSpillTexture(ctx, isGravel, seed, 1);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return { canvas, ctx, tex };
+  }
 
   const projVec = new THREE.Vector3();
   const _camFwd = new THREE.Vector3();
@@ -469,7 +489,7 @@ export function makeView(cv) {
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
     for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
-    for (const m of spillMeshes.values()) { fxGroup.remove(m); m.material.dispose(); }
+    for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); rec.mesh.material.dispose(); rec.tex.dispose(); }
     spillMeshes.clear();
     marks = []; debris = []; parts = []; rings = [];
   }
@@ -624,12 +644,12 @@ export function makeView(cv) {
   }
 
   function spawnDebris(wx, wy, s, vx, vz, kind, col, carW) {
-    if (debris.length >= 90) {
+    if (debris.length >= 140) {
       const old = debris.shift();
       fxGroup.remove(old.mesh);
       old.mesh.material.dispose();
     }
-    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' ? 0.35 : 0.2 });
+    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' ? 0.35 : 0.2, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(debrisGeo, mat);
     const w = toWorld(wx, wy, s, 0);
     const sz = Math.max(0.05, carW * scale * (kind === 'rubber' ? 0.14 : 0.24));
@@ -641,7 +661,7 @@ export function makeView(cv) {
       mesh, groundY: w.y + sz * 0.25,
       vx: vx * scale, vy: 1.8 + Math.random() * 2.8, vz: vz * scale,
       rx: (Math.random() - 0.5) * 14, ry: (Math.random() - 0.5) * 14, rz: (Math.random() - 0.5) * 14,
-      t: 0,
+      t: 0, moving: true, sweeps: 0, fade: 1,
     });
   }
 
@@ -1332,16 +1352,17 @@ export function makeView(cv) {
         }
       }
 
-      // Sync dynamic dirt/gravel spill patches on track
+      // Sync dynamic dirt/gravel spill patches on track and carve clean lines where vehicles drive through
       const spills = R.spills || [];
       const activeSpillIds = new Set();
       for (let i = 0; i < spills.length; i++) {
         const sp = spills[i];
         activeSpillIds.add(sp.id);
-        let mesh = spillMeshes.get(sp.id);
-        if (!mesh) {
+        let rec = spillMeshes.get(sp.id);
+        if (!rec) {
+          const { canvas, ctx, tex } = createSpillCanvas(sp.kind === 'gravel', sp.seed);
           const mat = new THREE.MeshBasicMaterial({
-            map: sp.kind === 'gravel' ? gravelSpillTex : dirtSpillTex,
+            map: tex,
             transparent: true,
             opacity: 0.5,
             depthWrite: false,
@@ -1349,37 +1370,160 @@ export function makeView(cv) {
             polygonOffsetFactor: -0.5,
             polygonOffsetUnits: -1,
           });
-          mesh = new THREE.Mesh(spillGeo, mat);
+          const mesh = new THREE.Mesh(spillGeo, mat);
           const w = toWorld(sp.wx, sp.wy, sp.s, sp.d);
           mesh.position.set(w.x, w.y + 0.0055, w.z);
-          mesh.rotation.y = (sp.seed || 0) * 0.628;
+          mesh.rotation.y = 0;
           mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
           mesh.renderOrder = 16;
           fxGroup.add(mesh);
-          spillMeshes.set(sp.id, mesh);
+          rec = { mesh, canvas, ctx, tex, depositVer: sp.depositVer || 1, dirty: false };
+          spillMeshes.set(sp.id, rec);
+        } else if ((sp.depositVer || 1) > rec.depositVer) {
+          stampSpillTexture(rec.ctx, sp.kind === 'gravel', (sp.seed || 0) + sp.depositVer * 17, 0.55);
+          rec.depositVer = sp.depositVer;
+          rec.tex.needsUpdate = true;
         }
-        mesh.material.opacity = Math.min(0.88, 0.18 + sp.amount * 0.72);
-        mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+        rec.mesh.material.opacity = Math.min(0.88, 0.18 + (sp.peak ?? sp.amount) * 0.72);
+        rec.mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
       }
-      for (const [id, mesh] of spillMeshes.entries()) {
+      for (const [id, rec] of spillMeshes.entries()) {
         if (!activeSpillIds.has(id)) {
-          fxGroup.remove(mesh);
-          mesh.material.dispose();
+          fxGroup.remove(rec.mesh);
+          rec.mesh.material.dispose();
+          rec.tex.dispose();
           spillMeshes.delete(id);
         }
       }
 
+      // Collect moving vehicles to carve clean tracks through spills and sweep settled 3D debris
+      const sweepCars = [];
+      const lfSw = R.veh ? R.veh.lf : R.L * 0.30;
+      const lrSw = R.veh ? R.veh.lr : R.L * 0.30;
+      const halfTSw = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
+      for (const c of R.cars) {
+        const entry = carMeshes.get(c.id);
+        if (!entry) continue;
+        const wq = carWorldPose(c);
+        const ang = Number.isFinite(c.theta) ? wq.a : wq.a + (c.yaw || 0);
+        const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const curWheels = [
+          { x: wq.x + cosA * lfSw - sinA * halfTSw, y: wq.y + sinA * lfSw + cosA * halfTSw },
+          { x: wq.x + cosA * lfSw + sinA * halfTSw, y: wq.y + sinA * lfSw - cosA * halfTSw },
+          { x: wq.x - cosA * lrSw - sinA * halfTSw, y: wq.y - sinA * lrSw + cosA * halfTSw },
+          { x: wq.x - cosA * lrSw + sinA * halfTSw, y: wq.y - sinA * lrSw - cosA * halfTSw },
+        ];
+        if (c.v > 2 && (c.z || 0) < 0.35 && entry.prevPose && entry.prevWheels) {
+          const segDist = Math.hypot(wq.x - entry.prevPose.x, wq.y - entry.prevPose.y);
+          if (segDist > 0.04 && segDist < 16) {
+            const cw = toWorld(wq.x, wq.y, c.s, c.d);
+            sweepCars.push({ c, x: wq.x, y: wq.y, px: entry.prevPose.x, py: entry.prevPose.y, wx: cw.x, wz: cw.z, cosA, sinA, v: c.v, segDist, wheels: curWheels, prevWheels: entry.prevWheels });
+          }
+        }
+        entry.prevPose = { x: wq.x, y: wq.y };
+        entry.prevWheels = curWheels;
+      }
+
+      if (spills.length && sweepCars.length) {
+        for (let si = 0; si < spills.length; si++) {
+          const sp = spills[si];
+          const rec = spillMeshes.get(sp.id);
+          if (!rec) continue;
+          const ctx = rec.ctx;
+          const invR = 0.5 / Math.max(0.25, sp.r);
+          const tirePx = Math.max(3, (carW * 0.26 / (sp.r * 2)) * SPILL_TEX_SIZE);
+          const wakePx = Math.max(5, (carW * 0.85 / (sp.r * 2)) * SPILL_TEX_SIZE);
+          for (let ci = 0; ci < sweepCars.length; ci++) {
+            const sw = sweepCars[ci];
+            if (Math.hypot(sw.x - sp.wx, sw.y - sp.wy) > sp.r + R.L * 0.85) continue;
+            const stepScale = Math.min(1, sw.segDist / 0.35);
+            const tireAlpha = Math.min(0.34, (0.14 + sw.v * 0.004) * stepScale);
+            const wakeAlpha = Math.min(0.14, (0.04 + sw.v * 0.0018) * stepScale);
+            ctx.save();
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.lineCap = 'round';
+            // Carve subtle underbody aero wake along vehicle centerline
+            ctx.lineWidth = wakePx;
+            ctx.strokeStyle = `rgba(0,0,0,${wakeAlpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(((sw.px - sp.wx) * invR + 0.5) * SPILL_TEX_SIZE, ((sw.py - sp.wy) * invR + 0.5) * SPILL_TEX_SIZE);
+            ctx.lineTo(((sw.x - sp.wx) * invR + 0.5) * SPILL_TEX_SIZE, ((sw.y - sp.wy) * invR + 0.5) * SPILL_TEX_SIZE);
+            ctx.stroke();
+            // Carve crisp tire tracks for each attached wheel
+            ctx.lineWidth = tirePx;
+            ctx.strokeStyle = `rgba(0,0,0,${tireAlpha.toFixed(3)})`;
+            for (let wi = 0; wi < 4; wi++) {
+              if (sw.c.cornerDmg?.[wi]?.detached) continue;
+              const p0 = sw.prevWheels[wi], p1 = sw.wheels[wi];
+              ctx.beginPath();
+              ctx.moveTo(((p0.x - sp.wx) * invR + 0.5) * SPILL_TEX_SIZE, ((p0.y - sp.wy) * invR + 0.5) * SPILL_TEX_SIZE);
+              ctx.lineTo(((p1.x - sp.wx) * invR + 0.5) * SPILL_TEX_SIZE, ((p1.y - sp.wy) * invR + 0.5) * SPILL_TEX_SIZE);
+              ctx.stroke();
+            }
+            ctx.restore();
+            rec.dirty = true;
+          }
+          if (rec.dirty) {
+            rec.tex.needsUpdate = true;
+            rec.dirty = false;
+          }
+        }
+      }
+
       // Update 3D FX particles, debris, and shockwave rings
-      for (const d of debris) {
-        if (d.t < 0.85) {
+      const halfDebLenBase = R.L * 0.58 * scale;
+      const halfDebWid = carW * 0.72 * scale;
+      for (let i = debris.length - 1; i >= 0; i--) {
+        const d = debris[i];
+        if (d.moving || d.t < 0.85) {
           d.vy -= 12 * dt;
           d.mesh.position.x += d.vx * dt;
           d.mesh.position.y = Math.max(d.groundY, d.mesh.position.y + d.vy * dt);
           d.mesh.position.z += d.vz * dt;
-          if (d.mesh.position.y <= d.groundY) { d.vy *= -0.28; d.vx *= 0.68; d.vz *= 0.68; }
+          if (d.mesh.position.y <= d.groundY) {
+            d.vy *= -0.28; d.vx *= 0.68; d.vz *= 0.68;
+            if (Math.hypot(d.vx, d.vz) < 0.08 * scale && Math.abs(d.vy) < 0.25) {
+              d.moving = false; d.vx = d.vy = d.vz = 0;
+            }
+          }
           d.mesh.rotation.x += d.rx * dt;
           d.mesh.rotation.y += d.ry * dt;
           d.mesh.rotation.z += d.rz * dt;
+        }
+        if (d.sweeps >= 4) {
+          d.fade -= dt * 1.4;
+          if (d.fade <= 0) {
+            fxGroup.remove(d.mesh);
+            d.mesh.material.dispose();
+            debris.splice(i, 1);
+            continue;
+          }
+          d.mesh.material.opacity = d.fade;
+        } else if (!d.moving && d.t >= 0.35 && sweepCars.length) {
+          const px = d.mesh.position.x, pz = d.mesh.position.z;
+          for (let ci = 0; ci < sweepCars.length; ci++) {
+            const sw = sweepCars[ci];
+            if (sw.v < 3) continue;
+            const dx = px - sw.wx, dz = pz - sw.wz;
+            const along = dx * sw.cosA + dz * sw.sinA;
+            const across = -dx * sw.sinA + dz * sw.cosA;
+            const halfLen = halfDebLenBase + Math.min(4, sw.segDist * 0.5) * scale;
+            if (Math.abs(along) < halfLen && Math.abs(across) < halfDebWid) {
+              const side = across >= 0 ? 1 : -1;
+              const latSpd = (2.6 + sw.v * 0.14 + Math.random() * 1.4) * scale;
+              const fwdSpd = (sw.v * 0.14 + Math.random() * 0.8) * scale;
+              d.vx = -sw.sinA * side * latSpd + sw.cosA * fwdSpd;
+              d.vz = sw.cosA * side * latSpd + sw.sinA * fwdSpd;
+              d.vy = 1.0 + Math.random() * 1.6;
+              d.rx = (Math.random() - 0.5) * 18;
+              d.ry = (Math.random() - 0.5) * 18;
+              d.rz = (Math.random() - 0.5) * 18;
+              d.moving = true;
+              d.t = 0.2;
+              d.sweeps = (d.sweeps || 0) + 1;
+              break;
+            }
+          }
         }
         d.t += dt;
       }
