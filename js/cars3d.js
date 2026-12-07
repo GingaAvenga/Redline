@@ -1,7 +1,7 @@
 // Procedural 3D car builders: kart, open-wheel dispatch, stock/GT/prototype, safety car, and tow truck.
 import * as THREE from 'three';
 import { CAR } from './data.js';
-import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry } from './cars3d-geom.js';
+import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry } from './cars3d-geom.js';
 import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, createOpenWheelRig } from './cars3d-openwheel.js';
 
 export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry };

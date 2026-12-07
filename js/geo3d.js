@@ -2,7 +2,6 @@
 import * as THREE from 'three';
 import { hash2 } from './render-env.js';
 import { unfoldOffsetPolyline } from './track3d-math.js';
-import { setShadow } from './cars3d-geom.js';
 
 export function overlapsBuildings(boxes, mx, my, padM) {
   for (const b of boxes) {

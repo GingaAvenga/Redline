@@ -5,7 +5,7 @@ import * as THREE from 'three';
 let _shared = null;
 let _scratch = null;
 
-export function getScratch() {
+function getScratch() {
   if (!_scratch) {
     _scratch = {
       up: new THREE.Vector3(0, 1, 0),
@@ -23,7 +23,7 @@ export function setShadow(obj, cast = true, recv = true) {
   return obj;
 }
 
-export function markShared(obj) {
+function markShared(obj) {
   if (obj) {
     obj.userData = obj.userData || {};
     obj.userData.shared = true;
@@ -62,12 +62,12 @@ export function makePaintMat(color) {
   return mat;
 }
 
-export function colorLuma(col) {
+function colorLuma(col) {
   const c = new THREE.Color(col);
   return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
 }
 
-export function makeCanvasTexture(sizeW, sizeH, drawFn, repeatX = 1, repeatY = 1, srgb = true) {
+function makeCanvasTexture(sizeW, sizeH, drawFn, repeatX = 1, repeatY = 1, srgb = true) {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = sizeW;
@@ -564,7 +564,7 @@ export function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, 
  * cornerAnchor -> uprightGroup (steers + translates with heave + holds brake rotor/caliper/duct)
  *   -> spinGroup (rotates around Z: Lathe tire, compound sidewall rings, rim barrel, spokes, center-lock)
  */
-export function buildWheelAssembly(opts) {
+function buildWheelAssembly(opts) {
   const {
     r,
     w,

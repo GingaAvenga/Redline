@@ -6,8 +6,8 @@ export function createHudOverlay(hg, view) {
   const { toWorld, carWorldPose, projectTo2D } = view;
   let miniRect = null;
 
-  function drawMinimap(R, targetX, targetZ, halfW, halfH) {
-    const { G, W, H, cx0, cy0, scale, cam, camMode, elevation: ELEVATION } = view.getState();
+  function drawMinimap(R, targetX, targetZ, halfW, halfH, st) {
+    const { G, W, H, cx0, cy0, scale, cam, camMode, elevation: ELEVATION } = st;
     const mw = Math.min(170, Math.round(W * 0.26));
     const mh = Math.round(mw * 115 / 170);
     const mx0 = 12, my0 = H - mh - 12;
@@ -80,8 +80,8 @@ export function createHudOverlay(hg, view) {
     hg.restore();
   }
 
-  function drawPositionTags(R, tgt) {
-    const { W, H, scale, cam } = view.getState();
+  function drawPositionTags(R, tgt, st) {
+    const { W, H, scale, cam } = st;
     const ranked = [...R.cars].sort((a, b) => (a.out - b.out) || (b.p - a.p));
     const rankOf = new Map();
     ranked.forEach((c, i) => rankOf.set(c.id, i + 1));
@@ -121,7 +121,8 @@ export function createHudOverlay(hg, view) {
   }
 
   function drawHudOverlay(R, tgt, floaters, targetX, targetZ, halfW, halfH, carL, useDotAssist) {
-    const { G, W, H, dpr, cx0, cy0, scale, cam, showAcousticOverlay, audioDbg, flashT } = view.getState();
+    const st = view.getState();
+    const { G, W, H, dpr, cx0, cy0, scale, cam, showAcousticOverlay, audioDbg, flashT } = st;
     // 2D HUD Overlay
     hg.setTransform(dpr, 0, 0, dpr, 0, 0);
     hg.clearRect(0, 0, W, H);
@@ -191,8 +192,8 @@ export function createHudOverlay(hg, view) {
       hg.globalAlpha = 1;
 
       if (cam.zoom > 1.35) {
-        drawPositionTags(R, tgt);
-        drawMinimap(R, targetX, targetZ, halfW, halfH);
+        drawPositionTags(R, tgt, st);
+        drawMinimap(R, targetX, targetZ, halfW, halfH, st);
       } else {
         miniRect = null;
       }
@@ -285,6 +286,5 @@ export function createHudOverlay(hg, view) {
   return {
     draw: drawHudOverlay,
     getMiniRect: () => miniRect,
-    clearMiniRect: () => { miniRect = null; },
   };
 }

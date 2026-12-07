@@ -636,7 +636,6 @@ export function createFxSystem(scene, view) {
   return {
     emit,
     addMark,
-    spawnRing,
     spawnDebris,
     onEvents,
     update: updateSpillsAndFx,

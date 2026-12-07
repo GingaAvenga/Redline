@@ -23,7 +23,7 @@ export function createEventSfx(getState) {
       const prevT = lastEventAt.get(e.type) ?? -1;
       if (now - prevT < 0.035) continue;
 
-      const car = e.c || R.cars[e.id];
+      const car = e.c || e.b || e.a || R.cars[e.id];
       if (!car) continue;
       const ac = solveCarAcoustics(world, car, mic, { maxReflections: 0 });
       if (ac.dist > 450) continue;

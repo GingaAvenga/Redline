@@ -1,7 +1,7 @@
 // Modular 9-slot 3D open-wheel car part registry, part builders, and articulated rig.
 import * as THREE from 'three';
 import { CAR } from './data.js';
-import { getScratch, setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh } from './cars3d-geom.js';
+import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh } from './cars3d-geom.js';
 
 export const OPEN_WHEEL_SLOTS = [
   'monocoque',

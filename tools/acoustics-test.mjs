@@ -12,6 +12,7 @@ import {
   solveCarAcoustics,
 } from '../js/acoustics.js';
 import { computeBankMix, createAudioEngine } from '../js/audio.js';
+import { createEventSfx } from '../js/audio-sfx.js';
 
 const worlds = {};
 const t0 = performance.now();
@@ -205,7 +206,7 @@ for (const tier of TIERS) {
   }
 }
 
-// Headless/muted audio engine onEvents safety check
+// Headless/muted audio engine onEvents safety check + real sim contact/interlock event shape
 {
   const engine = createAudioEngine();
   assert.equal(typeof engine.onEvents, 'function', 'createAudioEngine exposes onEvents');
@@ -215,6 +216,36 @@ for (const tier of TIERS) {
     { type: 'wall', id: 0, imp: 1.2 },
     { type: 'partBreak', id: 0 },
   ], { cars: [{ id: 0, x: 0, y: 0, z: 0 }] });
+
+  let panners = 0, oscs = 0, bufs = 0;
+  const param = () => ({ value: 0, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = () => ({ connect() {}, disconnect() {}, gain: param(), frequency: param(), Q: param(), start() {}, stop() {}, setPosition() {} });
+  const mockCtx = {
+    state: 'running',
+    currentTime: 1.0,
+    createPanner: () => { panners++; return node(); },
+    createGain: () => node(),
+    createBiquadFilter: () => node(),
+    createOscillator: () => { oscs++; return node(); },
+    createBufferSource: () => { bufs++; return node(); },
+  };
+  const sfx = createEventSfx(() => ({
+    enabled: true,
+    ctx: mockCtx,
+    masterGain: node(),
+    noiseBuf: {},
+    revBuses: null,
+    world: worlds.monza,
+    mic: { x: 0, y: 0, z: 5, fx: 1, fy: 0, fz: 0, rx: 0, ry: 1, rz: 0, ux: 0, uy: 0, uz: 1 },
+  }));
+  const carA = { id: 0, x: 5, y: 0, z: 0, s: 10, d: 0 };
+  const carB = { id: 1, x: 8, y: 0, z: 0, s: 13, d: 0 };
+  sfx.onEvents([
+    { type: 'contact', a: carA, b: carB, sev: 0.8, tier: 'shunt' },
+    { type: 'interlock', a: carA, b: carB, s: 10, d: 0 },
+  ], { cars: [carA, carB] });
+  assert.equal(panners, 2, 'contact and interlock events with a/b car refs must both spawn spatial SFX');
+  assert.ok(oscs >= 1 && bufs >= 2, 'contact clack/thud and interlock snap sources must be created');
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

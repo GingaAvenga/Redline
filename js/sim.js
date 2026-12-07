@@ -1,9 +1,9 @@
 // Race simulation: pure logic, no DOM. Orchestrates race lifecycle, vehicle stepping, collisions, and scoring.
-import { geo, lineAt, idx, pose, project, pitOffsetAt, surfaceAt, surfaceHeightAt, kerbColliderAt } from './geometry.js';
-import { buildSpec, maxCornerSpeedTrig, stepVehicle } from './physics.js';
+import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt } from './geometry.js';
+import { buildSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './collisions.js';
 import { CAR } from './data.js';
-import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, insideLimits, clampInside, evalPolicyMode, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think } from './sim-ai.js';
 
 export { evalPolicyMode, addSpill, querySpill, retire, deploySafetyCar };

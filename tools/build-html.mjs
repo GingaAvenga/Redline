@@ -5,7 +5,6 @@ import * as osmData from '../js/osm-data.js';
 
 const modId = s => s.replace(/-/g, '_');
 const REL_IMPORT_RE = /^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm;
-const REL_REEXPORT_RE = /^export\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm;
 
 function resolveModules(entry) {
   const order = [];
@@ -17,10 +16,8 @@ function resolveModules(entry) {
     state.set(name, 1);
     const src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
     const deps = [];
-    for (const re of [REL_IMPORT_RE, REL_REEXPORT_RE]) {
-      re.lastIndex = 0;
-      for (const m of src.matchAll(re)) deps.push(m[2]);
-    }
+    REL_IMPORT_RE.lastIndex = 0;
+    for (const m of src.matchAll(REL_IMPORT_RE)) deps.push(m[2]);
     for (const dep of deps) visit(dep, [...stack, name]);
     state.set(name, 2);
     order.push(name);
@@ -84,18 +81,6 @@ function bundleModule(name) {
     importedRefs.push({ mod: modId(mod), syms });
     const destruct = names.replace(/(\w+)\s+as\s+(\w+)/g, '$1: $2');
     return `const {${destruct}} = __m.${modId(mod)};`;
-  });
-
-  // Rewrite `export { a, b } from './foo.js';`
-  src = src.replace(REL_REEXPORT_RE, (_, names, mod) => {
-    const pairs = names.split(',').map(s => s.trim()).filter(Boolean).map(s => s.split(/\s+as\s+/).map(p => p.trim()));
-    importedRefs.push({ mod: modId(mod), syms: pairs.map(p => p[0]) });
-    const lines = pairs.map(([orig, alias]) => {
-      const out = alias || orig;
-      exports.push(out);
-      return `const ${out} = __m.${modId(mod)}.${orig};`;
-    });
-    return lines.join('\n');
   });
 
   // Rewrite `export [async] function name(`

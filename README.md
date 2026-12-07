@@ -43,20 +43,36 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 | `js/osm-data.js` | Imported OpenStreetMap track centerlines and environment polygons for all 18 circuits |
 | `js/tracks.js` | Circuit metadata (corner weight, wear/crash multipliers, pit loss, oval banking) |
 | `js/geometry.js` | Catmull-Rom smoothing of the OSM centrelines, even resampling, minimum-curvature racing line, speed profile, banking, pit-lane geometry, surface lookup |
-| `js/physics.js` | 2D rigid-body dynamics, Pacejka lateral tire model, surface grip, car-car and car-wall OBB impulse collisions |
-| `js/sim.js` | Headless race simulation, AI racecraft, pit wall policy, series systems, incidents, safety car, recovery trucks, excitement detection |
+| `js/physics.js` | 2D rigid-body vehicle dynamics, 4-corner suspension, Pacejka lateral tire model, and surface grip |
+| `js/collisions.js` | 2D OBB collision detection, sequential impulse contact solver, and barrier/pit-wall impacts |
+| `js/sim.js` | Headless race simulation loop, vehicle stepping, collisions, boosts, scoring, telemetry, and excitement detection |
+| `js/sim-ai.js` | AI racecraft: tactical racing line, overtaking/defence, speed planning, steering, pedals, and spin recovery |
+| `js/sim-control.js` | Race control: pit lane, pit-wall policy, safety car, recovery trucks, track cleanliness, spills, and retirements |
 | `js/skills.js` | Per-series Car/Driver/Team Operations skill trees, driver archetypes, player/AI stats, promotion checks |
 | `js/economy.js` | Series garage budgets, 1.6× upgrade pricing, position/lap/sector prize formulas |
 | `js/season.js` | Persistent seasons, standings, championship bonuses, 10-race sponsor contracts, offline progression |
 | `js/flavor.js` | Team journal upgrade story lines per series and level |
+| `js/acoustics.js` | Pure-JS drivetrain RPM/gear model and 2.5D spatial acoustic raytracing (occlusion, reflections, reverb) |
+| `js/audio-dsp.js` | Combustion AudioWorklet processor source, procedural noise/venue IR buffers, and WAV bank mixing |
+| `js/audio-sfx.js` | Spatial event SFX synthesis for car contacts, wall crashes, and part breaks |
+| `js/audio.js` | Web Audio 3D engine: voice graph lifecycle, baked WAV bank loader, Doppler delay, and reverb sends |
 | `js/render-env.js` | Regional daylight themes and OSM environment cache (trees, grandstands) |
 | `js/render-art.js` | Track art specs (kerbs, runoff, brake boards, pit stalls) and 2D car livery preview/dot helpers |
-| `js/track3d-math.js` | Pure-JS 3D elevation/banking profiles and track/pit-lane clearance guards |
-| `js/models3d.js` | Three.js 3D car builders, procedural PBR textures, water shader, and OSM diorama geometry |
+| `js/track3d-math.js` | Pure-JS 3D elevation/banking profiles, shadow frustum sizing, and track/pit-lane clearance guards |
+| `js/cars3d-geom.js` | Shared 3D car materials, cel shading, lofted hull/wing/wheel primitives, and part-shaped debris meshes |
+| `js/cars3d-openwheel.js` | Modular 9-slot open-wheel car part registry, part builders, and articulated suspension rig |
+| `js/cars3d.js` | Procedural 3D kart, stock/GT/prototype, safety car, and recovery truck builders |
+| `js/textures3d.js` | Procedural PBR canvas textures, deterministic PRNG helpers, and animated water shader |
+| `js/geo3d.js` | 3D geometry builders: BufferGeometry merging, polygon triangulation, buildings, ribbons, kerbs, and tree crowns |
+| `js/scenery3d.js` | OSM scenery, trees, chase-cam backdrop, Monaco harbor, and sightline occluder ghosting |
+| `js/models3d.js` | 3D circuit diorama assembler: road surface, pit lane, kerbs/runoff, safety barriers, and track furniture |
 | `js/director.js` | TV camera director: scores battles and incidents and picks the shot, with hold times so it doesn't flicker |
-| `js/render.js` | Live 3D WebGL viewport, sky IBL, dynamic shadows, broadcast/follow camera, minimap, HUD markers, and crash effects |
+| `js/render-fx.js` | 3D race FX system: skidmarks, tire smoke, sparks with glow sprites, debris, shockwave rings, and track spills |
+| `js/render-hud.js` | 2D HUD canvas overlay: minimap, position tags, overview LOD dots, pit rings, floaters, and acoustic ray debug |
+| `js/render.js` | Live 3D WebGL viewport, sky IBL, dynamic shadows, broadcast/follow/chase camera, and vehicle sync |
+| `js/replay.js` | Post-race replay recorder, frame interpolator, incident jumper, and playback bar UI |
 | `js/main.js` | Browser shell, `localStorage` save/migration, offline catch-up, animation loop, controls, `#dev` bar |
-| `tools/build-html.mjs` | Bundles `index.html` and `js/*.js` into `redline-standalone.html` |
+| `tools/build-html.mjs` | Auto-resolves the ES module graph from `js/main.js` and bundles `redline-standalone.html` |
 | `tools/import-osm.mjs` | Overpass API CLI for importing circuit tracks and environment geometry from OpenStreetMap |
 | `.github/workflows/pages.yml` | Builds and deploys `redline-standalone.html` to GitHub Pages |
 
@@ -85,8 +101,8 @@ The balance tools share one race harness (`tools/harness.mjs`) that builds the f
 
 ## How the code is organized
 
-- **Pure modules, no DOM:** `data`, `tracks`, `osm-data`, `geometry`, `physics`, `sim`, `skills`, `economy`, `season`, `flavor`. They run in Node, which is what makes the headless tests and balance tools possible. Keep it that way.
-- **Browser modules:** `render-env`, `render-art`, `render` (drawing only: they read race state, never change it) and `main` (state, saving, UI, the loop).
+- **Pure modules, no DOM:** `data`, `tracks`, `osm-data`, `geometry`, `physics`, `collisions`, `sim`, `sim-ai`, `sim-control`, `skills`, `economy`, `season`, `flavor`, `acoustics`, `director`, `track3d-math`. They run in Node, which is what makes the headless tests and balance tools possible. Keep it that way.
+- **Browser modules:** `render-env`, `render-art`, `textures3d`, `geo3d`, `scenery3d`, `models3d`, `cars3d-geom`, `cars3d-openwheel`, `cars3d`, `render-fx`, `render-hud`, `render`, `audio-dsp`, `audio-sfx`, `audio` (rendering/audio only: they read race state, never change it) and `replay`, `main` (state, replay, saving, UI, the loop).
 - **Simulation step** (`sim.js` → `sub`): timers → AI thinking (`think`: racing line, attack, defend, avoid) → `paceAndBoosts` → at 20 Hz `planSpeed`, `steer`, `pedals`, `recover`, `pitLane` → `stepCar` (physics, barriers, lap scoring) → car-to-car collisions (`resolve`).
 - **Adding content:** a series is a row in `TIERS` (`data.js`) plus a skill tree in `skills.js` and story lines in `flavor.js`; a circuit is an entry in `tracks.js` plus geometry imported with `tools/import-osm.mjs`; an upgrade is a node type in `NODE` (`skills.js`) used by a tree.
 - **Balance numbers live in data**: budgets, purses and field strengths in `data.js`, upgrade effects in `skills.js`, prize shares in `economy.js`. Re-run `npm run underdog` / `npm run career` after changing them.
