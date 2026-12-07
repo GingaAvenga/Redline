@@ -542,9 +542,12 @@ export function aimStrut(mesh, pA, pB) {
   mesh.scale.y = len;
 }
 
-export function addPillar(group, x0, y0, z0, x1, y1, z1, radius, mat) {
+export function addPillar(group, x0, y0, z0, x1, y1, z1, radius, mat, embed = 0.06) {
   const m = makeStrut(mat, radius);
-  aimStrut(m, new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const pA = new THREE.Vector3(x0 - dx * embed, y0 - dy * embed, z0 - dz * embed);
+  const pB = new THREE.Vector3(x1 + dx * embed, y1 + dy * embed, z1 + dz * embed);
+  aimStrut(m, pA, pB);
   group.add(m);
   return m;
 }

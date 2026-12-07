@@ -64,11 +64,18 @@ export function registerStockParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Flush aimed A-pillars, B-pillars, and fastback C-pillars following exact greenhouse tumblehome
+    // Seamless body-to-roof-rail arch: A-pillar -> curved roof rail -> fastback C-pillar + B-pillar
     for (const sgn of [-1, 1]) {
-      addPillar(g, L * 0.198, L * 0.168, sgn * W * 0.376, L * 0.072, L * 0.260, sgn * W * 0.340, L * 0.0090, mat1);
-      addPillar(g, -L * 0.045, L * 0.174, sgn * W * 0.400, -L * 0.045, L * 0.270, sgn * W * 0.348, L * 0.0075, mats.carbon);
-      addPillar(g, -L * 0.345, L * 0.180, sgn * W * 0.365, -L * 0.195, L * 0.248, sgn * W * 0.340, L * 0.0125, mat1);
+      const a0 = [L * 0.205, L * 0.164, sgn * W * 0.382];
+      const a1 = [L * 0.072, L * 0.260, sgn * W * 0.340];
+      const rMid = [-L * 0.025, L * 0.270, sgn * W * 0.348];
+      const c1 = [-L * 0.195, L * 0.246, sgn * W * 0.340];
+      const c0 = [-L * 0.355, L * 0.176, sgn * W * 0.368];
+      addPillar(g, ...a0, ...a1, L * 0.0090, mat1, 0.08);
+      addPillar(g, ...a1, ...rMid, L * 0.0090, mat1, 0.06);
+      addPillar(g, ...rMid, ...c1, L * 0.0090, mat1, 0.06);
+      addPillar(g, ...c0, ...c1, L * 0.0125, mat1, 0.08);
+      addPillar(g, -L * 0.045, L * 0.170, sgn * W * 0.402, -L * 0.045, L * 0.268, sgn * W * 0.348, L * 0.0070, mats.carbon, 0.06);
       // NASCAR roof flaps
       addBox(g, L * 0.055, L * 0.005, W * 0.11, mats.carbon, -L * 0.09, L * 0.281, sgn * W * 0.12);
     }

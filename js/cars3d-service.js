@@ -129,9 +129,17 @@ export function buildTruckMesh(L) {
   ];
   group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations), matCab)));
 
+  // Seamless cab arch: A-pillar -> roof rail -> rear cab pillar
   for (const sgn of [-1, 1]) {
-    addPillar(group, L * 0.278, L * 0.172, sgn * W * 0.390, L * 0.218, L * 0.268, sgn * W * 0.354, L * 0.0090, matCab);
-    addPillar(group, L * 0.050, L * 0.172, sgn * W * 0.402, L * 0.050, L * 0.268, sgn * W * 0.358, L * 0.0105, matCab);
+    const a0 = [L * 0.282, L * 0.168, sgn * W * 0.395];
+    const a1 = [L * 0.218, L * 0.268, sgn * W * 0.354];
+    const rMid = [L * 0.145, L * 0.276, sgn * W * 0.360];
+    const c1 = [L * 0.048, L * 0.268, sgn * W * 0.358];
+    const c0 = [L * 0.048, L * 0.168, sgn * W * 0.406];
+    addPillar(group, ...a0, ...a1, L * 0.0090, matCab, 0.08);
+    addPillar(group, ...a1, ...rMid, L * 0.0090, matCab, 0.06);
+    addPillar(group, ...rMid, ...c1, L * 0.0090, matCab, 0.06);
+    addPillar(group, ...c0, ...c1, L * 0.0105, matCab, 0.08);
   }
 
   // Dark hazard stripe along cab sides

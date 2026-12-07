@@ -151,11 +151,18 @@ export function registerGtParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Flush aimed A-pillars, B-pillars, and fastback C-pillars following exact glass tumblehome
+    // Seamless body-to-roof-rail arch: A-pillar -> curved roof rail -> fastback C-pillar + B-pillar
     for (const sgn of [-1, 1]) {
-      addPillar(g, L * 0.178, L * 0.160, sgn * W * 0.365, L * 0.052, L * 0.246, sgn * W * 0.324, L * 0.0085, mat1);
-      addPillar(g, -L * 0.055, L * 0.164, sgn * W * 0.392, -L * 0.055, L * 0.252, sgn * W * 0.330, L * 0.0070, mats.carbon);
-      addPillar(g, -L * 0.335, L * 0.168, sgn * W * 0.345, -L * 0.195, L * 0.228, sgn * W * 0.320, L * 0.0110, mat1);
+      const a0 = [L * 0.185, L * 0.156, sgn * W * 0.372];
+      const a1 = [L * 0.050, L * 0.244, sgn * W * 0.324];
+      const rMid = [-L * 0.045, L * 0.252, sgn * W * 0.330];
+      const c1 = [-L * 0.195, L * 0.226, sgn * W * 0.320];
+      const c0 = [-L * 0.345, L * 0.164, sgn * W * 0.348];
+      addPillar(g, ...a0, ...a1, L * 0.0085, mat1, 0.08);
+      addPillar(g, ...a1, ...rMid, L * 0.0085, mat1, 0.06);
+      addPillar(g, ...rMid, ...c1, L * 0.0085, mat1, 0.06);
+      addPillar(g, ...c0, ...c1, L * 0.0110, mat1, 0.08);
+      addPillar(g, -L * 0.055, L * 0.160, sgn * W * 0.394, -L * 0.055, L * 0.250, sgn * W * 0.330, L * 0.0065, mats.carbon, 0.06);
     }
 
     // Center roof accent stripe

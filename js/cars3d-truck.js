@@ -63,10 +63,17 @@ export function registerTruckParts() {
     ];
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations), mat1)));
 
-    // Flush aimed A-pillars and rear cab corner pillars following exact cab tumblehome
+    // Seamless cab arch: A-pillar -> curved roof rail -> rear cab corner pillar
     for (const sgn of [-1, 1]) {
-      addPillar(g, L * 0.170, cabBaseY + L * 0.004, sgn * W * 0.385, L * 0.048, cabTopY * 0.985, sgn * W * 0.348, L * 0.0090, mat1);
-      addPillar(g, -L * 0.118, cabBaseY + L * 0.004, sgn * W * 0.398, -L * 0.118, cabTopY * 0.975, sgn * W * 0.348, L * 0.0110, mat1);
+      const a0 = [L * 0.176, cabBaseY, sgn * W * 0.390];
+      const a1 = [L * 0.046, cabTopY * 0.985, sgn * W * 0.348];
+      const rMid = [-L * 0.045, cabTopY * 1.00, sgn * W * 0.352];
+      const c1 = [-L * 0.120, cabTopY * 0.972, sgn * W * 0.348];
+      const c0 = [-L * 0.120, cabBaseY, sgn * W * 0.402];
+      addPillar(g, ...a0, ...a1, L * 0.0090, mat1, 0.08);
+      addPillar(g, ...a1, ...rMid, L * 0.0090, mat1, 0.06);
+      addPillar(g, ...rMid, ...c1, L * 0.0090, mat1, 0.06);
+      addPillar(g, ...c0, ...c1, L * 0.0110, mat1, 0.08);
     }
 
     // Recessed pickup bed with painted side rails and dark tonneau cover
