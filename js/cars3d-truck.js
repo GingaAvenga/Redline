@@ -1,25 +1,25 @@
-// NASCAR Craftsman Truck Series racing pickup 3D procedural part builders (OVAL_SLOTS).
+// NASCAR Craftsman Truck Series racing pickup 3D procedural part builders (smooth 24-pt hull + conformal glass/lights).
 import * as THREE from 'three';
 import { registerCarPart } from './cars3d-openwheel.js';
 import {
   setShadow,
-  makeStdMat,
   buildLoftedHull,
-  makeFacetedRing,
+  makeSmoothRing,
+  addRoundedEnds,
+  buildSurfacePatch,
+  addConformalGlass,
+  addConformalLight,
   buildExtrudedPlateGeo,
   addBox,
   addCyl,
   addStandardWheels,
-  addWheelArches,
-  addSmoothArch,
-  addHeadlightCluster,
-  addTaillightCluster,
+  addSmoothWheelWells,
 } from './cars3d-geom.js';
 
 export function registerTruckParts() {
   const kind = 'truck';
 
-  // 1. Body: sculpted pickup hull with tight overhangs, curved cab roof, framed glass, and recessed bed
+  // 1. Body: smooth 24-pt sculpted racing pickup with rounded nose/tail, seamless painted cab, & conformal lights
   registerCarPart(kind, 'body', 'default', ctx => {
     const { L, W, m, mat1, mat2, numMat, mats } = ctx;
     const g = new THREE.Group();
@@ -28,90 +28,75 @@ export function registerTruckParts() {
     const hoodTop = L * 0.168;
     const bedTop = L * 0.162;
 
-    const hullStations = [
-      { x: -L * 0.460, pts: makeFacetedRing(bodyBot + L * 0.012, bedTop * 0.96, W * 0.415, W * 0.400, 0, 0.78, 0.015) },
-      { x: -L * 0.385, pts: makeFacetedRing(bodyBot + L * 0.004, bedTop, W * 0.452, W * 0.438, 0, 0.78, 0.018) },
-      { x: -L * 0.310, pts: makeFacetedRing(bodyBot + L * 0.004, bedTop, W * 0.358, W * 0.445, 0, 0.76, 0.018) },
-      { x: -L * 0.150, pts: makeFacetedRing(bodyBot, bedTop * 1.01, W * 0.462, W * 0.448, 0, 0.76, 0.020) },
-      { x:  L * 0.100, pts: makeFacetedRing(bodyBot, hoodTop, W * 0.462, W * 0.445, 0, 0.76, 0.022) },
-      { x:  L * 0.305, pts: makeFacetedRing(bodyBot + L * 0.004, hoodTop * 0.96, W * 0.358, W * 0.440, 0, 0.75, 0.024) },
-      { x:  L * 0.405, pts: makeFacetedRing(bodyBot + L * 0.006, hoodTop * 0.88, W * 0.435, W * 0.405, 0, 0.74, 0.022) },
-      { x:  L * 0.465, pts: makeFacetedRing(bodyBot + L * 0.010, hoodTop * 0.76, W * 0.390, W * 0.360, 0, 0.74, 0.018) },
+    const coreStations = [
+      { x: -L * 0.450, pts: makeSmoothRing(bodyBot + L * 0.010, bedTop * 0.96, W * 0.420, W * 0.405, 0, { power: 3.4, crown: 0.02 }) },
+      { x: -L * 0.375, pts: makeSmoothRing(bodyBot + L * 0.004, bedTop, W * 0.455, W * 0.440, 0, { power: 3.2, crown: 0.02 }) },
+      { x: -L * 0.310, pts: makeSmoothRing(bodyBot + L * 0.004, bedTop, W * 0.365, W * 0.455, 0, { power: 3.1, crown: 0.025, shoulder: 0.64 }) },
+      { x: -L * 0.150, pts: makeSmoothRing(bodyBot, bedTop * 1.01, W * 0.462, W * 0.448, 0, { power: 3.2, crown: 0.025 }) },
+      { x:  L * 0.100, pts: makeSmoothRing(bodyBot, hoodTop, W * 0.462, W * 0.448, 0, { power: 3.2, crown: 0.03 }) },
+      { x:  L * 0.305, pts: makeSmoothRing(bodyBot + L * 0.004, hoodTop * 0.96, W * 0.365, W * 0.450, 0, { power: 3.1, crown: 0.03, shoulder: 0.64 }) },
+      { x:  L * 0.400, pts: makeSmoothRing(bodyBot + L * 0.006, hoodTop * 0.89, W * 0.438, W * 0.412, 0, { power: 3.1, crown: 0.025 }) },
+      { x:  L * 0.452, pts: makeSmoothRing(bodyBot + L * 0.010, hoodTop * 0.78, W * 0.398, W * 0.370, 0, { power: 3.0, crown: 0.02 }) },
     ];
-    const bodyCutouts = [
-      { xMin: L * 0.43, xMax: L * 0.47, yMin: bodyBot + L * 0.056, yMax: bodyBot + L * 0.088, zMin: W * 0.23, zMax: W * 0.37, mirrorZ: true },
+    const bodyStations = addRoundedEnds(coreStations, L * 0.024, L * 0.028);
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(bodyStations, { smooth: 3 }), mat1)));
+
+    addSmoothWheelWells(g, m.xF, m.xR, W * 0.458, m.rF, m.rR, W * 0.085, mats.carbon);
+
+    // Conformal front pickup grille, hood vent, glass-lensed headlights, & smoked rear taillights
+    g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.462, L * 0.478, -0.17, 0.17, { smooth: 3, nu: 6, nv: 10, offset: L * 0.0016 }), mats.carbon));
+    g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, L * 0.245, L * 0.345, -0.068, 0.068, { smooth: 3, nu: 6, nv: 6, offset: L * 0.0016 }), mats.carbon));
+    addConformalLight(g, bodyStations, L * 0.425, L * 0.470, 0.090, 0.190, L, { type: 'head', intensity: 2.0 });
+    addConformalLight(g, bodyStations, L * 0.425, L * 0.470, -0.190, -0.090, L, { type: 'head', intensity: 2.0 });
+    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.448, 0.115, 0.215, L, { type: 'tail', intensity: 2.0 });
+    addConformalLight(g, bodyStations, -L * 0.470, -L * 0.448, -0.215, -0.115, L, { type: 'tail', intensity: 2.0 });
+
+    // Seamless painted 24-pt pickup cab + conformal curved windshield, side windows, & rear window
+    const cabBaseY = hoodTop * 0.90;
+    const cabTopY = L * 0.276;
+    const cabCore = [
+      { x: -L * 0.125, pts: makeSmoothRing(cabBaseY, cabTopY * 0.985, W * 0.415, W * 0.358, 0, { power: 2.9, crown: 0.04 }) },
+      { x: -L * 0.045, pts: makeSmoothRing(cabBaseY, cabTopY, W * 0.418, W * 0.362, 0, { power: 2.8, crown: 0.045 }) },
+      { x:  L * 0.050, pts: makeSmoothRing(cabBaseY, cabTopY * 0.985, W * 0.415, W * 0.356, 0, { power: 2.8, crown: 0.04 }) },
+      { x:  L * 0.125, pts: makeSmoothRing(cabBaseY, cabBaseY + (cabTopY - cabBaseY) * 0.50, W * 0.408, W * 0.355, 0, { power: 2.8, crown: 0.03 }) },
+      { x:  L * 0.195, pts: makeSmoothRing(cabBaseY, cabBaseY + L * 0.018, W * 0.398, W * 0.360, 0, { power: 2.8, crown: 0.02 }) },
     ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(hullStations, { smooth: 3, cutouts: bodyCutouts }), mat1)));
-    addWheelArches(g, m.xF, m.xR, W * 0.460, m.rF, m.rR, W * 0.050, mat1, mats.carbon);
+    const cabStations = addRoundedEnds(cabCore, L * 0.018, 0);
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(cabStations, { smooth: 3 }), mat1)));
 
-    // Subtle hood power bulge & louver
-    addBox(g, L * 0.20, L * 0.010, W * 0.26, mat1, L * 0.275, hoodTop * 0.96, 0, 0, 0, -0.05);
-    addBox(g, L * 0.10, L * 0.006, W * 0.20, mats.carbon, L * 0.29, hoodTop * 0.99, 0, 0, 0, -0.05);
+    // Conformal curved windshield, side glass, & rear cab window (leaves smooth unbroken painted pillars!)
+    addConformalGlass(g, cabStations, L * 0.062, L * 0.175, t => -(0.128 + t * 0.024), t => (0.128 + t * 0.024), L);
+    addConformalGlass(g, cabStations, -L * 0.105, L * 0.100, t => 0.140 + t * 0.028, t => 0.236, L);
+    addConformalGlass(g, cabStations, -L * 0.105, L * 0.100, t => -0.236, t => -(0.140 + t * 0.028), L);
+    addConformalGlass(g, cabStations, -L * 0.140, -L * 0.124, -0.125, 0.125, L);
 
-    // Curved pickup cab greenhouse (glass core)
-    const cabBaseY = hoodTop * 0.96;
-    const cabTopY = L * 0.272;
-    const glassStations = [
-      { x: -L * 0.125, pts: makeFacetedRing(cabBaseY, cabTopY * 0.97, W * 0.402, W * 0.348, 0, 0.74, 0.024) },
-      { x: -L * 0.050, pts: makeFacetedRing(cabBaseY, cabTopY, W * 0.408, W * 0.352, 0, 0.72, 0.032) },
-      { x:  L * 0.045, pts: makeFacetedRing(cabBaseY, cabTopY * 0.985, W * 0.406, W * 0.348, 0, 0.72, 0.030) },
-      { x:  L * 0.115, pts: makeFacetedRing(cabBaseY, cabBaseY + (cabTopY - cabBaseY) * 0.52, W * 0.400, W * 0.348, 0, 0.74, 0.020) },
-      { x:  L * 0.180, pts: makeFacetedRing(cabBaseY, cabBaseY + L * 0.010, W * 0.390, W * 0.352, 0, 0.76, 0.014) },
-    ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(glassStations, { smooth: 3 }), mats.glass)));
+    // Recessed pickup bed tonneau cover
+    addBox(g, L * 0.31, L * 0.008, W * 0.70, mats.carbon, -L * 0.285, bedTop * 0.99, 0);
+    addBox(g, L * 0.27, L * 0.005, W * 0.62, mat2, -L * 0.285, bedTop * 1.015, 0);
 
-    // Curved body-colored cab roof shell + rear cab wall
-    const roofStations = [
-      { x: -L * 0.130, pts: makeFacetedRing(cabTopY * 0.955, cabTopY * 0.985, W * 0.356, W * 0.346, 0, 0.74, 0.024) },
-      { x: -L * 0.050, pts: makeFacetedRing(cabTopY * 0.985, cabTopY * 1.022, W * 0.362, W * 0.350, 0, 0.72, 0.032) },
-      { x:  L * 0.050, pts: makeFacetedRing(cabTopY * 0.970, cabTopY * 1.006, W * 0.358, W * 0.346, 0, 0.72, 0.028) },
-    ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(roofStations, { smooth: 3 }), mat1)));
-
-    // Single continuous curved cab arch: A-pillar -> roof rail -> rear cab corner pillar
+    // Conformal livery side stripes, side skirts, & side-exit exhausts
     for (const sgn of [-1, 1]) {
-      const a0 = [L * 0.182, cabBaseY - L * 0.008, sgn * W * 0.394];
-      const a1 = [L * 0.046, cabTopY * 0.985, sgn * W * 0.348];
-      const rMid = [-L * 0.045, cabTopY * 1.00, sgn * W * 0.352];
-      const c1 = [-L * 0.120, cabTopY * 0.972, sgn * W * 0.348];
-      const c0 = [-L * 0.120, cabBaseY - L * 0.008, sgn * W * 0.404];
-      addSmoothArch(g, [a0, a1, rMid, c1, c0], L * 0.0095, mat1, 24);
-    }
-
-    // Recessed pickup bed with painted side rails and dark tonneau cover
-    addBox(g, L * 0.32, L * 0.010, W * 0.70, mats.carbon, -L * 0.290, bedTop * 0.975, 0);
-    addBox(g, L * 0.28, L * 0.006, W * 0.62, mat2, -L * 0.290, bedTop * 1.005, 0);
-
-    // Side skirts, exhausts, and livery stripe
-    for (const sgn of [-1, 1]) {
-      addBox(g, L * 0.42, L * 0.018, W * 0.026, mats.carbon, -L * 0.005, bodyBot + L * 0.004, sgn * W * 0.464);
+      const vA = sgn > 0 ? 0.220 : -0.265;
+      const vB = sgn > 0 ? 0.265 : -0.220;
+      g.add(new THREE.Mesh(buildSurfacePatch(bodyStations, -L * 0.26, L * 0.22, vA, vB, { smooth: 3, nu: 10, nv: 4, offset: L * 0.0012 }), mat2));
+      addBox(g, L * 0.41, L * 0.016, W * 0.026, mats.carbon, -L * 0.005, bodyBot + L * 0.004, sgn * W * 0.462);
       addCyl(g, L * 0.012, L * 0.012, L * 0.08, 10, mats.exhaust, -L * 0.12, bodyBot + L * 0.014, sgn * W * 0.466, 0, sgn * 0.28, Math.PI / 2);
-      addBox(g, L * 0.62, L * 0.018, W * 0.010, mat2, -L * 0.01, bodyBot + L * 0.082, sgn * W * 0.456);
     }
 
-    // Bold flush front pickup grille & glass-lensed LED headlights
-    addBox(g, L * 0.016, L * 0.048, W * 0.46, mats.carbon, L * 0.464, bodyBot + L * 0.058, 0);
-    for (const sgn of [-1, 1]) {
-      addHeadlightCluster(g, L * 0.461, bodyBot + L * 0.072, sgn * W * 0.30, L * 0.018, L * 0.026, W * 0.132, 0, sgn * -0.10, -0.06, {
-        intensity: 2.0,
-      });
-    }
-
-    // Roof number decal
+    // Roof & door number decals
     const roofNumGeo = new THREE.PlaneGeometry(L * 0.115, L * 0.115);
     roofNumGeo.rotateX(-Math.PI / 2);
     roofNumGeo.rotateY(Math.PI / 2);
     const roofNum = new THREE.Mesh(roofNumGeo, numMat);
-    roofNum.position.set(-L * 0.02, cabTopY * 1.03, 0);
+    roofNum.position.set(-L * 0.02, cabTopY * 1.032, 0);
     roofNum.userData.numDecal = true;
     g.add(roofNum);
 
-    // Door number decals
     for (const sgn of [-1, 1]) {
-      const doorNumGeo = new THREE.PlaneGeometry(L * 0.125, L * 0.085);
+      const doorNumGeo = new THREE.PlaneGeometry(L * 0.125, L * 0.084);
       if (sgn < 0) doorNumGeo.rotateY(Math.PI);
       const doorNum = new THREE.Mesh(doorNumGeo, numMat);
-      doorNum.position.set(L * 0.02, bodyBot + L * 0.082, sgn * (W * 0.462));
+      doorNum.position.set(L * 0.02, bodyBot + L * 0.082, sgn * (W * 0.464));
       doorNum.userData.numDecal = true;
       g.add(doorNum);
     }
@@ -125,15 +110,15 @@ export function registerTruckParts() {
     const g = new THREE.Group();
 
     const frontBumperPivot = new THREE.Group();
-    frontBumperPivot.position.set(L * 0.448, m.rF * 0.34, 0);
+    frontBumperPivot.position.set(L * 0.452, m.rF * 0.34, 0);
 
     const splitPts = [
-      [-L * 0.032, -W * 0.430],
-      [ L * 0.024, -W * 0.405],
-      [ L * 0.032, -W * 0.280],
-      [ L * 0.032,  W * 0.280],
-      [ L * 0.024,  W * 0.405],
-      [-L * 0.032,  W * 0.430],
+      [-L * 0.036, -W * 0.430],
+      [ L * 0.022, -W * 0.398],
+      [ L * 0.032, -W * 0.270],
+      [ L * 0.032,  W * 0.270],
+      [ L * 0.022,  W * 0.398],
+      [-L * 0.036,  W * 0.430],
     ];
     const splitGeo = buildExtrudedPlateGeo(splitPts, L * 0.008, 0);
     splitGeo.rotateX(Math.PI / 2);
@@ -141,21 +126,16 @@ export function registerTruckParts() {
     splitter.position.set(0, -L * 0.004, 0);
     frontBumperPivot.add(splitter);
 
-    addBox(frontBumperPivot, L * 0.016, L * 0.024, W * 0.48, mats.carbon, L * 0.016, L * 0.018, 0);
-
     g.userData.frontBumperPivot = frontBumperPivot;
     g.add(frontBumperPivot);
     return g;
   });
 
-  // 3. Flush rear tailgate fascia & lower valance
+  // 3. Flush rear tailgate valance
   registerCarPart(kind, 'rearBumper', 'default', ctx => {
     const { L, W, mats } = ctx;
     const g = new THREE.Group();
-    addBox(g, L * 0.028, L * 0.028, W * 0.78, mats.carbon, -L * 0.456, L * 0.044, 0);
-    for (const sgn of [-1, 1]) {
-      addTaillightCluster(g, -L * 0.461, L * 0.112, sgn * W * 0.335, L * 0.016, L * 0.040, W * 0.085);
-    }
+    addBox(g, L * 0.028, L * 0.026, W * 0.76, mats.carbon, -L * 0.454, L * 0.042, 0);
     return g;
   });
 

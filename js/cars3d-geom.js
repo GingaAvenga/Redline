@@ -309,7 +309,7 @@ function catmullRom(p0, p1, p2, p3, t) {
   );
 }
 
-function subdivideStations(stations, steps) {
+export function subdivideStations(stations, steps) {
   const n = stations.length;
   if (n < 3 || steps <= 1) return stations;
   const K = stations[0].pts.length;
@@ -333,6 +333,32 @@ function subdivideStations(stations, steps) {
     }
   }
   out.push(stations[n - 1]);
+  return out;
+}
+
+export function addRoundedEnds(stations, rearDrop = 0, frontDrop = 0) {
+  const shrinkRing = (st, x, scaleY, scaleZ) => {
+    const K = st.pts.length;
+    let cy = 0, cz = 0;
+    for (let k = 0; k < K; k++) { cy += st.pts[k][0]; cz += st.pts[k][1]; }
+    cy /= K; cz /= K;
+    return {
+      x,
+      pts: st.pts.map(([y, z]) => [cy + (y - cy) * scaleY, cz + (z - cz) * scaleZ]),
+    };
+  };
+  const out = [];
+  if (rearDrop > 0) {
+    const first = stations[0];
+    out.push(shrinkRing(first, first.x - rearDrop, 0.35, 0.45));
+    out.push(shrinkRing(first, first.x - rearDrop * 0.45, 0.78, 0.84));
+  }
+  for (const s of stations) out.push(s);
+  if (frontDrop > 0) {
+    const last = stations[stations.length - 1];
+    out.push(shrinkRing(last, last.x + frontDrop * 0.45, 0.78, 0.84));
+    out.push(shrinkRing(last, last.x + frontDrop, 0.35, 0.45));
+  }
   return out;
 }
 
@@ -462,6 +488,250 @@ export function makeFacetedRing(yBot, yTop, hwBot, hwTop, cz = 0, shoulderFrac =
     [yMid, cz - hwTop],
     [yTop, cz - hwTop * 0.68],
   ];
+}
+
+/**
+ * Smooth 24-point superellipse automotive cross-section ring (same clockwise winding as makeFacetedRing).
+ * v=0 is top center (+Y), v=0.25 is right shoulder (+Z), v=0.5 is bottom (-Y), v=0.75 is left shoulder (-Z).
+ */
+export function makeSmoothRing(yBot, yTop, hwBot, hwTop, cz = 0, opts = {}) {
+  const K = opts.segments || 24;
+  const shoulder = opts.shoulder ?? 0.56;
+  const power = opts.power ?? 2.8;
+  const crown = opts.crown ?? 0.04;
+  const h = Math.max(1e-5, yTop - yBot);
+  const yMid = yBot + h * shoulder;
+  const hUp = (yTop + h * crown) - yMid;
+  const hDn = yMid - yBot;
+  const exp = 2 / power;
+  const pts = new Array(K);
+  for (let k = 0; k < K; k++) {
+    const a = (k / K) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const sc = Math.sign(ca) * Math.pow(Math.abs(ca), exp);
+    const ss = Math.sign(sa) * Math.pow(Math.abs(sa), exp);
+    const y = sc >= 0 ? yMid + sc * hUp : yMid + sc * hDn;
+    // Blend smoothly between hwTop above shoulder and hwBot below shoulder
+    const tW = Math.max(0, Math.min(1, (y - yBot) / h));
+    const hw = hwBot + (hwTop - hwBot) * Math.pow(tW, 0.65);
+    pts[k] = [y, cz + ss * hw];
+  }
+  return pts;
+}
+
+function sampleRing(pts, v) {
+  const K = pts.length;
+  const vf = (((v % 1) + 1) % 1) * K;
+  const i0 = Math.floor(vf) % K;
+  const i1 = (i0 + 1) % K;
+  const f = vf - Math.floor(vf);
+  return [
+    pts[i0][0] + (pts[i1][0] - pts[i0][0]) * f,
+    pts[i0][1] + (pts[i1][1] - pts[i0][1]) * f,
+  ];
+}
+
+function sampleHullPoint(stations, x, v) {
+  const S = stations.length;
+  if (x <= stations[0].x) {
+    const [y, z] = sampleRing(stations[0].pts, v);
+    return [stations[0].x, y, z];
+  }
+  if (x >= stations[S - 1].x) {
+    const [y, z] = sampleRing(stations[S - 1].pts, v);
+    return [stations[S - 1].x, y, z];
+  }
+  let lo = 0, hi = S - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (stations[mid].x <= x) lo = mid;
+    else hi = mid;
+  }
+  const s0 = stations[lo];
+  const s1 = stations[hi];
+  const t = (x - s0.x) / Math.max(1e-6, s1.x - s0.x);
+  const p0 = sampleRing(s0.pts, v);
+  const p1 = sampleRing(s1.pts, v);
+  return [x, p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+}
+
+/**
+ * Generates a curved surface patch that conforms 100% mathematically to a lofted hull.
+ * Zero clipping, zero protruding box corners, guaranteed outward normals.
+ */
+export function buildSurfacePatch(stations, x0, x1, v0Fn, v1Fn, opts = {}) {
+  const smoothSt = opts.smooth > 1 ? subdivideStations(stations, opts.smooth) : stations;
+  const nu = opts.nu || 10;
+  const nv = opts.nv || 8;
+  const offset = opts.offset ?? 0.002;
+  const v0Eval = typeof v0Fn === 'function' ? v0Fn : () => v0Fn;
+  const v1Eval = typeof v1Fn === 'function' ? v1Fn : () => v1Fn;
+
+  const xMin = Math.min(x0, x1);
+  const xMax = Math.max(x0, x1);
+  const dx = Math.max(1e-4, (xMax - xMin) / (nu * 4));
+  const dv = 1 / 128;
+
+  const verts = (nu + 1) * (nv + 1);
+  const pos = new Float32Array(verts * 3);
+  const uv = new Float32Array(verts * 2);
+  const indices = [];
+
+  for (let iu = 0; iu <= nu; iu++) {
+    const tu = iu / nu;
+    const x = xMin + (xMax - xMin) * tu;
+    const va = v0Eval(tu);
+    const vb = v1Eval(tu);
+    const vStart = Math.min(va, vb);
+    const vEnd = Math.max(va, vb);
+    for (let iv = 0; iv <= nv; iv++) {
+      const tv = iv / nv;
+      const v = vStart + (vEnd - vStart) * tv;
+      const p = sampleHullPoint(smoothSt, x, v);
+      const px1 = sampleHullPoint(smoothSt, Math.min(smoothSt[smoothSt.length - 1].x, x + dx), v);
+      const px0 = sampleHullPoint(smoothSt, Math.max(smoothSt[0].x, x - dx), v);
+      const pv1 = sampleHullPoint(smoothSt, x, v + dv);
+      const pv0 = sampleHullPoint(smoothSt, x, v - dv);
+      const ux = px1[0] - px0[0], uy = px1[1] - px0[1], uz = px1[2] - px0[2];
+      const vx = pv1[0] - pv0[0], vy = pv1[1] - pv0[1], vz = pv1[2] - pv0[2];
+      // Outward normal = (dP/dv) x (dP/du)
+      let nx = vy * uz - vz * uy;
+      let ny = vz * ux - vx * uz;
+      let nz = vx * uy - vy * ux;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      const idx = iu * (nv + 1) + iv;
+      pos[idx * 3]     = p[0] + nx * offset;
+      pos[idx * 3 + 1] = p[1] + ny * offset;
+      pos[idx * 3 + 2] = p[2] + nz * offset;
+      uv[idx * 2] = tu;
+      uv[idx * 2 + 1] = tv;
+    }
+  }
+
+  for (let iu = 0; iu < nu; iu++) {
+    for (let iv = 0; iv < nv; iv++) {
+      const i00 = iu * (nv + 1) + iv;
+      const i01 = iu * (nv + 1) + (iv + 1);
+      const i10 = (iu + 1) * (nv + 1) + iv;
+      const i11 = (iu + 1) * (nv + 1) + (iv + 1);
+      indices.push(i00, i01, i11);
+      indices.push(i00, i11, i10);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function addConformalGlass(group, stations, x0, x1, v0Fn, v1Fn, L, opts = {}) {
+  const smooth = opts.smooth ?? 3;
+  const nu = opts.nu ?? 12;
+  const nv = opts.nv ?? 10;
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: opts.color ?? 0x0b1018,
+    roughness: 0.05,
+    metalness: 0.15,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  const mesh = new THREE.Mesh(
+    buildSurfacePatch(stations, x0, x1, v0Fn, v1Fn, { smooth, nu, nv, offset: L * (opts.offsetFrac ?? 0.0022) }),
+    glassMat
+  );
+  group.add(mesh);
+  return mesh;
+}
+
+export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts = {}) {
+  const isTail = opts.type === 'tail';
+  const smooth = opts.smooth ?? 3;
+  const nu = opts.nu ?? 8;
+  const nv = opts.nv ?? 6;
+  const v0Eval = typeof v0Fn === 'function' ? v0Fn : () => v0Fn;
+  const v1Eval = typeof v1Fn === 'function' ? v1Fn : () => v1Fn;
+
+  // 1. Opaque dark optical housing flush on curved bodywork
+  const bucketMat = new THREE.MeshStandardMaterial({
+    color: isTail ? 0x16070a : 0x0a0c10,
+    roughness: 0.35,
+    metalness: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  group.add(new THREE.Mesh(
+    buildSurfacePatch(stations, x0, x1, v0Eval, v1Eval, { smooth, nu, nv, offset: L * 0.0014 }),
+    bucketMat
+  ));
+
+  // 2. Inset bright LED DRL / tail signature blade conforming to the housing
+  const ledMat = new THREE.MeshStandardMaterial({
+    color: isTail ? 0xff2222 : (opts.drlColor ?? 0xf4f9ff),
+    emissive: isTail ? 0xff1010 : (opts.drlEmissive ?? 0xdbeeff),
+    emissiveIntensity: opts.intensity ?? (isTail ? 2.2 : 2.5),
+    roughness: 0.12,
+    metalness: 0.1,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+  });
+  const xSpan = x1 - x0;
+  const lx0 = x0 + xSpan * 0.18;
+  const lx1 = x1 - xSpan * 0.18;
+  const lv0 = t => {
+    const a = v0Eval(t), b = v1Eval(t);
+    return a + (b - a) * 0.22;
+  };
+  const lv1 = t => {
+    const a = v0Eval(t), b = v1Eval(t);
+    return a + (b - a) * 0.78;
+  };
+  group.add(new THREE.Mesh(
+    buildSurfacePatch(stations, lx0, lx1, lv0, lv1, { smooth, nu: 6, nv: 4, offset: L * 0.0025 }),
+    ledMat
+  ));
+
+  // 3. Flush clearcoated translucent glass lens covering the housing seamlessly
+  const lensMat = new THREE.MeshPhysicalMaterial({
+    color: isTail ? 0x70080c : (opts.lensTint ?? 0xe8f5ff),
+    roughness: 0.04,
+    metalness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    transparent: true,
+    opacity: isTail ? 0.42 : 0.30,
+    depthWrite: false,
+  });
+  group.add(new THREE.Mesh(
+    buildSurfacePatch(stations, x0, x1, v0Eval, v1Eval, { smooth, nu, nv, offset: L * 0.0038 }),
+    lensMat
+  ));
+}
+
+export function addSmoothWheelWells(group, xF, xR, zOuter, rF, rR, wellW, linerMat) {
+  const corners = [
+    { x: xF, r: rF, sgn:  1 },
+    { x: xF, r: rF, sgn: -1 },
+    { x: xR, r: rR, sgn:  1 },
+    { x: xR, r: rR, sgn: -1 },
+  ];
+  for (const c of corners) {
+    const wellGeo = new THREE.CylinderGeometry(c.r * 1.12, c.r * 1.12, wellW, 20);
+    wellGeo.rotateX(Math.PI / 2);
+    const well = new THREE.Mesh(wellGeo, linerMat);
+    well.position.set(c.x, c.r * 1.0, c.sgn * (zOuter - wellW * 0.62));
+    group.add(well);
+  }
 }
 
 /**

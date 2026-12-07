@@ -5,15 +5,15 @@ import {
   setShadow,
   makeStdMat,
   buildLoftedHull,
-  makeFacetedRing,
+  makeSmoothRing,
+  addRoundedEnds,
+  addConformalLight,
   buildWingBladeGeo,
   buildExtrudedPlateGeo,
   addBox,
   addCyl,
   addStandardWheels,
-  addWheelArches,
-  addHeadlightCluster,
-  addTaillightCluster,
+  addSmoothWheelWells,
 } from './cars3d-geom.js';
 
 export function registerProtoParts() {
@@ -25,45 +25,41 @@ export function registerProtoParts() {
     const { L, W, m, mat1, mat2, numMat, mats } = ctx;
     const g = new THREE.Group();
 
-    // Central LMP2/LMDh monocoque tub
-    const tubStations = [
-      { x: -L * 0.46, pts: makeFacetedRing(L * 0.025, L * 0.095, W * 0.140, W * 0.115) },
-      { x: -L * 0.30, pts: makeFacetedRing(L * 0.020, L * 0.135, W * 0.195, W * 0.165) },
-      { x: -L * 0.08, pts: makeFacetedRing(L * 0.018, L * 0.145, W * 0.220, W * 0.190, 0, 0.72, 0.02) },
-      { x:  L * 0.12, pts: makeFacetedRing(L * 0.018, L * 0.138, W * 0.195, W * 0.165, 0, 0.72, 0.02) },
-      { x:  L * 0.28, pts: makeFacetedRing(L * 0.020, L * 0.110, W * 0.145, W * 0.118) },
-      { x:  L * 0.42, pts: makeFacetedRing(L * 0.022, L * 0.078, W * 0.095, W * 0.072) },
-      { x:  L * 0.49, pts: makeFacetedRing(L * 0.024, L * 0.048, W * 0.062, W * 0.044) },
-    ];
+    // Central LMP2/LMDh monocoque tub (smooth 24-pt hull + rounded nose/tail)
+    const tubStations = addRoundedEnds([
+      { x: -L * 0.45, pts: makeSmoothRing(L * 0.025, L * 0.095, W * 0.145, W * 0.120, 0, { power: 2.5 }) },
+      { x: -L * 0.30, pts: makeSmoothRing(L * 0.020, L * 0.135, W * 0.198, W * 0.170, 0, { power: 2.5 }) },
+      { x: -L * 0.08, pts: makeSmoothRing(L * 0.018, L * 0.145, W * 0.222, W * 0.192, 0, { power: 2.5 }) },
+      { x:  L * 0.12, pts: makeSmoothRing(L * 0.018, L * 0.138, W * 0.198, W * 0.170, 0, { power: 2.5 }) },
+      { x:  L * 0.28, pts: makeSmoothRing(L * 0.020, L * 0.110, W * 0.148, W * 0.122, 0, { power: 2.4 }) },
+      { x:  L * 0.42, pts: makeSmoothRing(L * 0.022, L * 0.078, W * 0.100, W * 0.078, 0, { power: 2.3 }) },
+      { x:  L * 0.48, pts: makeSmoothRing(L * 0.024, L * 0.048, W * 0.068, W * 0.048, 0, { power: 2.2 }) },
+    ], L * 0.015, L * 0.020);
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(tubStations, { smooth: 3 }), mat1)));
 
-    // Prominent twin sculpted front & rear wheel-arch pontoons (raised over wheel wells)
+    // Prominent twin smooth 24-pt sculpted front & rear wheel-arch pontoons
     const zPontoon = W * 0.345;
-    addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
+    addSmoothWheelWells(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.085, mats.carbon);
     for (const sgn of [-1, 1]) {
-      const pontoonStations = [
-        { x: -L * 0.45, pts: makeFacetedRing(L * 0.028, L * 0.125, W * 0.085, W * 0.068) },
-        { x: -L * 0.32, pts: makeFacetedRing(m.rR * 1.25, L * 0.168, W * 0.095, W * 0.095, 0, 0.72, 0.03) },
-        { x: -L * 0.16, pts: makeFacetedRing(L * 0.022, L * 0.138, W * 0.115, W * 0.098) },
-        { x:  L * 0.02, pts: makeFacetedRing(L * 0.020, L * 0.124, W * 0.115, W * 0.095) },
-        { x:  L * 0.16, pts: makeFacetedRing(L * 0.020, L * 0.132, W * 0.115, W * 0.098) },
-        { x:  L * 0.32, pts: makeFacetedRing(m.rF * 1.25, L * 0.158, W * 0.095, W * 0.095, 0, 0.72, 0.03) },
-        { x:  L * 0.44, pts: makeFacetedRing(L * 0.026, L * 0.105, W * 0.088, W * 0.068) },
-        { x:  L * 0.49, pts: makeFacetedRing(L * 0.026, L * 0.062, W * 0.055, W * 0.038) },
-      ];
-      const pontoon = setShadow(new THREE.Mesh(buildLoftedHull(pontoonStations, { smooth: 3 }), mat1));
-      pontoon.position.z = sgn * zPontoon;
-      g.add(pontoon);
+      const pontoonStations = addRoundedEnds([
+        { x: -L * 0.44, pts: makeSmoothRing(L * 0.028, L * 0.125, W * 0.090, W * 0.075, sgn * zPontoon, { power: 2.6 }) },
+        { x: -L * 0.315, pts: makeSmoothRing(m.rR * 1.25, L * 0.168, W * 0.105, W * 0.102, sgn * zPontoon, { power: 2.4 }) },
+        { x: -L * 0.16, pts: makeSmoothRing(L * 0.022, L * 0.138, W * 0.118, W * 0.102, sgn * zPontoon, { power: 2.6 }) },
+        { x:  L * 0.02, pts: makeSmoothRing(L * 0.020, L * 0.124, W * 0.118, W * 0.098, sgn * zPontoon, { power: 2.6 }) },
+        { x:  L * 0.16, pts: makeSmoothRing(L * 0.020, L * 0.132, W * 0.118, W * 0.102, sgn * zPontoon, { power: 2.6 }) },
+        { x:  L * 0.315, pts: makeSmoothRing(m.rF * 1.25, L * 0.158, W * 0.105, W * 0.102, sgn * zPontoon, { power: 2.4 }) },
+        { x:  L * 0.43, pts: makeSmoothRing(L * 0.026, L * 0.108, W * 0.095, W * 0.076, sgn * zPontoon, { power: 2.5 }) },
+        { x:  L * 0.475, pts: makeSmoothRing(L * 0.026, L * 0.068, W * 0.068, W * 0.050, sgn * zPontoon, { power: 2.4 }) },
+      ], L * 0.018, L * 0.022);
+      g.add(setShadow(new THREE.Mesh(buildLoftedHull(pontoonStations, { smooth: 3 }), mat1)));
 
       // Sidepod radiator inlet & carbon backing
       addBox(g, L * 0.035, L * 0.055, W * 0.115, mats.carbon, L * 0.09, L * 0.072, sgn * W * 0.27);
       addBox(g, L * 0.015, L * 0.048, W * 0.102, mats.dark, L * 0.102, L * 0.072, sgn * W * 0.27);
 
-      // Recessed glass-lensed endurance LED headlights on front pontoons & rear tail blades
-      addHeadlightCluster(g, L * 0.448, L * 0.086, sgn * zPontoon, L * 0.048, L * 0.022, W * 0.072, 0, sgn * -0.10, -0.38, {
-        intensity: 2.4,
-      });
-      addTaillightCluster(g, -L * 0.452, L * 0.092, sgn * zPontoon, L * 0.022, L * 0.020, W * 0.082);
+      // Conformal glass-lensed endurance LED headlights & rear tail blades
+      addConformalLight(g, pontoonStations, L * 0.415, L * 0.482, -0.14, 0.14, L, { type: 'head', intensity: 2.4 });
+      addConformalLight(g, pontoonStations, -L * 0.456, -L * 0.435, -0.16, 0.16, L, { type: 'tail', intensity: 2.1 });
 
       // Livery accent stripe along pontoon shoulder
       addBox(g, L * 0.62, L * 0.008, W * 0.028, mat2, -L * 0.02, L * 0.132, sgn * (zPontoon - W * 0.035));
@@ -136,13 +132,13 @@ export function registerProtoParts() {
     // Dark interior tub base
     addBox(g, L * 0.24, L * 0.045, W * 0.24, mats.dark, L * 0.01, L * 0.125, 0);
 
-    // Faceted low-drag endurance teardrop canopy (matches open-wheel/LMH faceted style)
-    const canopyStations = [
-      { x: -L * 0.16, pts: makeFacetedRing(L * 0.132, L * 0.168, W * 0.135, W * 0.085, 0, 0.72, 0.02) },
-      { x: -L * 0.04, pts: makeFacetedRing(L * 0.132, L * 0.208, W * 0.175, W * 0.120, 0, 0.72, 0.03) },
-      { x:  L * 0.07, pts: makeFacetedRing(L * 0.132, L * 0.198, W * 0.170, W * 0.115, 0, 0.72, 0.03) },
-      { x:  L * 0.18, pts: makeFacetedRing(L * 0.128, L * 0.142, W * 0.130, W * 0.095, 0, 0.74, 0.02) },
-    ];
+    // Smooth 24-pt low-drag endurance teardrop canopy
+    const canopyStations = addRoundedEnds([
+      { x: -L * 0.16, pts: makeSmoothRing(L * 0.130, L * 0.170, W * 0.138, W * 0.095, 0, { power: 2.2 }) },
+      { x: -L * 0.04, pts: makeSmoothRing(L * 0.130, L * 0.208, W * 0.178, W * 0.130, 0, { power: 2.2 }) },
+      { x:  L * 0.07, pts: makeSmoothRing(L * 0.130, L * 0.198, W * 0.172, W * 0.122, 0, { power: 2.2 }) },
+      { x:  L * 0.18, pts: makeSmoothRing(L * 0.126, L * 0.144, W * 0.132, W * 0.100, 0, { power: 2.2 }) },
+    ], L * 0.020, L * 0.020);
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations, { smooth: 3 }), mats.glass)));
 
     // Narrow roof scoop / airbox

@@ -1,4 +1,4 @@
-// Procedural 3D trackside service vehicles: GT safety car and recovery tow truck.
+// Procedural 3D trackside service vehicles: GT safety car and smooth sculpted recovery tow truck.
 import * as THREE from 'three';
 import { CAR } from './data.js';
 import {
@@ -6,13 +6,15 @@ import {
   makeStdMat,
   makePaintMat,
   buildLoftedHull,
-  makeFacetedRing,
+  makeSmoothRing,
+  addRoundedEnds,
+  buildSurfacePatch,
+  addConformalGlass,
+  addConformalLight,
   addBox,
   addCyl,
   addStandardWheels,
-  addWheelArches,
-  addSmoothArch,
-  addHeadlightCluster,
+  addSmoothWheelWells,
   addTaillightCluster,
 } from './cars3d-geom.js';
 
@@ -21,12 +23,6 @@ export function buildSafetyCarRig(L, buildCarMesh) {
   const W = L * ((CAR.gt && CAR.gt.w) || 0.47);
   const carbonMat = makeStdMat(0x16191f, 0.42, 0.25);
   const redTrimMat = makeStdMat(0xe3261b, 0.35, 0.18);
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    emissive: 0xe0f2fe,
-    emissiveIntensity: 2.2,
-    roughness: 0.15,
-  });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0xffaa00,
     emissive: 0xff8c00,
@@ -41,23 +37,22 @@ export function buildSafetyCarRig(L, buildCarMesh) {
   });
 
   // Red front splitter accent lip flush with GT nose
-  addBox(built.group, L * 0.036, L * 0.008, W * 0.86, redTrimMat, L * 0.456, L * 0.030, 0);
+  addBox(built.group, L * 0.036, L * 0.008, W * 0.84, redTrimMat, L * 0.456, L * 0.030, 0);
 
-  // Sculpted aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar flush on curved GT roof
-  const pylonStations = [
-    { x: -L * 0.09, pts: makeFacetedRing(L * 0.254, L * 0.278, W * 0.22, W * 0.18, 0, 0.72, 0.03) },
-    { x: -L * 0.02, pts: makeFacetedRing(L * 0.258, L * 0.282, W * 0.24, W * 0.19, 0, 0.72, 0.03) },
-    { x:  L * 0.03, pts: makeFacetedRing(L * 0.252, L * 0.272, W * 0.20, W * 0.15, 0, 0.72, 0.02) },
-  ];
-  built.group.add(setShadow(new THREE.Mesh(buildLoftedHull(pylonStations), carbonMat)));
+  // Sculpted smooth aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar
+  const pylonStations = addRoundedEnds([
+    { x: -L * 0.09, pts: makeSmoothRing(L * 0.252, L * 0.276, W * 0.22, W * 0.18, 0, { power: 2.6, crown: 0.04 }) },
+    { x: -L * 0.02, pts: makeSmoothRing(L * 0.256, L * 0.280, W * 0.24, W * 0.19, 0, { power: 2.6, crown: 0.04 }) },
+    { x:  L * 0.03, pts: makeSmoothRing(L * 0.250, L * 0.270, W * 0.20, W * 0.15, 0, { power: 2.6, crown: 0.03 }) },
+  ], L * 0.012, L * 0.012);
+  built.group.add(setShadow(new THREE.Mesh(buildLoftedHull(pylonStations, { smooth: 2 }), carbonMat)));
 
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.056, L * 0.030, W * 0.50), beaconMat));
-  beacon.position.set(-L * 0.03, L * 0.292, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.052, L * 0.028, W * 0.48), beaconMat));
+  beacon.position.set(-L * 0.03, L * 0.290, 0);
   built.group.add(beacon);
 
   for (const sgn of [-1, 1]) {
-    addBox(built.group, L * 0.058, L * 0.026, W * 0.09, greenLedMat, -L * 0.03, L * 0.292, sgn * W * 0.21);
-    addBox(built.group, L * 0.018, L * 0.014, W * 0.075, beaconMat, -L * 0.458, L * 0.118, sgn * W * 0.18);
+    addBox(built.group, L * 0.054, L * 0.024, W * 0.085, greenLedMat, -L * 0.03, L * 0.290, sgn * W * 0.20);
   }
 
   return {
@@ -77,19 +72,6 @@ export function buildTruckMesh(L) {
   const matBed = makeStdMat(0x1f2937, 0.65, 0.3);
   const matBoom = makeStdMat(0x94a3b8, 0.38, 0.62);
   const matChrome = makeStdMat(0xe2e8f0, 0.22, 0.85);
-  const matGlass = makeStdMat(0x0f172a, 0.12, 0.4);
-  const headLed = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0xfff5d6,
-    emissiveIntensity: 2.0,
-    roughness: 0.2,
-  });
-  const tailRed = new THREE.MeshStandardMaterial({
-    color: 0xdc2626,
-    emissive: 0xef4444,
-    emissiveIntensity: 1.4,
-    roughness: 0.25,
-  });
 
   const r = L * 0.076;
   const xF = L * 0.305;
@@ -98,67 +80,57 @@ export function buildTruckMesh(L) {
     spokes: 6,
     compound: 'gray',
   });
-  addWheelArches(group, xF, xR, W * 0.455, r, r, W * 0.048, matStripe, matBed);
+  addSmoothWheelWells(group, xF, xR, W * 0.455, r, r, W * 0.085, matBed);
 
-  // Sculpted lower cab & sloped hood (tight front overhang)
-  const lowerStations = [
-    { x: L * 0.04, pts: makeFacetedRing(r * 0.55, L * 0.175, W * 0.44, W * 0.42, 0, 0.78, 0.02) },
-    { x: L * 0.22, pts: makeFacetedRing(r * 0.55, L * 0.172, W * 0.44, W * 0.42, 0, 0.78, 0.02) },
-    { x: L * 0.305, pts: makeFacetedRing(r * 0.58, L * 0.165, W * 0.36, W * 0.42, 0, 0.76, 0.02) },
-    { x: L * 0.42, pts: makeFacetedRing(r * 0.60, L * 0.152, W * 0.42, W * 0.39, 0, 0.76, 0.02) },
-    { x: L * 0.465, pts: makeFacetedRing(r * 0.62, L * 0.132, W * 0.39, W * 0.36, 0, 0.76, 0.015) },
+  // Smooth 24-pt lower cab & sloped hood with rounded nose wrap
+  const lowerCore = [
+    { x: L * 0.045, pts: makeSmoothRing(r * 0.55, L * 0.175, W * 0.445, W * 0.428, 0, { power: 3.3, crown: 0.02 }) },
+    { x: L * 0.220, pts: makeSmoothRing(r * 0.55, L * 0.172, W * 0.445, W * 0.428, 0, { power: 3.3, crown: 0.025 }) },
+    { x: L * 0.305, pts: makeSmoothRing(r * 0.58, L * 0.166, W * 0.365, W * 0.435, 0, { power: 3.2, crown: 0.025, shoulder: 0.64 }) },
+    { x: L * 0.415, pts: makeSmoothRing(r * 0.60, L * 0.154, W * 0.428, W * 0.402, 0, { power: 3.2, crown: 0.02 }) },
+    { x: L * 0.455, pts: makeSmoothRing(r * 0.62, L * 0.136, W * 0.400, W * 0.375, 0, { power: 3.1, crown: 0.02 }) },
   ];
-  const cabCutouts = [
-    { xMin: L * 0.43, xMax: L * 0.47, yMin: L * 0.096, yMax: L * 0.128, zMin: W * 0.24, zMax: W * 0.37, mirrorZ: true },
-  ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations, { smooth: 3, cutouts: cabCutouts }), matCab)));
+  const lowerStations = addRoundedEnds(lowerCore, L * 0.015, L * 0.024);
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(lowerStations, { smooth: 3 }), matCab)));
 
-  // Curved upper cab greenhouse + painted roof & pillars
-  const cabGlassStations = [
-    { x: L * 0.045, pts: makeFacetedRing(L * 0.170, L * 0.268, W * 0.405, W * 0.360, 0, 0.76, 0.020) },
-    { x: L * 0.145, pts: makeFacetedRing(L * 0.170, L * 0.276, W * 0.410, W * 0.362, 0, 0.74, 0.028) },
-    { x: L * 0.220, pts: makeFacetedRing(L * 0.170, L * 0.268, W * 0.405, W * 0.356, 0, 0.74, 0.024) },
-    { x: L * 0.285, pts: makeFacetedRing(L * 0.168, L * 0.178, W * 0.395, W * 0.362, 0, 0.76, 0.015) },
-  ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabGlassStations, { smooth: 3 }), matGlass)));
-
-  const cabRoofStations = [
-    { x: L * 0.040, pts: makeFacetedRing(L * 0.265, L * 0.280, W * 0.368, W * 0.356, 0, 0.76, 0.020) },
-    { x: L * 0.145, pts: makeFacetedRing(L * 0.274, L * 0.288, W * 0.372, W * 0.358, 0, 0.74, 0.028) },
-    { x: L * 0.222, pts: makeFacetedRing(L * 0.266, L * 0.278, W * 0.364, W * 0.352, 0, 0.74, 0.022) },
-  ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabRoofStations, { smooth: 3 }), matCab)));
-
-  // Single continuous curved cab arch: A-pillar -> roof rail -> rear cab pillar
+  // Conformal chrome grille, conformal glass-lensed headlights, & hazard side stripes
+  group.add(new THREE.Mesh(buildSurfacePatch(lowerStations, L * 0.464, L * 0.477, -0.17, 0.17, { smooth: 3, nu: 6, nv: 10, offset: L * 0.0016 }), matChrome));
+  addConformalLight(group, lowerStations, L * 0.430, L * 0.472, 0.095, 0.195, L, { type: 'head', intensity: 2.2 });
+  addConformalLight(group, lowerStations, L * 0.430, L * 0.472, -0.195, -0.095, L, { type: 'head', intensity: 2.2 });
   for (const sgn of [-1, 1]) {
-    const a0 = [L * 0.286, L * 0.162, sgn * W * 0.398];
-    const a1 = [L * 0.218, L * 0.268, sgn * W * 0.354];
-    const rMid = [L * 0.145, L * 0.276, sgn * W * 0.360];
-    const c1 = [L * 0.048, L * 0.268, sgn * W * 0.358];
-    const c0 = [L * 0.048, L * 0.162, sgn * W * 0.408];
-    addSmoothArch(group, [a0, a1, rMid, c1, c0], L * 0.0095, matCab, 24);
+    const vA = sgn > 0 ? 0.220 : -0.265;
+    const vB = sgn > 0 ? 0.265 : -0.220;
+    group.add(new THREE.Mesh(buildSurfacePatch(lowerStations, L * 0.06, L * 0.42, vA, vB, { smooth: 3, nu: 8, nv: 4, offset: L * 0.0014 }), matStripe));
   }
 
-  // Dark hazard stripe along cab sides
-  addBox(group, L * 0.40, L * 0.022, W * 0.88, matStripe, L * 0.24, L * 0.115, 0);
+  // Seamless painted 24-pt curved cab + conformal curved glass windows (zero separate pillar sticks!)
+  const cabCore = [
+    { x: L * 0.048, pts: makeSmoothRing(L * 0.162, L * 0.278, W * 0.415, W * 0.365, 0, { power: 3.0, crown: 0.035 }) },
+    { x: L * 0.145, pts: makeSmoothRing(L * 0.162, L * 0.284, W * 0.418, W * 0.368, 0, { power: 2.9, crown: 0.04 }) },
+    { x: L * 0.220, pts: makeSmoothRing(L * 0.162, L * 0.274, W * 0.412, W * 0.360, 0, { power: 2.9, crown: 0.035 }) },
+    { x: L * 0.292, pts: makeSmoothRing(L * 0.160, L * 0.178, W * 0.400, W * 0.365, 0, { power: 2.9, crown: 0.02 }) },
+  ];
+  const cabStations = addRoundedEnds(cabCore, L * 0.015, 0);
+  group.add(setShadow(new THREE.Mesh(buildLoftedHull(cabStations, { smooth: 3 }), matCab)));
 
-  // Compact chrome grille + bull-bar + glass-lensed LED headlights
-  addBox(group, L * 0.016, L * 0.058, W * 0.50, matChrome, L * 0.464, L * 0.105, 0);
-  addBox(group, L * 0.024, L * 0.040, W * 0.80, matChrome, L * 0.478, L * 0.072, 0);
+  addConformalGlass(group, cabStations, L * 0.226, L * 0.282, t => -(0.128 + t * 0.024), t => (0.128 + t * 0.024), L);
+  addConformalGlass(group, cabStations, L * 0.068, L * 0.235, t => 0.140 + t * 0.024, t => 0.236, L);
+  addConformalGlass(group, cabStations, L * 0.068, L * 0.235, t => -0.236, t => -(0.140 + t * 0.024), L);
+  addConformalGlass(group, cabStations, L * 0.035, L * 0.046, -0.125, 0.125, L);
+
+  // Compact chrome front bumper bar, twin vertical exhaust stacks, & side mirrors
+  addBox(group, L * 0.022, L * 0.036, W * 0.78, matChrome, L * 0.480, L * 0.068, 0);
   for (const sgn of [-1, 1]) {
-    addHeadlightCluster(group, L * 0.462, L * 0.112, sgn * W * 0.305, L * 0.018, L * 0.026, W * 0.132, 0, sgn * -0.08, 0, {
-      intensity: 2.2,
-    });
-    addCyl(group, L * 0.011, L * 0.011, L * 0.22, 8, matChrome, L * 0.02, L * 0.215, sgn * W * 0.44);
-    addBox(group, L * 0.024, L * 0.044, L * 0.032, matStripe, L * 0.24, L * 0.215, sgn * W * 0.455);
+    addCyl(group, L * 0.011, L * 0.011, L * 0.22, 10, matChrome, L * 0.02, L * 0.215, sgn * W * 0.44);
+    addBox(group, L * 0.022, L * 0.042, L * 0.028, matStripe, L * 0.24, L * 0.215, sgn * W * 0.452);
   }
 
-  // Flatbed + headache rack + side toolboxes + smoked glass-lensed tail lights
+  // Flatbed + headache rack + side toolboxes + smoked tail lights
   addBox(group, L * 0.50, L * 0.048, W * 0.90, matBed, -L * 0.21, L * 0.105, 0);
-  addBox(group, L * 0.034, L * 0.165, W * 0.84, matStripe, L * 0.025, L * 0.195, 0);
+  addBox(group, L * 0.032, L * 0.165, W * 0.84, matStripe, L * 0.022, L * 0.195, 0);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.44, L * 0.055, W * 0.09, matStripe, -L * 0.20, L * 0.138, sgn * W * 0.405);
-    addTaillightCluster(group, -L * 0.460, L * 0.108, sgn * W * 0.34, L * 0.022, L * 0.026, W * 0.13);
+    addBox(group, L * 0.44, L * 0.054, W * 0.088, matStripe, -L * 0.20, L * 0.138, sgn * W * 0.405);
+    addTaillightCluster(group, -L * 0.460, L * 0.108, sgn * W * 0.34, L * 0.018, L * 0.024, W * 0.13);
   }
 
   // Amber roof lightbar (beacon)
@@ -168,8 +140,8 @@ export function buildTruckMesh(L) {
     emissiveIntensity: 3.2,
     roughness: 0.22,
   });
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.058, L * 0.036, W * 0.56), beaconMat));
-  beacon.position.set(L * 0.135, L * 0.306, 0);
+  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.056, L * 0.034, W * 0.54), beaconMat));
+  beacon.position.set(L * 0.135, L * 0.304, 0);
   group.add(beacon);
 
   // Articulated hydraulic wheel-lift tow boom

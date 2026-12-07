@@ -5,14 +5,15 @@ import {
   setShadow,
   makeStdMat,
   buildLoftedHull,
-  makeFacetedRing,
+  makeSmoothRing,
+  addRoundedEnds,
+  addConformalLight,
   buildWingBladeGeo,
   buildExtrudedPlateGeo,
   addBox,
   addCyl,
   addStandardWheels,
-  addWheelArches,
-  addHeadlightCluster,
+  addSmoothWheelWells,
   addTaillightCluster,
 } from './cars3d-geom.js';
 
@@ -24,31 +25,34 @@ export function registerHyperParts() {
     const { L, W, m, mat1, mat2, numMat, mats } = ctx;
     const g = new THREE.Group();
 
-    // Central low-slung LMH monocoque spine & nose
-    const spineStations = [
-      { x: -L * 0.46, pts: makeFacetedRing(L * 0.025, L * 0.095, W * 0.16, W * 0.13, 0, 0.72, 0.03) },
-      { x: -L * 0.30, pts: makeFacetedRing(L * 0.024, L * 0.125, W * 0.21, W * 0.17, 0, 0.72, 0.04) },
-      { x: -L * 0.10, pts: makeFacetedRing(L * 0.022, L * 0.132, W * 0.20, W * 0.16, 0, 0.72, 0.04) },
-      { x:  L * 0.12, pts: makeFacetedRing(L * 0.024, L * 0.120, W * 0.20, W * 0.16, 0, 0.72, 0.04) },
-      { x:  L * 0.30, pts: makeFacetedRing(L * 0.028, L * 0.095, W * 0.17, W * 0.13, 0, 0.72, 0.03) },
-      { x:  L * 0.44, pts: makeFacetedRing(L * 0.030, L * 0.062, W * 0.14, W * 0.10, 0, 0.72, 0.02) },
-      { x:  L * 0.50, pts: makeFacetedRing(L * 0.026, L * 0.040, W * 0.10, W * 0.07, 0, 0.72, 0.01) },
-    ];
+    // Central low-slung LMH monocoque spine & rounded nose
+    const spineStations = addRoundedEnds([
+      { x: -L * 0.45, pts: makeSmoothRing(L * 0.025, L * 0.095, W * 0.165, W * 0.135, 0, { power: 2.5 }) },
+      { x: -L * 0.30, pts: makeSmoothRing(L * 0.024, L * 0.125, W * 0.212, W * 0.175, 0, { power: 2.5 }) },
+      { x: -L * 0.10, pts: makeSmoothRing(L * 0.022, L * 0.132, W * 0.205, W * 0.168, 0, { power: 2.5 }) },
+      { x:  L * 0.12, pts: makeSmoothRing(L * 0.024, L * 0.120, W * 0.205, W * 0.168, 0, { power: 2.5 }) },
+      { x:  L * 0.30, pts: makeSmoothRing(L * 0.028, L * 0.095, W * 0.172, W * 0.135, 0, { power: 2.4 }) },
+      { x:  L * 0.43, pts: makeSmoothRing(L * 0.030, L * 0.065, W * 0.142, W * 0.105, 0, { power: 2.4 }) },
+      { x:  L * 0.48, pts: makeSmoothRing(L * 0.026, L * 0.044, W * 0.105, W * 0.075, 0, { power: 2.3 }) },
+    ], L * 0.015, L * 0.020);
     g.add(setShadow(new THREE.Mesh(buildLoftedHull(spineStations, { smooth: 3 }), mat1)));
 
-    // Sculpted aero-bridge fenders (left & right) with undercut sidepod channels
-    addWheelArches(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.052, mat1, mats.carbon);
+    // Sculpted smooth 24-pt aero-bridge fenders (left & right) with conformal LED light-blades
+    addSmoothWheelWells(g, m.xF, m.xR, W * 0.455, m.rF, m.rR, W * 0.085, mats.carbon);
     for (const sgn of [-1, 1]) {
       const fz = sgn * W * 0.345;
-      const fenderStations = [
-        { x: -L * 0.45, pts: makeFacetedRing(L * 0.032, L * 0.118, W * 0.105, W * 0.085, fz, 0.70, 0.04) },
-        { x: -L * 0.31, pts: makeFacetedRing(m.rR * 1.25, L * 0.145, W * 0.100, W * 0.095, fz, 0.70, 0.05) },
-        { x: -L * 0.14, pts: makeFacetedRing(L * 0.030, L * 0.112, W * 0.105, W * 0.085, fz * 0.94, 0.72, 0.03) },
-        { x:  L * 0.14, pts: makeFacetedRing(L * 0.028, L * 0.105, W * 0.105, W * 0.082, fz * 0.94, 0.72, 0.03) },
-        { x:  L * 0.31, pts: makeFacetedRing(m.rF * 1.25, L * 0.138, W * 0.100, W * 0.095, fz, 0.70, 0.05) },
-        { x:  L * 0.45, pts: makeFacetedRing(L * 0.030, L * 0.088, W * 0.105, W * 0.082, fz * 0.96, 0.72, 0.03) },
-      ];
+      const fenderStations = addRoundedEnds([
+        { x: -L * 0.44, pts: makeSmoothRing(L * 0.032, L * 0.118, W * 0.108, W * 0.088, fz, { power: 2.6 }) },
+        { x: -L * 0.315, pts: makeSmoothRing(m.rR * 1.25, L * 0.145, W * 0.105, W * 0.100, fz, { power: 2.4 }) },
+        { x: -L * 0.14, pts: makeSmoothRing(L * 0.030, L * 0.112, W * 0.108, W * 0.088, fz * 0.94, { power: 2.6 }) },
+        { x:  L * 0.14, pts: makeSmoothRing(L * 0.028, L * 0.105, W * 0.108, W * 0.086, fz * 0.94, { power: 2.6 }) },
+        { x:  L * 0.315, pts: makeSmoothRing(m.rF * 1.25, L * 0.138, W * 0.105, W * 0.100, fz, { power: 2.4 }) },
+        { x:  L * 0.44, pts: makeSmoothRing(L * 0.030, L * 0.090, W * 0.108, W * 0.086, fz * 0.96, { power: 2.5 }) },
+      ], L * 0.018, L * 0.024);
       g.add(setShadow(new THREE.Mesh(buildLoftedHull(fenderStations, { smooth: 3 }), mat1)));
+
+      // Conformal glass-lensed LMH LED light-blade headlights right on the curved fender nose
+      addConformalLight(g, fenderStations, L * 0.395, L * 0.456, -0.15, 0.15, L, { type: 'head', intensity: 2.5 });
 
       // Undercut carbon sidepod floor-skirts & cooling intake recesses
       addBox(g, L * 0.36, L * 0.016, W * 0.11, mats.carbon, -L * 0.01, L * 0.022, sgn * W * 0.36);
@@ -80,15 +84,8 @@ export function registerHyperParts() {
     addBox(g, L * 0.22, L * 0.004, W * 0.052, mat2, L * 0.36, L * 0.082, 0, 0, 0, -0.22);
     addBox(g, L * 0.18, L * 0.004, W * 0.052, mat2, -L * 0.34, L * 0.122, 0, 0, 0, 0.08);
 
-    // Flush glass-lensed LMH LED light-blade headlights
-    for (const sgn of [-1, 1]) {
-      addHeadlightCluster(g, L * 0.436, L * 0.074, sgn * W * 0.335, L * 0.056, L * 0.018, W * 0.095, 0, sgn * -0.18, -0.24, {
-        intensity: 2.5,
-      });
-    }
-
     // Smoked glass-lensed full-width rear LED light bar
-    addTaillightCluster(g, -L * 0.460, L * 0.098, 0, L * 0.020, L * 0.016, W * 0.78, 0, 0, 0, { intensity: 2.2 });
+    addTaillightCluster(g, -L * 0.460, L * 0.098, 0, L * 0.018, L * 0.016, W * 0.78, 0, 0, 0, { intensity: 2.2 });
 
     // Nose number decal
     const noseNumGeo = new THREE.PlaneGeometry(L * 0.072, L * 0.072);
@@ -145,13 +142,13 @@ export function registerHyperParts() {
     const { L, W, mat1, mats } = ctx;
     const g = new THREE.Group();
 
-    const canopyStations = [
-      { x: -L * 0.12, pts: makeFacetedRing(L * 0.118, L * 0.175, W * 0.15, W * 0.08, 0, 0.70, 0.04) },
-      { x:  L * 0.00, pts: makeFacetedRing(L * 0.118, L * 0.198, W * 0.17, W * 0.11, 0, 0.68, 0.05) },
-      { x:  L * 0.12, pts: makeFacetedRing(L * 0.115, L * 0.185, W * 0.16, W * 0.10, 0, 0.68, 0.05) },
-      { x:  L * 0.22, pts: makeFacetedRing(L * 0.102, L * 0.135, W * 0.13, W * 0.08, 0, 0.70, 0.03) },
-    ];
-    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations), mats.glass)));
+    const canopyStations = addRoundedEnds([
+      { x: -L * 0.12, pts: makeSmoothRing(L * 0.118, L * 0.175, W * 0.155, W * 0.092, 0, { power: 2.2 }) },
+      { x:  L * 0.00, pts: makeSmoothRing(L * 0.118, L * 0.198, W * 0.175, W * 0.118, 0, { power: 2.2 }) },
+      { x:  L * 0.12, pts: makeSmoothRing(L * 0.115, L * 0.185, W * 0.165, W * 0.108, 0, { power: 2.2 }) },
+      { x:  L * 0.22, pts: makeSmoothRing(L * 0.102, L * 0.135, W * 0.135, W * 0.088, 0, { power: 2.2 }) },
+    ], L * 0.020, L * 0.020);
+    g.add(setShadow(new THREE.Mesh(buildLoftedHull(canopyStations, { smooth: 3 }), mats.glass)));
 
     // Sculpted roof airbox intake
     addBox(g, L * 0.14, L * 0.038, W * 0.082, mat1, -L * 0.04, L * 0.205, 0);
