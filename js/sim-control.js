@@ -278,6 +278,10 @@ export function retire(R, c, why, rng, ev) {
   if (c.out || c.done) return;
   c.out = true; c.why = why; c.boost = ''; c.pitT = 0; c.pitReq = false;
   const stranded = why === 'Crash' || why === 'Beached' || why === 'Detached wheel';
+  if (why === 'Detached wheel' && c.cornerDmg && !c.cornerDmg.some(cd => cd?.detached)) {
+    c.cornerDmg[0].detached = true;
+    c.cornerDmg[0].tethered = false;
+  }
   c.rec = 'wait';
   if (!stranded) c.fire = 0.22;
   ev.push({ type: 'dnf', c, why });
@@ -486,7 +490,7 @@ export function clearWreck(R, c) {
 }
 
 export function trucksTick(R, h, rng, ev) {
-  const G = R.G, pitD = G.pit?.laneD ?? (G.pitSide * G.hw * 1.6), maxSpd = Math.min(26, Math.max(14, R.k * 0.40));
+  const G = R.G, pitD = G.pit?.laneD ?? (G.pitSide * G.hw * 1.6), maxSpd = Math.min(18, Math.max(12, R.k * 0.28));
   const truckSpec = R.truckSpec;
   const truckHalfL = Math.max(2.3, R.L * 0.54);
   const truckHalfW = Math.max(1.05, R.W * 0.56);
@@ -511,7 +515,7 @@ export function trucksTick(R, h, rng, ev) {
         boomLocalX: -truckHalfL * 1.15, carAttachLocalX: R.L * 0.44,
         cableLen: Math.max(1.2, R.L * 0.55), cableTension: 0, cableDist: 0, towLoad: 0,
         boomX: ps0.x, boomY: ps0.y, attachX: ps0.x, attachY: ps0.y,
-        _syncS: spawnS, stuckT: 0,
+        _syncS: spawnS, stuckT: 0, stuckCycles: 0,
       });
       ev.push({ type: 'truckDispatch', c: wait });
     }
@@ -528,13 +532,16 @@ export function trucksTick(R, h, rng, ev) {
     }
   };
 
-  const stepPhysicalTruck = (tr, targetS, targetD, cruiseSpd, stopAtTarget, pitActive, holdBrake, ignoreCar) => {
+  const stepPhysicalTruck = (tr, targetS, targetD, cruiseSpd, stopAtTarget, pitActive, holdBrake, ignoreCar, allowOffTrack = false) => {
     syncTruckIfTeleported(tr);
     const fwdDs = ((targetS - tr.s) % G.L + G.L) % G.L;
     let wantD = targetD;
+    const surfNow = surfaceAt(G, tr.s, tr.d, tr.segIdx, pitActive);
+    const offRoadNow = surfNow === 'grass' || surfNow === 'gravel' || surfNow === 'dirt';
+    const effCruise = offRoadNow ? Math.min(cruiseSpd, 9.5) : cruiseSpd;
 
     // Obstacle avoidance around slow/stopped cars under caution
-    let trafficCap = cruiseSpd;
+    let trafficCap = effCruise;
     if (!holdBrake) {
       for (let ci = 0; ci < R.cars.length; ci++) {
         const oc = R.cars[ci];
@@ -557,7 +564,7 @@ export function trucksTick(R, h, rng, ev) {
       tr.in.thr = 0; tr.in.brk = 1; tr.in.str = 0; tr.in.rev = false;
     } else {
       // Curvature lookahead speed limit so the heavy truck corners cleanly
-      let vCap = Math.min(cruiseSpd, trafficCap);
+      let vCap = Math.min(effCruise, trafficCap);
       const nLook = Math.min(35, Math.ceil(65 / G.ds));
       for (let j = 1; j <= nLook; j++) {
         const k = (tr.segIdx + j) % G.N;
@@ -565,44 +572,61 @@ export function trucksTick(R, h, rng, ev) {
         const kap = Math.max(G.ks[k], Math.abs(G.signedK[k]));
         if (kap > 0.002) {
           const b = G.bank[k] || 0;
-          const vc = maxCornerSpeedTrig(truckSpec, kap, Math.cos(b), Math.sin(b), 0.82, 1.0, cruiseSpd);
-          const vAllow = Math.sqrt(vc * vc + 2 * 5.8 * dist);
+          const vc = maxCornerSpeedTrig(truckSpec, kap, Math.cos(b), Math.sin(b), offRoadNow ? 0.62 : 0.78, 1.0, effCruise);
+          const vAllow = Math.sqrt(vc * vc + 2 * 5.2 * dist);
           if (vAllow < vCap) vCap = vAllow;
         }
       }
       if (stopAtTarget) {
-        const vStop = fwdDs < 1.2 ? 0 : Math.sqrt(2 * 5.2 * Math.max(0, fwdDs - 0.8));
+        const vStop = fwdDs < 1.2 ? 0 : Math.sqrt(2 * 4.5 * Math.max(0, fwdDs - 0.8));
         vCap = Math.min(vCap, vStop);
       }
 
-      const lookM = clamp(6.0 + (tr.v || 0) * 0.42, 6.0, 20.0);
-      const aimD = pitActive ? wantD : clampInside(R, tr.s + lookM, wantD);
+      const lookM = clamp(5.5 + (tr.v || 0) * 0.42, 5.5, 18.0);
+      let aimD;
+      if (pitActive) {
+        aimD = wantD;
+      } else if (allowOffTrack) {
+        const sAimIdx = idx(G, tr.s + lookM);
+        const wPos = (G.wallPos?.[sAimIdx] ?? R.wall) - truckHalfW - 0.6;
+        const wNeg = (G.wallNeg?.[sAimIdx] ?? R.wall) - truckHalfW - 0.6;
+        aimD = clamp(wantD, -wNeg, wPos);
+      } else {
+        aimD = clampInside(R, tr.s + lookM, wantD);
+      }
       const aim = pose(G, tr.s + lookM, aimD);
       const dx = aim.x - tr.x, dy = aim.y - tr.y;
       const dist = Math.hypot(dx, dy) || 1;
       const alpha = wrapA(Math.atan2(dy, dx) - tr.theta);
       const delta = Math.atan2(2 * truckSpec.wb * Math.sin(alpha), Math.max(3.5, dist));
-      tr.in.str = clamp(delta / truckSpec.maxSteer, -1, 1);
+      const yawDamp = 0.45 * clamp(tr.beta || 0, -0.5, 0.5) - 0.18 * (tr.omega || 0);
+      tr.in.str = clamp(delta / truckSpec.maxSteer + yawDamp, -1, 1);
 
       const errV = vCap - (tr.v || 0);
       if (vCap < 0.4 && (tr.v || 0) < 1.0) {
         tr.in.thr = 0; tr.in.brk = 1; tr.in.rev = false;
       } else {
-        tr.in.thr = errV > 0.25 ? clamp(errV / 4.5, 0, 1) : 0;
+        let thrCmd = errV > 0.25 ? clamp(errV / 4.5, 0, 1) : 0;
+        // Low-speed traction & stability control so the truck never spins out on grass/gravel
+        if (Math.abs(tr.beta || 0) > 0.14 || (tr.rearSat || 0) > 0.85) thrCmd *= 0.35;
+        tr.in.thr = thrCmd;
         tr.in.brk = errV < -0.5 ? clamp(-errV / 5.5, 0, 1) : 0;
         tr.in.rev = false;
       }
 
-      // Stuck recovery: briefly back off if pinned against a barrier
-      if (vCap > 3 && (tr.v || 0) < 0.6) tr.stuckT = (tr.stuckT || 0) + h;
+      // Stuck recovery: reverse-and-realign cycle if blocked or pinned
+      if (vCap > 2.5 && (tr.v || 0) < 0.6) tr.stuckT = (tr.stuckT || 0) + h;
       else tr.stuckT = Math.max(0, (tr.stuckT || 0) - h * 2);
-      if (tr.stuckT > 1.2 && tr.stuckT < 2.2) {
+      if (tr.stuckT > 1.2 && tr.stuckT < 2.5) {
         tr.in.rev = true; tr.in.thr = 0.45; tr.in.brk = 0;
         tr.in.str = -Math.sign(tr.d || 1) * 0.7;
+      } else if (tr.stuckT >= 2.5) {
+        tr.stuckT = 0;
+        tr.stuckCycles = (tr.stuckCycles || 0) + 1;
       }
     }
 
-    const surf = surfaceAt(G, tr.s, tr.d, tr.segIdx, pitActive);
+    const surf = surfNow;
     stepVehicle(tr, truckSpec, h, {
       surface: surf,
       muScale: 0.96,
@@ -642,18 +666,24 @@ export function trucksTick(R, h, rng, ev) {
     if (tr.state === 'enroute') {
       const stopS = (tgt.s + R.L * 1.45) % G.L;
       const fwdDs = ((stopS - tr.s) % G.L + G.L) % G.L;
-      const wantD = fwdDs < 45 ? tgt.d : Math.sign(tgt.d || 1) * Math.min(G.hw * 0.72, Math.abs(tgt.d));
-      stepPhysicalTruck(tr, stopS, wantD, maxSpd, true, inPitSpan, false, tgt);
+      const closeApproach = fwdDs < 55;
+      const wantD = closeApproach ? tgt.d : Math.sign(tgt.d || 1) * Math.min(G.hw * 0.72, Math.abs(tgt.d));
+      const approachSpd = fwdDs < 35 ? Math.min(maxSpd, 10.5) : maxSpd;
+      stepPhysicalTruck(tr, stopS, wantD, approachSpd, true, inPitSpan, false, tgt, closeApproach);
       tr.cableTension = 0; tr.towLoad = 0;
       const stopPose = pose(G, stopS, tgt.d);
       const distToStop = Math.hypot(tr.x - stopPose.x, tr.y - stopPose.y);
+      const distToCar = Math.hypot(tr.x - tgt.x, tr.y - tgt.y);
       const postFwd = ((stopS - tr.s) % G.L + G.L) % G.L;
-      if ((distToStop < R.L * 1.15 && tr.v < 4.5) || postFwd < 1.2 || postFwd > G.L - R.L * 1.2) {
+      const reached = (distToStop < R.L * 1.25 && tr.v < 4.5) || postFwd < 1.2 || postFwd > G.L - R.L * 1.2;
+      const stuckNear = distToCar < R.L * 2.6 && (tr.stuckCycles || 0) >= 2;
+      if (reached || stuckNear) {
         tr.state = 'work';
         tr.workDur = (tgt.fire > 0.2 ? 4.8 : 4.0) + rng() * 0.8;
         tr.workT = tr.workDur;
         tr.crewProg = 0;
         tr.hooked = false;
+        tr.stuckT = 0; tr.stuckCycles = 0;
       }
     } else if (tr.state === 'work') {
       stepPhysicalTruck(tr, tr.s, tr.d, 0, true, inPitSpan, true, tgt);
@@ -695,10 +725,10 @@ export function trucksTick(R, h, rng, ev) {
       const wantD = G.pit
         ? (nearPit ? pitD : G.pitSide * (G.hw + R.W * 0.2))
         : (G.pitSide * (G.hw + R.W * 1.35));
-      const towSpd = Math.min(18, maxSpd * 0.72);
+      const towSpd = Math.min(14, maxSpd * 0.78);
       const pitTargetS = ((entryS + 20) % G.L + G.L) % G.L;
 
-      stepPhysicalTruck(tr, nearPit ? pitTargetS : (tr.s + 60) % G.L, wantD, towSpd, false, nearPit, false, tgt);
+      stepPhysicalTruck(tr, nearPit ? pitTargetS : (tr.s + 60) % G.L, wantD, towSpd, false, nearPit, false, tgt, true);
 
       // Step the towed car physically in neutral with passive front-wheel caster
       tgt.in.thr = 0; tgt.in.brk = 0; tgt.in.rev = false;

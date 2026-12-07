@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
-import { newRace, grid, step, addSpill, querySpill, deploySafetyCar } from '../js/sim.js';
+import { newRace, grid, step, addSpill, querySpill, deploySafetyCar, retire } from '../js/sim.js';
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
@@ -1079,6 +1079,63 @@ test('55. Minor wheel touches do not false-launch; front impacts damage frontAer
   const distFromCenterA = Math.hypot(hitEv.px - a.x, hitEv.py - a.y);
   assert(distFromCenterA > R.L * 0.25, `contact point should be near car front edge, got dist=${distFromCenterA.toFixed(2)}m`);
   assert((a.frontAeroLoss || 0) > 0.04, `rear-ending car must incur frontAeroLoss, got ${a.frontAeroLoss}`);
+});
+
+test('56. Detached-wheel DNF always detaches a 3D corner & recovery truck recovers grass wreck without spinning out', () => {
+  // (a) Direct retire with 'Detached wheel' must always mark at least one corner detached
+  const rng = () => 0.1;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const a = R.cars[0], b = R.cars[1];
+  // Trigger a heavy open-wheel interlock between a (lead) and b (trailing) -> 'Detached wheel' DNF
+  const sBase = 250;
+  const pLead = pose(R.G, sBase + 3.55, 0.85);
+  const pTrail = pose(R.G, sBase, -0.85);
+  a.s = sBase + 3.55; a.p = a.s / R.G.L; a.d = 0.85; a.x = pLead.x; a.y = pLead.y; a.theta = pLead.a;
+  a.vx = Math.cos(pLead.a) * 10; a.vy = Math.sin(pLead.a) * 10; a.v = 10;
+  a._syncP = a.p; a._syncD = a.d; a._syncV = a.v;
+  b.s = sBase; b.p = b.s / R.G.L; b.d = -0.85; b.x = pTrail.x; b.y = pTrail.y; b.theta = pTrail.a;
+  b.vx = Math.cos(pTrail.a) * 48; b.vy = Math.sin(pTrail.a) * 48; b.v = 48;
+  b._syncP = b.p; b._syncD = b.d; b._syncV = b.v;
+  step(R, 0.01, rng);
+  if (b.why === 'Detached wheel') {
+    assert(b.cornerDmg.some(cd => cd.detached === true), 'wheelInterlock Detached wheel DNF must set cornerDmg[i].detached = true');
+  } else {
+    // Also test defensive invariant in retire() directly
+    retire(R, b, 'Detached wheel', rng, []);
+    assert(b.cornerDmg.some(cd => cd.detached === true), 'retire(Detached wheel) must guarantee at least one cornerDmg[i].detached = true');
+  }
+
+  // (b) Recovery truck drives onto grass to recover a wreck without spinning out or getting stuck
+  const G = R.G;
+  const wS = ((G.pit.entryStartS - 110) % G.L + G.L) % G.L;
+  const wD = G.pitSide * (G.hw + 3.0); // 3m off asphalt on grass
+  const wp = pose(G, wS, wD);
+  b.out = true; b.rec = 'wait'; b.s = wS; b.p = wS / G.L; b.d = wD; b.segIdx = Math.floor(wS / G.ds) % G.N;
+  b.x = wp.x; b.y = wp.y; b.theta = wp.a; b.v = 0; b.vx = 0; b.vy = 0; b.omega = 0;
+  if (R.sc <= 0) deploySafetyCar(R);
+  step(R, 0.05, rng);
+  assert(R.trucks.length >= 1, 'recovery truck must dispatch for grass wreck');
+  const tr = R.trucks[0];
+  tr.s = ((wS - 28) % G.L + G.L) % G.L;
+  let maxTruckBeta = 0, maxTruckRoll = 0, hooked = false;
+  for (let k = 0; k < 450; k++) {
+    step(R, 0.05, rng);
+    if (R.trucks.includes(tr)) {
+      if ((tr.v || 0) > 2.5 && !tr.in?.rev) maxTruckBeta = Math.max(maxTruckBeta, Math.abs(tr.beta || 0));
+      maxTruckRoll = Math.max(maxTruckRoll, Math.abs(tr.roll || 0));
+      if (tr.hooked) hooked = true;
+    }
+    if (b.rec === 'done') break;
+  }
+  assert(hooked, 'recovery truck must reach grass wreck and hook up');
+  assert(b.rec === 'done' || b.rec === 'towed', `grass wreck must be towed/cleared, got rec=${b.rec}`);
+  assert(maxTruckBeta < 0.45, `recovery truck must not spin out on grass, got maxBeta=${maxTruckBeta.toFixed(2)}`);
+  assert(maxTruckRoll < 0.28, `recovery truck must not nearly flip on grass, got maxRoll=${maxTruckRoll.toFixed(2)}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

@@ -896,6 +896,19 @@ function resolve(R, act, rng, ev) {
           if (res.jn >= mass * 4.5) {
             if (rng() < 0.45 / R.dur) {
               if (T) T.damageEvents.detachedWheel++;
+              let cIdx = res.victimCorner >= 0 && res.victimCorner <= 3 ? res.victimCorner : -1;
+              if (cIdx < 0 && Number.isFinite(res.px) && Number.isFinite(res.py)) {
+                const cosV = Math.cos(victim.theta), sinV = Math.sin(victim.theta);
+                const dxV = res.px - victim.x, dyV = res.py - victim.y;
+                const lxV = dxV * cosV + dyV * sinV, lyV = -dxV * sinV + dyV * cosV;
+                cIdx = (lxV >= 0 ? 0 : 2) + (lyV >= 0 ? 0 : 1);
+              }
+              if (cIdx < 0) cIdx = 0;
+              if (victim.cornerDmg && victim.cornerDmg[cIdx]) {
+                victim.cornerDmg[cIdx].detached = true;
+                victim.cornerDmg[cIdx].tethered = false;
+              }
+              ev.push({ type: 'partBreak', part: 'wheel', cornerIdx: cIdx, s: victim.s, d: victim.d, px: res.px, py: res.py, imp: res.jn / (mass * 6), c: victim });
               retire(R, victim, 'Detached wheel', rng, ev);
             } else {
               victim.puncture = 1;

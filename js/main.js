@@ -774,10 +774,12 @@ function updateTelHud() {
     if (qp.get('tow') === '1' && R && R.cars[1]) {
       const c = R.cars[1];
       const G = R.G;
+      const onGrass = qp.get('grass') === '1';
       const wS = G.pit ? ((G.pit.entryStartS - 140) % G.L + G.L) % G.L : ((c.s + 60) % G.L);
-      const wD = (G.pitSide || 1) * G.hw * 0.65;
+      const wD = (G.pitSide || 1) * (onGrass ? (G.hw + 3.0) : (G.hw * 0.65));
       const si = Math.floor(wS / G.ds) % G.N;
-      c.out = true; c.why = 'Crash'; c.rec = 'wait';
+      c.out = true; c.why = onGrass ? 'Detached wheel' : 'Crash'; c.rec = 'wait';
+      if (onGrass && c.cornerDmg?.[0]) { c.cornerDmg[0].detached = true; c.cornerDmg[0].tethered = false; }
       c.p = wS / G.L; c.s = wS; c.d = wD; c.segIdx = si;
       c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0;
       const p0 = view.at(wS, wD);

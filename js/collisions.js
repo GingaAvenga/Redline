@@ -363,11 +363,13 @@ export function solveContactConstraints(contacts, iterations = 6) {
       totalJt += points[i].jtAcc;
     }
     let contactKind = c.contactKind;
-    let leading = null, trailing = null, launched = null, closingV = 0;
+    let leading = null, trailing = null, launched = null, closingV = 0, victimCorner = -1;
 
     if (contactKind === 'wheelCandidate') {
       leading = wb.front ? a : b;
       trailing = wb.front ? b : a;
+      const wTrail = trailing === a ? wa : wb;
+      victimCorner = (wTrail.front ? 0 : 2) + (wTrail.right ? 1 : 0);
       const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
       const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
       closingV = Math.max(-relVn0, lonClosing);
@@ -409,7 +411,7 @@ export function solveContactConstraints(contacts, iterations = 6) {
     results.push({
       hit: true, a, b, pen, nx, ny, px, py,
       relVn: relVn0, jn: totalJn, jt: totalJt, impNorm: Math.hypot(totalJn, totalJt),
-      contactKind, leading, trailing, launched, closingV,
+      contactKind, leading, trailing, launched, closingV, victimCorner,
     });
   }
   return results;

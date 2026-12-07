@@ -47,9 +47,15 @@ export function buildSpec(tier) {
 }
 
 export function buildTruckSpec() {
-  const spec = buildSpec({ car: 'truck', vmax: 115 });
-  // Heavy diesel recovery truck: higher mass/inertia, strong low-end torque, steady handling
-  return { ...spec, mass: 2650, Iz: 4400, Ix: 1150, Iy: 3400, maxDriveG: 0.78, maxBrakeG: 1.20, mu0: 1.38 };
+  const spec = buildSpec({ car: 'truck', vmax: 95 });
+  // Heavy AWD diesel recovery truck: low CG, all-terrain off-road grip, strong low-end torque, steady handling
+  return {
+    ...spec,
+    mass: 2650, Iz: 4400, Ix: 1450, Iy: 3400,
+    trackW: 1.80, hcg: 0.38, kArb: 28000, cSusp: 5200,
+    driveBias: 0.45, maxDriveG: 0.68, maxBrakeG: 1.15, mu0: 1.38,
+    offRoadMuFloor: 0.78, offRoadCrrCap: 0.06,
+  };
 }
 
 export function maxCornerSpeedTrig(spec, kappa, cosB, sinB, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
@@ -258,8 +264,10 @@ export function stepVehicle(c, spec, h, env = {}) {
     }
     const isFront = i < 2;
     const s_i = (wheelSurf && SURFACE[wheelSurf[i]]) || surf;
-    const muSurf_i = s_i.mu * muScale * (wheelMu ? wheelMu[i] : 1);
-    const crr_i = s_i.crr + (wheelCrr ? wheelCrr[i] : 0);
+    const baseMu_i = spec.offRoadMuFloor ? Math.max(spec.offRoadMuFloor, s_i.mu) : s_i.mu;
+    const baseCrr_i = spec.offRoadCrrCap ? Math.min(spec.offRoadCrrCap, s_i.crr) : s_i.crr;
+    const muSurf_i = baseMu_i * muScale * (wheelMu ? wheelMu[i] : 1);
+    const crr_i = baseCrr_i + (wheelCrr ? wheelCrr[i] : 0);
     const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
     const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf_i * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
     const brkSplit = isFront
