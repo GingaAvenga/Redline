@@ -19,13 +19,14 @@ const openShapes = (wingW, podLy, podHw, rwW) => [
   { kind: 'wheel',   slot: 'wheels', shape: 'cylinder', lx: -0.68, ly: -0.83, hl: 0.152, hw: 0.215, front: false, right: true,  ci: 3 },
 ];
 const kartShapes = [
-  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.56, hw: 0.74 },
-  { kind: 'chassis', slot: 'bumpers', lx: 0.54, ly: 0, hl: 0.46, hw: 0.52, front: true },
-  { kind: 'chassis', slot: 'bumpers', lx: -0.58, ly: 0, hl: 0.42, hw: 0.88, front: false },
-  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: 0.60, ly: 0.82, hl: 0.24, hw: 0.18, front: true, right: false, ci: 0 },
-  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: 0.60, ly: -0.82, hl: 0.24, hw: 0.18, front: true, right: true, ci: 1 },
-  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.62, ly: 0.82, hl: 0.26, hw: 0.20, front: false, right: false, ci: 2 },
-  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.62, ly: -0.82, hl: 0.26, hw: 0.20, front: false, right: true, ci: 3 },
+  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.66, hw: 0.52 },
+  { kind: 'chassis', slot: 'chassis', lx: -0.04, ly: 0, hl: 0.36, hw: 0.92 },
+  { kind: 'chassis', slot: 'bumpers', lx:  0.80, ly: 0, hl: 0.16, hw: 0.58, front: true },
+  { kind: 'chassis', slot: 'bumpers', lx: -0.89, ly: 0, hl: 0.07, hw: 0.90, front: false },
+  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx:  0.61, ly:  0.81, hl: 0.176, hw: 0.145, front: true,  right: false, ci: 0 },
+  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx:  0.61, ly: -0.81, hl: 0.176, hw: 0.145, front: true,  right: true,  ci: 1 },
+  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.61, ly:  0.81, hl: 0.196, hw: 0.195, front: false, right: false, ci: 2 },
+  { kind: 'wheel', slot: 'wheels', shape: 'cylinder', lx: -0.61, ly: -0.81, hl: 0.196, hw: 0.195, front: false, right: true,  ci: 3 },
 ];
 const closedAeroShapes = (noseW, bodyW, tailW) => [
   { kind: 'chassis', slot: 'body', lx: 0.0, ly: 0, hl: 0.68, hw: bodyW },
