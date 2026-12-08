@@ -464,6 +464,7 @@ for (const id of TEST_IDS) {
 
   // 3. Asphalt & runoff surface variation
   assert.ok(asphaltMesh, `${id}: expected enhanced asphalt mesh`);
+  assert.equal(asphaltMesh.material.map.userData?.shared, true, `${id}: asphalt map must be shared across track switches`);
   const aRub = asphaltMesh.geometry.getAttribute('aRubber');
   let maxRub = 0, minRub = 1;
   for (let i = 0; i < aRub.count; i++) {

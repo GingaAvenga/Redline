@@ -98,8 +98,20 @@ function drawOrganicGrass(ctx, S, baseHex, stripeHex, seed = 1) {
   }
 }
 
+const _texCache = new Map();
+
+function cachedTex(key, factory) {
+  let t = _texCache.get(key);
+  if (!t) {
+    t = factory();
+    if (t) { t.userData = t.userData || {}; t.userData.shared = true; }
+    _texCache.set(key, t);
+  }
+  return t;
+}
+
 export function createGrassTextures(theme, isStreet) {
-  const map = makeCanvasTex(512, (ctx, S) => {
+  const map = cachedTex(`grass:${isStreet ? 1 : 0}:${theme.bg}:${theme.stripe || ''}`, () => makeCanvasTex(512, (ctx, S) => {
     if (isStreet) {
       ctx.fillStyle = theme.bg;
       ctx.fillRect(0, 0, S, S);
@@ -127,24 +139,25 @@ export function createGrassTextures(theme, isStreet) {
     } else {
       drawOrganicGrass(ctx, S, theme.bg, theme.stripe, 3);
     }
-  }, 1, true);
+  }, 1, true));
 
-  const bump = makeCanvasTex(256, (ctx, S) => {
+  const bump = cachedTex('grassBump', () => makeCanvasTex(256, (ctx, S) => {
     fillPixels(ctx, S, (x, y, u, v, data, idx) => {
       const val = Math.round(70 + (fbmTile(u, v, 12, 3, 23) * 0.55 + hash2(x + 31, y + 71) * 0.45) * 125);
       setRgb(data, idx, val, val, val);
     });
-  }, 1, false);
+  }, 1, false));
 
   return { map, bump };
 }
 
 export function createOsmGrassTexture(theme) {
-  return makeCanvasTex(256, (ctx, S) => drawOrganicGrass(ctx, S, theme.grass, theme.stripe, 11), 1, true);
+  return cachedTex(`osmGrass:${theme.grass}:${theme.stripe || ''}`, () =>
+    makeCanvasTex(256, (ctx, S) => drawOrganicGrass(ctx, S, theme.grass, theme.stripe, 11), 1, true));
 }
 
 export function createForestFloorTexture(theme) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`forest:${theme.forest}`, () => makeCanvasTex(256, (ctx, S) => {
     const base = new THREE.Color(theme.forest);
     const br = base.r * 255, bg = base.g * 255, bb = base.b * 255;
     fillPixels(ctx, S, (x, y, u, v, data, idx) => {
@@ -156,45 +169,49 @@ export function createForestFloorTexture(theme) {
       ctx.fillStyle = hash2(k, 89) > 0.5 ? 'rgba(98,82,48,0.22)' : 'rgba(20,38,18,0.24)';
       ctx.fillRect(lx, ly, 2.5, 2.5);
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createAsphaltTextures() {
-  const map = makeCanvasTex(512, (ctx, S) => {
-    fillPixels(ctx, S, (x, y, u, v, data, idx) => {
-      const macro = fbmTile(u, v, 6, 3, 7);
-      const med = tileNoise(u * 64, v * 64, 64, 19);
-      const grit = hash2(x + 13, y + 29);
-      const speck = grit > 0.90 ? 18 : grit < 0.09 ? -16 : (grit - 0.5) * 14;
-      const base = 58 + (macro - 0.5) * 15 + (med - 0.5) * 11 + speck;
-      setRgb(data, idx, Math.max(24, Math.min(110, base * 0.95)), Math.max(26, Math.min(115, base)), Math.max(30, Math.min(126, base * 1.09)));
-    });
-    ctx.fillStyle = 'rgba(0,0,0,0.06)';
-    ctx.fillRect(0, Math.floor(S * 0.5), S, 2);
-  }, 1, true);
+  return cachedTex('asphalt', () => {
+    const map = makeCanvasTex(512, (ctx, S) => {
+      fillPixels(ctx, S, (x, y, u, v, data, idx) => {
+        const macro = fbmTile(u, v, 6, 3, 7);
+        const med = tileNoise(u * 64, v * 64, 64, 19);
+        const grit = hash2(x + 13, y + 29);
+        const speck = grit > 0.90 ? 18 : grit < 0.09 ? -16 : (grit - 0.5) * 14;
+        const base = 58 + (macro - 0.5) * 15 + (med - 0.5) * 11 + speck;
+        setRgb(data, idx, Math.max(24, Math.min(110, base * 0.95)), Math.max(26, Math.min(115, base)), Math.max(30, Math.min(126, base * 1.09)));
+      });
+      ctx.fillStyle = 'rgba(0,0,0,0.06)';
+      ctx.fillRect(0, Math.floor(S * 0.5), S, 2);
+    }, 1, true);
+    map.userData.shared = true;
 
-  const bump = makeCanvasTex(256, (ctx, S) => {
-    fillPixels(ctx, S, (x, y, u, v, data, idx) => {
-      const val = Math.round(78 + (tileNoise(u * 48, v * 48, 48, 37) * 0.45 + hash2(x + 71, y + 19) * 0.55) * 104);
-      setRgb(data, idx, val, val, val);
-    });
-  }, 1, false);
-  return { map, bump };
+    const bump = makeCanvasTex(256, (ctx, S) => {
+      fillPixels(ctx, S, (x, y, u, v, data, idx) => {
+        const val = Math.round(78 + (tileNoise(u * 48, v * 48, 48, 37) * 0.45 + hash2(x + 71, y + 19) * 0.55) * 104);
+        setRgb(data, idx, val, val, val);
+      });
+    }, 1, false);
+    bump.userData.shared = true;
+    return { map, bump };
+  });
 }
 
 export function createRunoffTexture(baseHex, seed = 21) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`runoff:${baseHex}:${seed}`, () => makeCanvasTex(256, (ctx, S) => {
     const base = new THREE.Color(baseHex);
     const br = base.r * 255, bg = base.g * 255, bb = base.b * 255;
     fillPixels(ctx, S, (x, y, u, v, data, idx) => {
       const d = (fbmTile(u, v, 8, 3, seed) - 0.5) * 20 + (hash2(x + seed * 11, y + seed * 23) - 0.5) * 14;
       setRgb(data, idx, br + d, bg + d, bb + d);
     });
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createGravelTexture(theme) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`gravel:${theme.gravel}:${theme.gravelDark}:${theme.gravelLight}`, () => makeCanvasTex(256, (ctx, S) => {
     ctx.fillStyle = theme.gravel;
     ctx.fillRect(0, 0, S, S);
     ctx.fillStyle = theme.gravelDark;
@@ -211,22 +228,22 @@ export function createGravelTexture(theme) {
         else if (n < 0.26) { ctx.fillStyle = theme.gravelDark; ctx.fillRect(x, y, 2, 2); }
       }
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createFarmlandTexture(theme) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`farmland:${theme.farmland}`, () => makeCanvasTex(256, (ctx, S) => {
     const base = new THREE.Color(theme.farmland);
     const br = base.r * 255, bg = base.g * 255, bb = base.b * 255;
     fillPixels(ctx, S, (x, y, u, v, data, idx) => {
       const m = (fbmTile(u, v, 5, 3, 67) - 0.5) * 28 + (hash2(x, y) - 0.5) * 12 + Math.sin(v * Math.PI * 36) * 9;
       setRgb(data, idx, br + m, bg + m * 0.96, bb + m * 0.72);
     });
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createPaddockTexture(theme) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`paddock:${theme.paddock}`, () => makeCanvasTex(256, (ctx, S) => {
     const base = new THREE.Color(theme.paddock);
     const br = base.r * 255, bg = base.g * 255, bb = base.b * 255;
     fillPixels(ctx, S, (x, y, u, v, data, idx) => {
@@ -239,11 +256,11 @@ export function createPaddockTexture(theme) {
       ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, S); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(S, i); ctx.stroke();
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createFacadeTexture() {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex('facade', () => makeCanvasTex(256, (ctx, S) => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, S, S);
     // Subtle plaster/concrete tonal grain
@@ -271,11 +288,11 @@ export function createFacadeTexture() {
         ctx.fillRect(x - 1, y + 20, 22, 3);
       }
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createRoofTexture(isMed, isStreet) {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex(`roof:${isMed ? 1 : 0}:${isStreet ? 1 : 0}`, () => makeCanvasTex(256, (ctx, S) => {
     ctx.fillStyle = '#f2f2f2';
     ctx.fillRect(0, 0, S, S);
     if (isMed) {
@@ -317,11 +334,11 @@ export function createRoofTexture(isMed, isStreet) {
         else if (n < 0.25) { ctx.fillStyle = 'rgba(0,0,0,0.05)'; ctx.fillRect(x, y, 4, 4); }
       }
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createGrandstandTexture() {
-  return makeCanvasTex(256, (ctx, S) => {
+  return cachedTex('grandstand', () => makeCanvasTex(256, (ctx, S) => {
     ctx.fillStyle = '#e8e4dc';
     ctx.fillRect(0, 0, S, S);
     // Stepped seating tiers along U (V runs front-to-back)
@@ -340,11 +357,11 @@ export function createGrandstandTexture() {
       ctx.fillStyle = 'rgba(235,190,52,0.55)';
       for (let y = 2; y < S; y += 16) ctx.fillRect(ax + 1, y, 10, 2);
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createCheckerTexture() {
-  return makeCanvasTex(128, (ctx, S) => {
+  return cachedTex('checker', () => makeCanvasTex(128, (ctx, S) => {
     const rows = 4, cols = 16;
     const cw = S / cols, ch = S / rows;
     for (let r = 0; r < rows; r++) {
@@ -353,29 +370,31 @@ export function createCheckerTexture() {
         ctx.fillRect(c * cw, r * ch, cw, ch);
       }
     }
-  }, 1, true);
+  }, 1, true));
 }
 
 export function createBrakeBoardTexture(dist) {
-  const c = document.createElement('canvas');
-  c.width = 128; c.height = 96;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#f6f7f9';
-  ctx.fillRect(0, 0, 128, 96);
-  ctx.strokeStyle = '#181c24';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, 120, 88);
-  ctx.fillStyle = '#d93832';
-  ctx.fillRect(8, 8, 112, 12);
-  ctx.fillStyle = '#14171d';
-  ctx.font = '900 48px "Titillium Web", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(dist), 64, 58);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
+  return cachedTex(`board:${dist}`, () => {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 96;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#f6f7f9';
+    ctx.fillRect(0, 0, 128, 96);
+    ctx.strokeStyle = '#181c24';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, 120, 88);
+    ctx.fillStyle = '#d93832';
+    ctx.fillRect(8, 8, 112, 12);
+    ctx.fillStyle = '#14171d';
+    ctx.font = '900 48px "Titillium Web", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(dist), 64, 58);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  });
 }
 
 /* ---------- Animated Sunlit Water Shader ---------- */

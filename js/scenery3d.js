@@ -126,7 +126,7 @@ export function buildOsmScenery(ctx) {
       } else if (kind === 'barrier') {
         const runs = clipPolylineByClearance(
           f.line,
-          (x, y) => clearance.asphaltClearance(x, y) > 1.0 && clearance.pitClearance(x, y) > 1.4,
+          (x, y) => clearance.trackClearance(x, y) > 1.0 && clearance.pitClearance(x, y) > 1.4,
           2.0,
           3.0
         );

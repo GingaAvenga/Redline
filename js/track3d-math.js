@@ -77,35 +77,63 @@ export function makeTrackClearance(G) {
   const cell = Math.max(12, G.hw * 2.5);
   const trackGrid = new Map();
   const pitGrid = new Map();
+  const cellKey = (ix, iy) => (((ix + 32768) & 0xffff) << 16) | ((iy + 32768) & 0xffff);
+  let pitMinX = Infinity, pitMaxX = -Infinity, pitMinY = Infinity, pitMaxY = -Infinity;
   const addPt = (grid, x, y, idx) => {
     const ix = Math.floor(x / cell), iy = Math.floor(y / cell);
-    const key = `${ix},${iy}`;
+    const key = cellKey(ix, iy);
     let arr = grid.get(key);
     if (!arr) { arr = []; grid.set(key, arr); }
     arr.push(x, y, idx);
   };
   for (let i = 0; i < G.N; i++) addPt(trackGrid, G.cx[i], G.cy[i], i);
+  const addPitPt = (x, y) => {
+    if (x < pitMinX) pitMinX = x; if (x > pitMaxX) pitMaxX = x;
+    if (y < pitMinY) pitMinY = y; if (y > pitMaxY) pitMaxY = y;
+    addPt(pitGrid, x, y, -1);
+  };
   const pitStep = 1.5;
   for (let s = G.pit.entryStartS; s < G.pit.exitEndS; s += pitStep) {
     const p = pose(G, s, pitRoadCenterD(G, s));
-    addPt(pitGrid, p.x, p.y, -1);
+    addPitPt(p.x, p.y);
   }
   const pEnd = pose(G, G.pit.exitEndS, pitRoadCenterD(G, G.pit.exitEndS));
-  addPt(pitGrid, pEnd.x, pEnd.y, -1);
+  addPitPt(pEnd.x, pEnd.y);
+  const pitMaxR = cell * 3 + 1;
+  const halfN = G.N * 0.5;
 
-  function queryGrid(grid, mx, my, skipIdx = -1, skipRange = 0) {
+  function queryDist2(grid, mx, my, skipIdx = -1, skipRange = 0) {
     const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
-    let best2 = Infinity, bx = mx, by = my;
+    let best2 = Infinity;
     for (let dy = -2; dy <= 2; dy++) {
+      const cyKey = (iy + dy + 32768) & 0xffff;
       for (let dx = -2; dx <= 2; dx++) {
-        const arr = grid.get(`${ix + dx},${iy + dy}`);
+        const arr = grid.get((((ix + dx + 32768) & 0xffff) << 16) | cyKey);
         if (!arr) continue;
         for (let k = 0; k < arr.length; k += 3) {
           if (skipIdx >= 0 && skipRange > 0) {
             let di = Math.abs(arr[k + 2] - skipIdx);
-            if (di > G.N * 0.5) di = G.N - di;
+            if (di > halfN) di = G.N - di;
             if (di <= skipRange) continue;
           }
+          const ddx = mx - arr[k], ddy = my - arr[k + 1];
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < best2) best2 = d2;
+        }
+      }
+    }
+    return best2;
+  }
+
+  function queryGrid(grid, mx, my) {
+    const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
+    let best2 = Infinity, bx = mx, by = my;
+    for (let dy = -2; dy <= 2; dy++) {
+      const cyKey = (iy + dy + 32768) & 0xffff;
+      for (let dx = -2; dx <= 2; dx++) {
+        const arr = grid.get((((ix + dx + 32768) & 0xffff) << 16) | cyKey);
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k += 3) {
           const ddx = mx - arr[k], ddy = my - arr[k + 1];
           const d2 = ddx * ddx + ddy * ddy;
           if (d2 < best2) { best2 = d2; bx = arr[k]; by = arr[k + 1]; }
@@ -117,12 +145,17 @@ export function makeTrackClearance(G) {
 
   const nearestTrack = (mx, my) => {
     const t = queryGrid(trackGrid, mx, my);
+    if (mx < pitMinX - pitMaxR || mx > pitMaxX + pitMaxR || my < pitMinY - pitMaxR || my > pitMaxY + pitMaxR) return t;
     const p = queryGrid(pitGrid, mx, my);
     return p.dist < t.dist ? p : t;
   };
-  const pitClearance = (mx, my) => queryGrid(pitGrid, mx, my).dist - G.pit.halfW;
-  const trackClearance = (mx, my) => queryGrid(trackGrid, mx, my).dist - G.hw;
-  const otherTrackClearance = (mx, my, selfIdx) => queryGrid(trackGrid, mx, my, selfIdx, Math.max(6, Math.ceil(G.hw * 2.5 / G.ds))).dist - G.hw;
+  const pitClearance = (mx, my) => {
+    if (mx < pitMinX - pitMaxR || mx > pitMaxX + pitMaxR || my < pitMinY - pitMaxR || my > pitMaxY + pitMaxR) return Infinity;
+    return Math.sqrt(queryDist2(pitGrid, mx, my)) - G.pit.halfW;
+  };
+  const trackClearance = (mx, my) => Math.sqrt(queryDist2(trackGrid, mx, my)) - G.hw;
+  const otherSkip = Math.max(6, Math.ceil(G.hw * 2.5 / G.ds));
+  const otherTrackClearance = (mx, my, selfIdx) => Math.sqrt(queryDist2(trackGrid, mx, my, selfIdx, otherSkip)) - G.hw;
   const asphaltClearance = (mx, my) => Math.min(trackClearance(mx, my), pitClearance(mx, my));
 
   // Unbounded finite distance for sorting distant scenery (e.g. >1600 OSM trees on Le Mans/Spa)

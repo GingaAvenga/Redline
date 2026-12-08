@@ -11,13 +11,42 @@ import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, 
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
 import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, enhanceBaseGrassMaterial, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
 
-function inAnyPoly(x, y, polys) {
+function makePolyTester(polys) {
+  if (!polys || !polys.length) return () => false;
+  const cell = 40;
+  const grid = new Map();
+  const large = [];
   for (let i = 0; i < polys.length; i++) {
     const p = polys[i], b = p.bbox;
-    if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) continue;
-    if (inPoly(x, y, p.outer, p.holes)) return true;
+    const ix0 = Math.floor(b.minX / cell), ix1 = Math.floor(b.maxX / cell);
+    const iy0 = Math.floor(b.minY / cell), iy1 = Math.floor(b.maxY / cell);
+    if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 64) {
+      large.push(p);
+      continue;
+    }
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const ky = (iy + 32768) & 0xffff;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const k = (((ix + 32768) & 0xffff) << 16) | ky;
+        let arr = grid.get(k);
+        if (!arr) { arr = []; grid.set(k, arr); }
+        arr.push(p);
+      }
+    }
   }
-  return false;
+  return (x, y) => {
+    for (let i = 0; i < large.length; i++) {
+      const p = large[i], b = p.bbox;
+      if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && inPoly(x, y, p.outer, p.holes)) return true;
+    }
+    const arr = grid.get((((Math.floor(x / cell) + 32768) & 0xffff) << 16) | ((Math.floor(y / cell) + 32768) & 0xffff));
+    if (!arr) return false;
+    for (let i = 0; i < arr.length; i++) {
+      const p = arr[i], b = p.bbox;
+      if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && inPoly(x, y, p.outer, p.holes)) return true;
+    }
+    return false;
+  };
 }
 
 const MED_IDS = new Set(['monza', 'monaco', 'southgarda']);
@@ -602,10 +631,11 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
   const skirtW = 0.48;
   const sides = [-1, 1];
 
+  const inExcludedPoly = makePolyTester(osmExcludePolys);
   const isGrassBlocked = (mx, my, nodeIdx) => (
     clearance.pitClearance(mx, my) < 0.7 ||
     clearance.otherTrackClearance(mx, my, nodeIdx) < 0.7 ||
-    inAnyPoly(mx, my, osmExcludePolys)
+    inExcludedPoly(mx, my)
   );
 
   for (const side of sides) {
@@ -1061,9 +1091,13 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const { map: grassTex, bump: grassBump } = createGrassTextures(theme, isStreet);
   const groundTileM = isStreet ? 28 : 44;
   const groundRep = Math.max(18, Math.min(180, Math.round(2400 / (groundTileM * scale))));
-  grassTex.repeat.set(groundRep, groundRep);
+  const groundMap = grassTex.clone();
+  groundMap.needsUpdate = true;
+  groundMap.userData = { shared: false };
+  groundMap.repeat.set(groundRep, groundRep);
   const groundBump = grassBump.clone();
   groundBump.needsUpdate = true;
+  groundBump.userData = { shared: false };
   groundBump.repeat.set(groundRep, groundRep);
   const vTrack = buildVisualTrackSamples(G, 2.0);
   const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
@@ -1072,7 +1106,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const groundGeo = new THREE.PlaneGeometry(2400, 2400);
   groundGeo.rotateX(-Math.PI / 2);
   const groundMat = new THREE.MeshStandardMaterial({
-    map: grassTex, bumpMap: groundBump, bumpScale: isStreet ? 0.02 : 0.04,
+    map: groundMap, bumpMap: groundBump, bumpScale: isStreet ? 0.02 : 0.04,
     roughness: 0.94, metalness: 0.02,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
   });
