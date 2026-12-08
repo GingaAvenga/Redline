@@ -680,7 +680,8 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
     const hHere = kerbH * taper;
     const rib = (i % 2 === 0) ? 1.0 : 0.86;
     const y0 = yArr[i];
-    const ys = [y0 + 0.0005, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.003 * taper];
+    const hTop = Math.max(0.0025, hHere * rib);
+    const ys = [y0 + 0.0022, y0 + hTop, y0 + hTop, y0 - 0.001 * taper];
     const dRow = [-widthIn, -widthIn + wHere * 0.28, -widthIn + wHere * 0.82, -widthIn + wHere];
     const row = new Array(4);
     for (let k = 0; k < 4; k++) {

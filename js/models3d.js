@@ -104,8 +104,8 @@ function buildRoadSurface(ctx) {
 
   const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.0016, true, 4 * scale);
   const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.0016, true, 4 * scale);
-  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
-  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
+  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
+  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
 
   // Street circuits keep a solid concrete shoulder outside edge lines; road/kart/oval tracks use ragged skirts + shell grass verges
   if (isStreet) {
@@ -408,11 +408,14 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
   const kerbCenterOffset = G.hw + 0.60;
   const kerbActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const kerbOuterExtra = { '-1': new Float32Array(VN), '1': new Float32Array(VN) };
   const runoffActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
   const gravelActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const stripeLen = Math.max(0.16, 1.8 * scale);
 
   for (const side of [-1, 1]) {
     const active = kerbActive[String(side)];
+    const kExtra = kerbOuterExtra[String(side)];
     const gKerb = side < 0 ? G.kerbL : G.kerbR;
     if (gKerb) {
       for (let i = 0; i < N; i++) {
@@ -423,29 +426,60 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
         if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
       }
     }
-    let i = 0;
-    while (i < N) {
-      if (!active[i]) { i++; continue; }
-      const runPts = [], runY = [];
-      let j = i;
-      while (j < N && active[j]) j++;
-      const endK = j * sub;
-      for (let k = i * sub; k <= endK; k++) {
-        const vi = k % VN;
+    const pushKerbRun = (startK, endK) => {
+      const runPts = [], runY = [], runVi = [];
+      for (let k = startK; k <= endK; k++) {
+        const vi = ((k % VN) + VN) % VN;
         const dM = side * kerbCenterOffset;
         runPts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
         runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
+        runVi.push(vi);
       }
       if (runPts.length >= 2) {
-        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, Math.max(0.16, 1.8 * scale));
+        const rn = runPts.length;
+        const cumLen = new Float64Array(rn);
+        for (let m = 1; m < rn; m++) {
+          cumLen[m] = cumLen[m - 1] + Math.hypot(runPts[m].x - runPts[m - 1].x, runPts[m].z - runPts[m - 1].z);
+        }
+        const totalLen = cumLen[rn - 1];
+        const taperLen = Math.min(totalLen * 0.30, Math.max((kerbWIn + kerbWOut) * 2.8, stripeLen * 1.4));
+        for (let m = 0; m < rn; m++) {
+          const dEnd = Math.min(cumLen[m], totalLen - cumLen[m]);
+          const tLin = taperLen > 1e-4 ? Math.min(1, dEnd / taperLen) : 1;
+          const taper = tLin * tLin * (3 - 2 * tLin);
+          const wHereM = 1.50 * (0.04 + 0.96 * taper);
+          kExtra[runVi[m]] = Math.max(kExtra[runVi[m]], Math.max(0, wHereM - 0.15 - 0.13));
+        }
+        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, stripeLen);
         if (kg) kerbGeos.push(kg);
       }
-      i = j;
+    };
+    const firstOff = active.indexOf(0);
+    if (firstOff >= 0) {
+      let p = 0;
+      while (p < N) {
+        if (!active[(firstOff + p) % N]) { p++; continue; }
+        let q = p;
+        while (q < N && active[(firstOff + q) % N]) q++;
+        pushKerbRun(firstOff * sub + p * sub, firstOff * sub + q * sub);
+        p = q;
+      }
+    } else {
+      let i = 0;
+      while (i < N) {
+        if (!active[i]) { i++; continue; }
+        let j = i;
+        while (j < N && active[j]) j++;
+        pushKerbRun(i * sub, j * sub);
+        i = j;
+      }
     }
   }
   if (kerbGeos.length) {
     const kerbMat = enhanceKerbMaterial(makeStdMat(0xffffff, 0.78, 0.03, { vertexColors: true }), scale);
-    group.add(setShadow(new THREE.Mesh(mergeGeos(kerbGeos), kerbMat), true, true));
+    const kerbMesh = setShadow(new THREE.Mesh(mergeGeos(kerbGeos), kerbMat), true, true);
+    kerbMesh.renderOrder = 12;
+    group.add(kerbMesh);
   }
 
   const runoffGeos = [], runoffSkirtGeos = [];
@@ -454,6 +488,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     const active = runoffActive[String(side)];
     for (const rf of art.runoffs) {
       if (rf.side !== side || profile.inPitCorridor(rf.i * G.ds, side, 8)) continue;
+      if (G.type === 'kart' || (!hasEnoughOsmGravel && G.gravelSide?.[rf.i] === side)) continue;
       const mx1 = G.cx[rf.i] + G.nx[rf.i] * side * (G.hw * 1.55), my1 = G.cy[rf.i] + G.ny[rf.i] * side * (G.hw * 1.55);
       const mx2 = G.cx[rf.i] + G.nx[rf.i] * side * (G.hw * 2.15), my2 = G.cy[rf.i] + G.ny[rf.i] * side * (G.hw * 2.15);
       if (clearance.pitClearance(mx1, my1) < 1.6 || clearance.pitClearance(mx2, my2) < 1.6) continue;
@@ -551,7 +586,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     if (procGravel.length) addMergedGround(group, procGravel, getGravelMat, 5);
   }
 
-  return { kerbActive, runoffActive, gravelActive };
+  return { kerbActive, kerbOuterExtra, runoffActive, gravelActive };
 }
 
 // Ragged asphalt-to-grass transition skirts and near-track shell-textured grass verges/infields.
@@ -559,7 +594,7 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
   const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, asphaltMap, asphaltBump, grassBump, grassUniforms } = ctx;
   if (isStreet) return;
   const VN = vTrack.N, sub = vTrack.sub;
-  const { kerbActive, runoffActive, gravelActive } = surfaceFlags;
+  const { kerbActive, kerbOuterExtra, runoffActive, gravelActive } = surfaceFlags;
 
   const underKerbGeos = [];
   const trackSkirtGeos = [];
@@ -575,6 +610,7 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
 
   for (const side of sides) {
     const kAct = kerbActive[String(side)];
+    const kExtra = kerbOuterExtra[String(side)];
     const rAct = runoffActive[String(side)];
     const gAct = gravelActive[String(side)];
     const isOvalOuter = isOval && side !== G.pitSide;
@@ -592,17 +628,17 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
       while (j < VN) {
         const nj = Math.floor(j / sub) % N;
         if (profile.inPitCorridor(vTrack.s[j], side, 2) || rAct[nj]) break;
-        const hasK = !!kAct[nj];
-        const dIn = hasK ? (G.hw + 1.22) : G.hw;
+        const extra = kExtra[j];
+        const dIn = G.hw + extra;
         const dOut = dIn + skirtW;
         const pIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dIn, vTrack.cy[j] + vTrack.ny[j] * side * dIn);
         const pOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dOut, vTrack.cy[j] + vTrack.ny[j] * side * dOut);
         if (side > 0) { skL.push(pIn); skR.push(pOut); } else { skL.push(pOut); skR.push(pIn); }
         skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0012);
 
-        if (hasK) {
+        if (extra > 0.05) {
           const uIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * G.hw, vTrack.cy[j] + vTrack.ny[j] * side * G.hw);
-          const uOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * (G.hw + 1.25), vTrack.cy[j] + vTrack.ny[j] * side * (G.hw + 1.25));
+          const uOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * (G.hw + extra + 0.03), vTrack.cy[j] + vTrack.ny[j] * side * (G.hw + extra + 0.03));
           if (side > 0) { ukL.push(uIn); ukR.push(uOut); } else { ukL.push(uOut); ukR.push(uIn); }
           ukY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0022);
         } else if (ukL.length >= 2) {
@@ -652,9 +688,9 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
         flushGrass(false);
       }
       prevHasR = hasR;
-      const hasK = !isOvalOuter && !hasR && !!kAct[nodeI];
+      const kEx = (!isOvalOuter && !hasR) ? kExtra[vi] : 0;
       const wallDist = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
-      const dBorder = isOvalOuter ? (wallDist + 0.30) : hasR ? (G.hw * 2.15) : hasK ? (G.hw + 1.22) : G.hw;
+      const dBorder = isOvalOuter ? (wallDist + 0.30) : hasR ? (G.hw * 2.15) : (G.hw + kEx);
       const skW = isOvalOuter ? 0.28 : hasR ? 0.50 : skirtW;
       const yBorder = isOvalOuter ? (0.015 + elev) : hasR ? (0.046 + elev) : profile.surfaceYAt(vTrack.s[vi], side * G.hw);
       const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
@@ -1045,7 +1081,10 @@ export function buildTrackScene(G, T, toWorld, scale) {
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
     asphaltMap, asphaltBump, grassBump, getGravelMat, grassUniforms,
-    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false }),
+    whitePaintMat: new THREE.MeshStandardMaterial({
+      color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    }),
   };
 
   const { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);

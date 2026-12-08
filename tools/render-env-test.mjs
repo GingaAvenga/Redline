@@ -100,6 +100,22 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   assert.equal(art.pitStalls.length, 10, `${id} should have 10 pit stalls`);
   if (tr.type !== 'oval') {
     assert.ok(art.kerbs.length > 0, `${id} should generate continuous kerbs`);
+    for (const [label, arr] of [['L', G.kerbL], ['R', G.kerbR]]) {
+      const firstOff = arr.indexOf(0);
+      if (firstOff < 0) continue;
+      let p = 0;
+      while (p < G.N) {
+        if (!arr[(firstOff + p) % G.N]) { p++; continue; }
+        let q = p;
+        while (q < G.N && arr[(firstOff + q) % G.N]) q++;
+        const lenM = (q - p) * G.ds;
+        assert.ok(lenM >= 10 - 1e-6, `${id} kerb${label} run too short: ${lenM.toFixed(2)}m`);
+        p = q;
+      }
+    }
+  }
+  if (tr.type === 'kart') {
+    assert.equal(art.runoffs.length, 0, `${id} kart track must not generate concrete runoffs`);
   }
 
   const [x0, y0, x1, y1] = G.bounds;
@@ -268,6 +284,11 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(modelsSrc.includes('map: createRoofTexture('), 'OSM building roofs must use procedural roof texture');
   assert.ok(modelsSrc.includes('map: createGrandstandTexture()'), 'OSM grandstand decks must use terraced seating texture');
   assert.ok(modelsSrc.includes('unfoldOffsetPolyline(pts, rawYs, closed)'), 'walls and kerbs must unfold offset self-intersections');
+  assert.ok(modelsSrc.includes('!hasEnoughOsmGravel && G.gravelSide?.[rf.i] === side'), 'concrete runoffs must not overlap procedural gravel');
+  assert.ok(modelsSrc.includes('if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11;'), 'left edge line must render after trackMesh');
+  assert.ok(modelsSrc.includes('if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11;'), 'right edge line must render after trackMesh');
+  assert.ok(modelsSrc.includes('kerbMesh.renderOrder = 12;'), 'kerbMesh must render after edge lines');
+  assert.ok(modelsSrc.includes('const ys = [y0 + 0.0022, y0 + hTop, y0 + hTop, y0 - 0.001 * taper];'), 'buildKerbRibbonGeo must clear edge lines and verge');
   assert.ok(modelsSrc.includes('function buildMonacoHarbor('), 'Monaco must build Port Hercule quays and yachts');
   assert.ok(modelsSrc.includes('new THREE.InstancedMesh(hullGeo, matHull, count)'), 'Monaco yachts must use InstancedMesh');
   assert.ok(modelsSrc.includes('function buildTrackOccMask('), 'track scene must build sightline occlusion mask');
