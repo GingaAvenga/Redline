@@ -185,7 +185,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const muBase = muPlan * (R.carKind === 'kart' ? 0.77 : 0.81) * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
   const refLine = R.corridorLine || G.line;
-  let lastKEff = 0;
+  let lastKEff = 0, lastDsStep = G.ds;
   const capAt = k => {
     const j = (i0 + k) % G.N;
     const dist = k * G.ds;
@@ -194,12 +194,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       : refLine[j] + (c.d - refLine[j]) * Math.max(0, 1 - dist / (R.L * 10));
     const off = Math.abs(laneD - refLine[j]);
     let kEff = R.kLocal[j];
+    const kc = R.kCenter[j];
     if (off > 0.25 && R.kLocal[j] > 1e-4) {
-      const kc = R.kCenter[j];
       const kOff = Math.abs(kc) / Math.max(0.35, 1 - kc * laneD);
       kEff = Math.max(R.kLocal[j], R.kLocal[j] + (kOff - R.kLocal[j]) * Math.min(1, off / G.hw));
     }
     lastKEff = kEff;
+    lastDsStep = G.ds * clamp(1 - kc * laneD, 0.4, 1.6);
     const marbles = kEff > 0.004 ? 1 - 0.04 * Math.min(1, off / G.hw) : 1;
     const cosB = cosBank[j], sinB = sinBank[j];
     const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);
@@ -219,13 +220,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   for (let k = nLook; k >= 1; k--) {
     const vCap = capAt(k);
     const aStep = stepBrake(vPlan, lastKEff);
-    vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * G.ds));
+    vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * lastDsStep));
   }
-  const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff;
+  const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff, dsStep0 = lastDsStep;
   const vc1 = Math.min(vTerm * 1.25, capAt(1));
   const vCapNow = vc0 + (vc1 - vc0) * frac;
   const aStep0 = stepBrake(vPlan, kEff0);
-  vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
+  vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * dsStep0));
   // State-aware corner entry: if wide of the upcoming apex or drifting outward, trim speed to reclaim the line
   if (c.pitState === 'none' && c.recState === 'NORMAL' && c.v > 12) {
     let kPeak = Math.abs(G.signedK[i0] || 0), skPeak = G.signedK[i0] || 0, peakJ = i0;
@@ -235,14 +236,15 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       const sk = G.signedK[j] || 0;
       if (Math.abs(sk) > kPeak) { kPeak = Math.abs(sk); skPeak = sk; peakJ = j; }
     }
-    if (kPeak > 0.0055 && skPeak !== 0 && peakJ !== i0 && kPeak >= Math.abs(G.signedK[i0] || 0) * 0.95) {
+    if (kPeak > 0.0055 && skPeak !== 0 && kPeak >= Math.abs(G.signedK[i0] || 0) * 0.95) {
       const tSign = Math.sign(skPeak);
       const idealNow = R.corridorLine ? R.corridorLine[i0] : G.line[i0];
       const outErr = (c.d - idealNow) * (-tSign);
       const angHere = G.ang[i0];
       const vLatTrack = -c.vx * Math.sin(angHere) + c.vy * Math.cos(angHere);
       const vOut = vLatTrack * (-tSign);
-      if (outErr > 0.65 || (outErr > 0.25 && vOut > 0.9)) {
+      const sliding = peakJ === i0 && (Math.abs(c.yaw || 0) > 0.22 || (c.frontSat || 0) > 0.88);
+      if ((peakJ !== i0 && outErr > 0.65) || ((peakJ !== i0 || sliding) && outErr > 0.25 && vOut > 0.9)) {
         const trim = 1 - clamp(Math.max(0, outErr - 0.55) * 0.042 + Math.max(0, vOut - 0.7) * 0.020, 0, 0.16);
         vPlan *= trim;
       }

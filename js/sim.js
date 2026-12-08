@@ -1,5 +1,5 @@
 // Race simulation: pure logic, no DOM. Orchestrates race lifecycle, vehicle stepping, collisions, and scoring.
-import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt, solveRacingLine } from './geometry.js';
+import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt, solveRacingLine, pathCurvature } from './geometry.js';
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
@@ -90,11 +90,8 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   R.lockLim = new Float64Array(G.N);
   R.alphaPeak = R.veh.alphaPeak || 0.14;
   const rawKLoc = new Float64Array(G.N);
+  pathCurvature(G.rx, G.ry, null, rawKLoc);
   for (let i = 0; i < G.N; i++) {
-    const jNext = (i + 1) % G.N, jPrev = (i - 1 + G.N) % G.N;
-    const headA = Math.atan2(G.ry[jNext] - G.ry[i], G.rx[jNext] - G.rx[i]);
-    const headB = Math.atan2(G.ry[i] - G.ry[jPrev], G.rx[i] - G.rx[jPrev]);
-    rawKLoc[i] = Math.abs(wrapA(headA - headB)) / G.ds;
     R.lockLim[i] = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
   }
   const gw3 = [1, 2, 1];
@@ -131,19 +128,12 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   }
   // Compute signed curvature of the solved corridor for steering feed-forward and chicane speed-up
   if (!R.oval) {
-    const crx = new Float64Array(G.N), cry = new Float64Array(G.N), cHead = new Float64Array(G.N), cSk = new Float64Array(G.N);
+    const crx = new Float64Array(G.N), cry = new Float64Array(G.N), cSk = new Float64Array(G.N);
     for (let i = 0; i < G.N; i++) {
       crx[i] = G.cx[i] + R.corridorLine[i] * G.nx[i];
       cry[i] = G.cy[i] + R.corridorLine[i] * G.ny[i];
     }
-    for (let i = 0; i < G.N; i++) {
-      const im = (i - 1 + G.N) % G.N, ip = (i + 1) % G.N;
-      cHead[i] = Math.atan2(cry[ip] - cry[im], crx[ip] - crx[im]);
-    }
-    for (let i = 0; i < G.N; i++) {
-      const im = (i - 1 + G.N) % G.N, ip = (i + 1) % G.N;
-      cSk[i] = wrapA(cHead[ip] - cHead[im]) / (2 * G.ds);
-    }
+    pathCurvature(crx, cry, cSk);
     const kw7 = [1, 4, 10, 14, 10, 4, 1];
     for (let i = 0; i < G.N; i++) {
       let sSk = 0;
@@ -480,19 +470,19 @@ function paceAndBoosts(R, c, h) {
     }
     if (g > 0 && g < R.L * 5 && cn < 0.15 && Math.abs(A.d - c.d) < R.W * 1.2) {
       inDraft = true;
-      draftFrac = 0.11 * R.draft * c.st.draft * (1 - g / (R.L * 5));
+      draftFrac = 0.11 * R.draft * (c.st.draft ?? 1) * (1 - g / (R.L * 5));
       if (R.feat.draft && R.sc <= 0) c.boost = 'DRAFT';
     }
   }
   c.draftT = inDraft ? Math.min(2.5, c.draftT + h) : Math.max(0, c.draftT - h * 0.9);
-  if (cn < 0.18 && c.draftT > 0.1) draftFrac += 0.045 * R.draft * c.st.draft * (c.draftT / 2.5);
+  if (cn < 0.18 && c.draftT > 0.1) draftFrac += 0.045 * R.draft * (c.st.draft ?? 1) * (c.draftT / 2.5);
   if (R.sc <= 0 && draftFrac > 0) dragScale *= 1 - clamp(draftFrac, 0, 0.38);
   if (R.feat.drs && R.sc <= 0 && c.drsArmed && c.pitState === 'none' && (c.in?.brk || 0) < 0.15) {
     const fNow = c.s / G.L;
     for (let zi = 0; zi < R.drsZones.length; zi++) {
       if ((c.drsArmed & (1 << zi)) && inFrac(fNow, R.drsZones[zi].start, R.drsZones[zi].end)) {
-        dragScale *= Math.max(0.62, 1 - c.st.drs * 4.5);
-        downforceScale *= Math.max(0.75, 1 - c.st.drs * 2.0);
+        dragScale *= Math.max(0.62, 1 - (c.st.drs || 0) * 4.5);
+        downforceScale *= Math.max(0.75, 1 - (c.st.drs || 0) * 2.0);
         c.boost = 'DRS';
         break;
       }
@@ -500,7 +490,7 @@ function paceAndBoosts(R, c, h) {
   }
   if (R.feat.om) {
     if (R.sc <= 0 && c.omOn && cn < 0.1 && c.energy > 0) {
-      powerScale *= 1 + c.st.om * 2.5;
+      powerScale *= 1 + (c.st.om || 0) * 2.5;
       c.energy = Math.max(0, c.energy - h * 0.12);
       c.boost = 'OT';
     } else if (cn > 0.25) {
@@ -513,7 +503,7 @@ function paceAndBoosts(R, c, h) {
     c.boost = 'P2P';
   }
   if (R.sc <= 0 && R.feat.hybrid && cn > 0.04 && cn < 0.4 && G.cn[(i + 3) % G.N] < cn) {
-    powerScale *= 1 + c.st.hybrid * 2.5;
+    powerScale *= 1 + (c.st.hybrid || 0) * 2.5;
     c.boost = c.boost || 'HYB';
   }
   if (R.sc > 0) { c.boost = ''; c.drsArmed = 0; c.drsOn = false; }

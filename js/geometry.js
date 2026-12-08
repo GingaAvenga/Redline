@@ -8,6 +8,19 @@ const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radiu
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
+export function pathCurvature(x, y, outSigned, outAbs = null) {
+  const N = x.length;
+  for (let i = 0; i < N; i++) {
+    const im = (i - 1 + N) % N, ip = (i + 1) % N;
+    const dxA = x[ip] - x[i], dyA = y[ip] - y[i];
+    const dxB = x[i] - x[im], dyB = y[i] - y[im];
+    const dsLoc = 0.5 * (Math.hypot(dxA, dyA) + Math.hypot(dxB, dyB));
+    const sk = wrapA(Math.atan2(dyA, dxA) - Math.atan2(dyB, dxB)) / Math.max(0.5, dsLoc);
+    if (outSigned) outSigned[i] = sk;
+    if (outAbs) outAbs[i] = Math.abs(sk);
+  }
+}
+
 // Exact 2D periodic box-constrained minimum-curvature racing line (Braghin / Heilmeier QP):
 // min_{lo_i<=d_i<=hi_i} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
 // where r_k = c_k + d_k * n_k. Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + PDAS.
@@ -235,16 +248,9 @@ export function geo(t) {
     ry[i] = cy[i] + line[i] * ny[i];
     lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
   }
-  const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
-
   // curvature of the racing line -> corner speeds -> braking and acceleration passes
-  const head = new Float64Array(N), kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
-  for (let i = 0; i < N; i++) head[i] = Math.atan2(py(i + 1) - py(i - 1), px(i + 1) - px(i - 1));
-  for (let i = 0; i < N; i++) {
-    const sk = wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N]) / (2 * ds);
-    signedKap[i] = sk;
-    kap[i] = Math.abs(sk);
-  }
+  const kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
+  pathCurvature(rx, ry, signedKap, kap);
   const ks = new Float64Array(N), signedK = new Float64Array(N);
   const kw = [1, 4, 10, 14, 10, 4, 1];
   for (let i = 0; i < N; i++) {

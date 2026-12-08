@@ -1,5 +1,5 @@
 // Race control: pit lane, safety car, recovery trucks, track cleanliness, spills, and retirements.
-import { lineAt, idx, pose, project, surfaceAt } from './geometry.js';
+import { lineAt, idx, pose, project, surfaceAt, pathCurvature } from './geometry.js';
 import { maxCornerSpeedTrig, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, solveTowCableConstraint } from './collisions.js';
 import { getPartSpec } from './data.js';
@@ -18,14 +18,15 @@ export const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 
 // physically cannot turn, which reads as a spin. Positive d is the left of the direction of travel.
 export function insideLimits(G, veh, W) {
   const N = G.N, rNeed = veh.wb / Math.tan(veh.maxSteer) * 1.1, out = new Float64Array(N);
+  const rawKc = new Float64Array(N);
+  pathCurvature(G.cx, G.cy, rawKc);
+  const rad = Math.max(1, Math.round(8 / G.ds));
+  const cnt = 2 * rad + 1;
   for (let i = 0; i < N; i++) {
     let k = 0;
-    for (let j = -3; j <= 3; j++) {
-      const a = (i + j - 1 + N) % N, b = (i + j + 1 + N) % N;
-      k += wrapA(G.ang[b] - G.ang[a]) / (2 * G.ds);
-    }
-    k /= 7;
-    out[i] = Math.abs(k) < 1e-6 ? Infinity : Math.sign(k) * (1 / Math.abs(k) - rNeed);
+    for (let j = -rad; j <= rad; j++) k += rawKc[(i + j + N) % N];
+    k /= cnt;
+    out[i] = Math.abs(k) < 1e-6 ? Infinity : Math.sign(k) * Math.max(0.05, 1 / Math.abs(k) - rNeed);
   }
   return out;
 }
