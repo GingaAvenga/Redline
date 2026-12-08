@@ -292,18 +292,21 @@ export function addSpill(R, s, d, kind, amount, r = 1.8, ang = null) {
   return sp;
 }
 
-export function querySpill(R, s, d) {
+export function querySpill(R, s, d, out = null) {
   const spills = R.spills;
   if (!spills || !spills.length) return null;
   const L = R.G.L;
+  const halfL = L * 0.5;
   let bestSp = null, bestW = 0, bestBinF = 3.5;
   for (let i = 0; i < spills.length; i++) {
     const sp = spills[i];
     if (sp.amount <= 0.02) continue;
     const dd = sp.d - d;
-    if (Math.abs(dd) > sp.r) continue;
-    const ds = wrapDs(sp.s - s, L);
-    if (Math.abs(ds) > sp.r) continue;
+    if (dd > sp.r || dd < -sp.r) continue;
+    let ds = (sp.s - s) % L;
+    if (ds > halfL) ds -= L;
+    if (ds < -halfL) ds += L;
+    if (ds > sp.r || ds < -sp.r) continue;
     const dist = Math.hypot(ds, dd);
     if (dist < sp.r) {
       const rw = 1 - dist / sp.r;
@@ -318,7 +321,13 @@ export function querySpill(R, s, d) {
       if (eff > bestW) { bestW = eff; bestSp = sp; bestBinF = binF; }
     }
   }
-  return bestSp ? { spill: bestSp, weight: bestW / Math.max(1e-4, bestSp.amount), density: bestW, binF: bestBinF } : null;
+  if (!bestSp) return null;
+  const weight = bestW / Math.max(1e-4, bestSp.amount);
+  if (out) {
+    out.spill = bestSp; out.weight = weight; out.density = bestW; out.binF = bestBinF;
+    return out;
+  }
+  return { spill: bestSp, weight, density: bestW, binF: bestBinF };
 }
 
 // Integrate the car, collide with barriers, map back to track coordinates, and score the lap.

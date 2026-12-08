@@ -324,4 +324,72 @@ for (const tier of TIERS) {
   assert.ok(dtTowing.load > dtFree.load + 0.2, `towing strain must raise diesel load (${dtTowing.load} vs ${dtFree.load})`);
 }
 
+// Lazy per-family WAV bank decoding: only active tier family decodes until tier changes
+{
+  const prevWin = globalThis.window;
+  const prevBanks = globalThis.__REDLINE_ENGINE_BANKS__;
+  const param = () => ({ value: 0, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
+  const node = () => ({
+    connect() {}, disconnect() {}, start() {}, stop() {},
+    setPosition() {}, setOrientation() {},
+    gain: param(), frequency: param(), Q: param(), playbackRate: param(), delayTime: param(),
+    threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(),
+  });
+  let decodedCount = 0;
+  const fetchedRels = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 1.0;
+      this.sampleRate = 24000;
+      this.destination = node();
+      this.listener = node();
+    }
+    createGain() { return node(); }
+    createDynamicsCompressor() { return node(); }
+    createConvolver() { return node(); }
+    createBiquadFilter() { return node(); }
+    createOscillator() { return node(); }
+    createDelay() { return node(); }
+    createPanner() { return node(); }
+    createBuffer(_ch, len, sr) { return { length: len, duration: len / sr, getChannelData: () => new Float32Array(len) }; }
+    createBufferSource() { return node(); }
+    async decodeAudioData() { decodedCount++; return { duration: 0.2 }; }
+  }
+  globalThis.window = { AudioContext: MockAudioContext, location: { hash: '' } };
+  globalThis.__REDLINE_ENGINE_BANKS__ = {
+    manifest: {
+      families: {
+        kart: { tiers: ['kart'], zones: [{ rpm: 2400, off: 'kart/off.wav', on: 'kart/on.wav' }] },
+        gp_f1: { tiers: ['gp', 'indy'], zones: [{ rpm: 6000, off: 'gp_f1/off.wav', on: 'gp_f1/on.wav' }] },
+      },
+    },
+    async getWavBuffer(rel) {
+      fetchedRels.push(rel);
+      return new ArrayBuffer(16);
+    },
+  };
+  try {
+    const engine = createAudioEngine();
+    engine.setTrack(TRACKS.southgarda, geo(TRACKS.southgarda));
+    await engine.setEnabled(true);
+    assert.equal(fetchedRels.length, 0, 'setEnabled before first update must not eagerly decode all engine families');
+
+    const R = { cars: [{ id: 0, x: 0, y: 0, z: 0, v: 20, vLon: 20, in: { thr: 0.5, brk: 0 } }], trucks: [] };
+    engine.update(R, { id: 'kart', vmax: 80 }, null, 'racing', 0, 1, 0.016);
+    await new Promise(r => setTimeout(r, 15));
+    assert.deepEqual(fetchedRels, ['kart/off.wav', 'kart/on.wav'], 'only active kart WAVs should load initially');
+    assert.equal(decodedCount, 2, 'only 2 WAVs decoded for kart');
+    assert.deepEqual(engine.getDebugState().loadedBanks, ['kart']);
+
+    engine.update(R, { id: 'gp', vmax: 320 }, null, 'racing', 0, 1, 0.016);
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(fetchedRels.includes('gp_f1/off.wav') && fetchedRels.includes('gp_f1/on.wav'), 'switching tier must lazily decode gp_f1');
+    assert.deepEqual(engine.getDebugState().loadedBanks, ['kart', 'gp', 'indy']);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.__REDLINE_ENGINE_BANKS__ = prevBanks;
+  }
+}
+
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

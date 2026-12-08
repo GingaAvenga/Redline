@@ -17,6 +17,7 @@ import {
   planBarrierBoards,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
+import { createHudOverlay } from '../js/render-hud.js';
 import { TRACKS } from '../js/tracks.js';
 
 function makeMockCtx(calls) {
@@ -368,6 +369,7 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   }
   assert.ok(renderSrc.includes('evalWheelFx('), 'renderer must gate tire FX through evalWheelFx');
   assert.ok(renderSrc.includes('1 - Math.exp(-rate * dt)'), 'renderer must scale FX emission probability by dt');
+  assert.ok(renderSrc.includes('lastShExtent') && renderSrc.includes('lastCamHalfW'), 'renderer must guard redundant projection matrix updates');
   const fxSrc = fs.readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8');
   assert.ok(fxSrc.includes('new THREE.InstancedMesh(geo, mat, maxCount)'), 'render-fx must use pooled InstancedMesh');
   assert.ok(fxSrc.includes('aInstAlpha') && fxSrc.includes('diffuseColor.a *= vInstAlpha;'), 'render-fx must use per-instance alpha attribute');
@@ -401,6 +403,56 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   const sustained = evalWheelFx(fzNom * 1.1, mass, false, false, mass * 20, 0.05, 0.016);
   assert.equal(sustained.mark, true, 'sustained high lateral slip must emit skidmark');
   assert.ok(sustained.smokeRate > 10, 'sustained high lateral slip must emit smoke');
+}
+
+// 9. HUD overlay offscreen minimap cache & label width cache
+{
+  const hgCalls = [];
+  const offCalls = [];
+  const hg = makeMockCtx(hgCalls);
+  let measureCalls = 0;
+  hg.measureText = txt => { measureCalls++; return { width: String(txt).length * 6 }; };
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return { width: 0, height: 0, getContext: () => makeMockCtx(offCalls) };
+    },
+  };
+  try {
+    const G = geo(TRACKS.southgarda);
+    const cam = { zoom: 2.0, targetId: 0 };
+    const st = { G, W: 1280, H: 720, dpr: 1, cx0: 0, cy0: 0, scale: 1, cam, camMode: 'iso', elevation: 0.7, showAcousticOverlay: false, audioDbg: null, flashT: 0 };
+    const overlay = createHudOverlay(hg, {
+      toWorld: (x, y) => ({ x, y: 0, z: y }),
+      carWorldPose: c => ({ x: c.x, y: c.y, a: 0 }),
+      projectTo2D: (x, y, z) => ({ x: 640 + x * 4, y: 360 + z * 4, vis: true }),
+      getState: () => st,
+    });
+    const R = {
+      L: 2.0,
+      sc: 0,
+      cars: [
+        { id: 0, me: true, p: 0.2, s: 10, d: 0, x: 0, y: 0, c1: '#e3261b', c2: '#fff', num: 1, out: false, pitT: 0, pitDur: 0 },
+        { id: 1, me: false, p: 0.1, s: 5, d: 2, x: 5, y: 0, c1: '#35c27a', c2: '#fff', num: 2, out: false, pitT: 0, pitDur: 0 },
+      ],
+    };
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    const offLinesFrame1 = offCalls.filter(c => c.op === 'lineTo').length;
+    const drawImgFrame1 = hgCalls.filter(c => c.op === 'drawImage').length;
+    const measFrame1 = measureCalls;
+    assert.ok(offLinesFrame1 >= G.N - 1, `expected minimap circuit cached on offscreen canvas (${offLinesFrame1} vs ${G.N})`);
+    assert.equal(drawImgFrame1, 1, 'minimap should blit cached offscreen background');
+    assert.equal(measFrame1, 2, 'frame 1 should measure both visible car labels');
+
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    assert.equal(offCalls.filter(c => c.op === 'lineTo').length, offLinesFrame1, 'unchanged G/size must not redraw minimap circuit');
+    assert.equal(hgCalls.filter(c => c.op === 'drawImage').length, 3, 'subsequent frames should keep blitting cached minimap');
+    assert.equal(measureCalls, measFrame1, 'repeated frames must reuse cached label widths without measureText');
+  } finally {
+    globalThis.document = prevDoc;
+  }
 }
 
 console.log('render-env-test: all assertions passed');

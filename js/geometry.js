@@ -536,43 +536,69 @@ export function geo(t) {
   return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
-const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
-export const idx = (G, s) => seg(G, s)[0];
+export function idx(G, s) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  return Math.floor(ss / G.ds) % G.N;
+}
 export function lineAt(G, s) {
   const ss = ((s % G.L) + G.L) % G.L;
-  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
-  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+  const u = ss / G.ds, fl = Math.floor(u), i = fl % G.N, j = i + 1 === G.N ? 0 : i + 1;
+  return G.line[i] + (G.line[j] - G.line[i]) * (u - fl);
 }
-export function pose(G, s, d) {
-  const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
-  return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
+export function pose(G, s, d, out = null) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, fl = Math.floor(u), i = fl % G.N, j = i + 1 === G.N ? 0 : i + 1, f = u - fl;
+  const a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
+  const x = G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d;
+  const y = G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d;
+  if (out) { out.x = x; out.y = y; out.a = a; return out; }
+  return { x, y, a };
 }
 
-export function project(G, x, y, hintIdx = -1) {
+export function project(G, x, y, hintIdx = -1, out = null) {
   const { N, cx, cy, ang, ds, L, hw } = G;
   let bestI = 0, bestT = 0, bestDist2 = Infinity;
-  const checkSeg = i => {
-    const j = (i + 1) % N;
-    const dx = cx[j] - cx[i], dy = cy[j] - cy[i];
-    const len2 = dx * dx + dy * dy;
-    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cx[i]) * dx + (y - cy[i]) * dy) / len2)) : 0;
-    const qx = cx[i] + dx * t, qy = cy[i] + dy * t;
-    const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
-    if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
-  };
   if (hintIdx >= 0) {
-    for (let k = -16; k <= 16; k++) checkSeg(((hintIdx + k) % N + N) % N);
+    const h = hintIdx < N ? hintIdx : (hintIdx % N);
+    const fast = N > 16;
+    for (let k = -16; k <= 16; k++) {
+      let i = h + k;
+      if (fast) { if (i < 0) i += N; else if (i >= N) i -= N; }
+      else i = ((i % N) + N) % N;
+      const j = i + 1 === N ? 0 : i + 1;
+      const cxi = cx[i], cyi = cy[i];
+      const dx = cx[j] - cxi, dy = cy[j] - cyi;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cxi) * dx + (y - cyi) * dy) / len2)) : 0;
+      const qx = cxi + dx * t, qy = cyi + dy * t;
+      const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+      if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+    }
   }
   if (hintIdx < 0 || bestDist2 > (hw * 4) ** 2) {
-    for (let i = 0; i < N; i++) checkSeg(i);
+    for (let i = 0; i < N; i++) {
+      const j = i + 1 === N ? 0 : i + 1;
+      const cxi = cx[i], cyi = cy[i];
+      const dx = cx[j] - cxi, dy = cy[j] - cyi;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cxi) * dx + (y - cyi) * dy) / len2)) : 0;
+      const qx = cxi + dx * t, qy = cyi + dy * t;
+      const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+      if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+    }
   }
-  const j = (bestI + 1) % N;
+  const j = bestI + 1 === N ? 0 : bestI + 1;
   const qx = cx[bestI] + (cx[j] - cx[bestI]) * bestT;
   const qy = cy[bestI] + (cy[j] - cy[bestI]) * bestT;
   const a = ang[bestI] + wrapA(ang[j] - ang[bestI]) * bestT;
   const nx = -Math.sin(a), ny = Math.cos(a);
   const d = (x - qx) * nx + (y - qy) * ny;
   const s = ((bestI + bestT) * ds) % L;
+  if (out) {
+    out.segIdx = bestI; out.s = s; out.d = d; out.heading = a;
+    out.nx = nx; out.ny = ny; out.dist2 = bestDist2;
+    return out;
+  }
   return { segIdx: bestI, s, d, heading: a, nx, ny, dist2: bestDist2 };
 }
 

@@ -624,26 +624,34 @@ export function findFallbackGrandstand(G, clearance, overlapsBuilding) {
   return null;
 }
 
-export function evalWheelFx(fz, mass, locked, spinning, slipP, prevSlipT, dt) {
+export function evalWheelFx(fz, mass, locked, spinning, slipP, prevSlipT, dt, out = null) {
+  const r = out || { slipT: 0, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
   const fzNom = mass * 9.81 * 0.25;
   const pSmokeThresh = mass * 12.0;
   const pMarkThresh = mass * 18.0;
   if (fz < fzNom * 0.18) {
-    return { slipT: Math.max(0, prevSlipT - dt * 4.0), mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
+    r.slipT = Math.max(0, prevSlipT - dt * 4.0);
+    r.mark = false; r.smokeRate = 0; r.smokeScale = 0; r.smokeAlpha = 0; r.color = 0xebedf0;
+    return r;
   }
   const slipT = slipP > pSmokeThresh ? Math.min(1, prevSlipT + dt) : Math.max(0, prevSlipT - dt * 4.0);
+  r.slipT = slipT;
   if (locked) {
-    return { slipT, mark: true, smokeRate: 28 * Math.min(1.4, fz / fzNom), smokeScale: 0.16, smokeAlpha: 0.5, color: 0xf2f4f7 };
+    r.mark = true; r.smokeRate = 28 * Math.min(1.4, fz / fzNom); r.smokeScale = 0.16; r.smokeAlpha = 0.5; r.color = 0xf2f4f7;
+    return r;
   }
   if (spinning && slipP > pSmokeThresh * 0.7) {
     const spinInt = Math.min(1, slipP / (mass * 30));
-    return { slipT, mark: slipP > pSmokeThresh, smokeRate: 14 + 22 * spinInt, smokeScale: 0.12 + 0.08 * spinInt, smokeAlpha: 0.45 + 0.15 * spinInt, color: 0xebedf0 };
+    r.mark = slipP > pSmokeThresh; r.smokeRate = 14 + 22 * spinInt; r.smokeScale = 0.12 + 0.08 * spinInt; r.smokeAlpha = 0.45 + 0.15 * spinInt; r.color = 0xebedf0;
+    return r;
   }
   if (slipP > pSmokeThresh && slipT >= 0.06) {
     const slipInt = Math.min(1, (slipP - pSmokeThresh) / (mass * 35));
-    return { slipT, mark: slipP > pMarkThresh, smokeRate: 10 + 24 * slipInt, smokeScale: 0.12 + 0.08 * slipInt, smokeAlpha: 0.45 + 0.15 * slipInt, color: 0xebedf0 };
+    r.mark = slipP > pMarkThresh; r.smokeRate = 10 + 24 * slipInt; r.smokeScale = 0.12 + 0.08 * slipInt; r.smokeAlpha = 0.45 + 0.15 * slipInt; r.color = 0xebedf0;
+    return r;
   }
-  return { slipT, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
+  r.mark = false; r.smokeRate = 0; r.smokeScale = 0; r.smokeAlpha = 0; r.color = 0xebedf0;
+  return r;
 }
 
 export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, isOval, isStreet, overlapsBuilding }) {

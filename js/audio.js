@@ -14,8 +14,11 @@ export function createAudioEngine() {
   let ambBed = null;
   let workletReady = false;
   let workletLoading = false;
-  let banksLoading = false;
-  let banksLoaded = false;
+  let activeTierId = null;
+  let manifestCache = null;
+  let manifestPromise = null;
+  const familyPromises = new Map();
+  const attemptedFamilies = new Set();
   let enabled = false;
   let debugRays = false;
   let volume = 0.7;
@@ -56,29 +59,55 @@ export function createAudioEngine() {
     return null;
   }
 
-  async function loadBuiltInBanks() {
-    if (!ctx || banksLoading || banksLoaded) return;
-    banksLoading = true;
-    try {
-      const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
-      let manifest = embedded?.manifest || null;
-      if (!manifest && typeof fetch === 'function') {
-        const res = await fetch('./assets/audio/manifest.json');
-        if (!res.ok) return;
-        manifest = await res.json();
+  async function getManifest() {
+    if (manifestCache) return manifestCache;
+    if (manifestPromise) return manifestPromise;
+    manifestPromise = (async () => {
+      try {
+        const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
+        let manifest = embedded?.manifest || null;
+        if (!manifest && typeof fetch === 'function') {
+          const res = await fetch('./assets/audio/manifest.json');
+          if (!res?.ok) return null;
+          manifest = await res.json();
+        }
+        if (manifest?.families) manifestCache = manifest;
+        return manifestCache;
+      } catch {
+        return null;
+      } finally {
+        manifestPromise = null;
       }
-      if (!manifest?.families) return;
+    })();
+    return manifestPromise;
+  }
 
-      const getWavBytes = async rel => {
-        if (embedded?.getWavBuffer) return await embedded.getWavBuffer(rel);
-        const r = await fetch(`./assets/audio/${rel}`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return await r.arrayBuffer();
-      };
+  function findFamilyForTier(manifest, tierId) {
+    if (!manifest?.families || !tierId) return null;
+    if (manifest.tiers && manifest.tiers[tierId] && manifest.families[manifest.tiers[tierId]]) {
+      return [manifest.tiers[tierId], manifest.families[manifest.tiers[tierId]]];
+    }
+    for (const [famId, fam] of Object.entries(manifest.families)) {
+      if (Array.isArray(fam?.tiers) && fam.tiers.includes(tierId)) return [famId, fam];
+    }
+    return null;
+  }
 
-      const families = Object.values(manifest.families);
-      await Promise.all(families.map(async fam => {
-        if (!Array.isArray(fam?.zones) || !Array.isArray(fam?.tiers)) return;
+  async function ensureFamilyLoaded(famId, fam) {
+    if (!ctx || !famId || !fam || !Array.isArray(fam.zones) || !Array.isArray(fam.tiers)) return false;
+    if (attemptedFamilies.has(famId)) return false;
+    if (familyPromises.has(famId)) return familyPromises.get(famId);
+
+    const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
+    const getWavBytes = async rel => {
+      if (embedded?.getWavBuffer) return await embedded.getWavBuffer(rel);
+      const r = await fetch(`./assets/audio/${rel}`);
+      if (!r?.ok) throw new Error(`HTTP ${r?.status}`);
+      return await r.arrayBuffer();
+    };
+
+    const p = (async () => {
+      try {
         const decodedZones = await Promise.all(fam.zones.map(async z => {
           const [offAb, onAb] = await Promise.all([getWavBytes(z.off), getWavBytes(z.on)]);
           const [offLoad, onLoad] = await Promise.all([
@@ -88,13 +117,26 @@ export function createAudioEngine() {
           return { rpm: z.rpm, offLoad, onLoad };
         }));
         for (const tierId of fam.tiers) loadEngineBank(tierId, { zones: decodedZones });
-      }));
-      banksLoaded = true;
-    } catch {
-      // Missing WAVs or offline unbundled file:// keeps CombustionProcessor active
-    } finally {
-      banksLoading = false;
-    }
+        attemptedFamilies.add(famId);
+        return true;
+      } catch {
+        // Missing WAVs or offline unbundled file:// keeps CombustionProcessor active without retrying per frame
+        attemptedFamilies.add(famId);
+        return false;
+      } finally {
+        familyPromises.delete(famId);
+      }
+    })();
+    familyPromises.set(famId, p);
+    return p;
+  }
+
+  async function ensureBankForTier(tierId) {
+    if (!ctx || !tierId || customBanks.has(tierId)) return;
+    const manifest = await getManifest();
+    const match = findFamilyForTier(manifest, tierId);
+    if (!match) return;
+    await ensureFamilyLoaded(match[0], match[1]);
   }
 
   function connectOptionalBridge() {
@@ -195,7 +237,7 @@ export function createAudioEngine() {
           workletLoading = false;
         }
       }
-      loadBuiltInBanks();
+      if (activeTierId) ensureBankForTier(activeTierId);
       connectOptionalBridge();
     }
     if (ctx.state === 'suspended' && enabled) {
@@ -690,6 +732,10 @@ export function createAudioEngine() {
     const gridRev = phase === 'lights' ? clamp((lightT || 0) / 3.2, 0.05, 0.95) : 0;
 
     const audioActive = !!(enabled && ctx && ctx.state === 'running');
+    if (tier.id) {
+      activeTierId = tier.id;
+      if (ctx && enabled && !customBanks.has(tier.id)) ensureBankForTier(tier.id);
+    }
     if (!audioActive && !debugRays) {
       lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: lastDebug.focusDrivetrain, reverbMix: lastDebug.reverbMix, loadedBanks: Array.from(customBanks.keys()), rays: [] };
       return;

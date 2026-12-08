@@ -5,44 +5,88 @@ import { drawCarDot, rr, ell } from './render-art.js';
 export function createHudOverlay(hg, view) {
   const { toWorld, carWorldPose, projectTo2D } = view;
   let miniRect = null;
+  let miniCanvas = null, miniG = null, miniMw = 0, miniMh = 0, miniDpr = 0;
+  const _dots = [];
+  const _miniRectObj = { x: 0, y: 0, w: 0, h: 0, mk: 0, mox: 0, moy: 0, dots: _dots };
+  const _sorted = [];
+  const _rankOf = new Map();
+  const _placed = [];
+  const _labelWCache = new Map();
+  let _cmpTargetId = 0;
+  const cmpDot = (a, b) => (a.me - b.me) || (a.id === _cmpTargetId ? 1 : 0);
+  const cmpRank = (a, b) => (a.out - b.out) || (b.p - a.p);
+
+  function fillSorted(cars, cmp) {
+    _sorted.length = cars.length;
+    for (let i = 0; i < cars.length; i++) _sorted[i] = cars[i];
+    _sorted.sort(cmp);
+    return _sorted;
+  }
+
+  function strokeStaticMinimap(ctx, G, ox, oy, mw, mh, mk, mox, moy) {
+    ctx.fillStyle = 'rgba(15,18,22,.78)';
+    ctx.strokeStyle = 'rgba(255,255,255,.18)';
+    ctx.lineWidth = 1;
+    rr(ctx, ox, oy, mw, mh, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Circuit loop
+    ctx.strokeStyle = 'rgba(220,226,234,.62)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < G.N; i++) {
+      const px = G.cx[i] * mk + mox, py = G.cy[i] * mk + moy;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    // Start tick
+    const s0 = pose(G, 0, 0);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(s0.x * mk + mox - Math.sin(s0.a) * 4, s0.y * mk + moy + Math.cos(s0.a) * 4);
+    ctx.lineTo(s0.x * mk + mox + Math.sin(s0.a) * 4, s0.y * mk + moy - Math.cos(s0.a) * 4);
+    ctx.stroke();
+  }
+
+  function getMinimapBg(G, mw, mh, dpr, mk, moxLocal, moyLocal) {
+    if (miniCanvas && miniG === G && miniMw === mw && miniMh === mh && miniDpr === dpr) return miniCanvas;
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    if (!miniCanvas) miniCanvas = document.createElement('canvas');
+    const pad = 2;
+    miniCanvas.width = Math.max(1, Math.round((mw + pad * 2) * dpr));
+    miniCanvas.height = Math.max(1, Math.round((mh + pad * 2) * dpr));
+    const mg = miniCanvas.getContext('2d');
+    if (!mg) return null;
+    mg.setTransform(dpr, 0, 0, dpr, pad * dpr, pad * dpr);
+    mg.clearRect(-pad, -pad, mw + pad * 2, mh + pad * 2);
+    strokeStaticMinimap(mg, G, 0, 0, mw, mh, mk, moxLocal, moyLocal);
+    miniG = G; miniMw = mw; miniMh = mh; miniDpr = dpr;
+    return miniCanvas;
+  }
 
   function drawMinimap(R, targetX, targetZ, halfW, halfH, st) {
-    const { G, W, H, cx0, cy0, scale, cam, camMode, elevation: ELEVATION } = st;
+    const { G, W, H, dpr, cx0, cy0, scale, cam, camMode, elevation: ELEVATION } = st;
     const mw = Math.min(170, Math.round(W * 0.26));
     const mh = Math.round(mw * 115 / 170);
     const mx0 = 12, my0 = H - mh - 12;
     const [bx0, by0, bx1, by1] = G.bounds;
     const mk = Math.min((mw - 16) / Math.max(1, bx1 - bx0), (mh - 16) / Math.max(1, by1 - by0));
-    const mox = mx0 + (mw - (bx1 - bx0) * mk) / 2 - bx0 * mk;
-    const moy = my0 + (mh - (by1 - by0) * mk) / 2 - by0 * mk;
+    const moxLocal = (mw - (bx1 - bx0) * mk) / 2 - bx0 * mk;
+    const moyLocal = (mh - (by1 - by0) * mk) / 2 - by0 * mk;
+    const mox = mx0 + moxLocal;
+    const moy = my0 + moyLocal;
 
     hg.save();
-    hg.fillStyle = 'rgba(15,18,22,.78)';
-    hg.strokeStyle = 'rgba(255,255,255,.18)';
-    hg.lineWidth = 1;
-    rr(hg, mx0, my0, mw, mh, 8);
-    hg.fill();
-    hg.stroke();
-
-    // Circuit loop
-    hg.strokeStyle = 'rgba(220,226,234,.62)';
-    hg.lineWidth = 2;
-    hg.beginPath();
-    for (let i = 0; i < G.N; i++) {
-      const px = G.cx[i] * mk + mox, py = G.cy[i] * mk + moy;
-      i ? hg.lineTo(px, py) : hg.moveTo(px, py);
+    const bg = getMinimapBg(G, mw, mh, dpr || 1, mk, moxLocal, moyLocal);
+    if (bg) {
+      hg.drawImage(bg, mx0 - 2, my0 - 2, mw + 4, mh + 4);
+    } else {
+      strokeStaticMinimap(hg, G, mx0, my0, mw, mh, mk, mox, moy);
     }
-    hg.closePath();
-    hg.stroke();
-
-    // Start tick
-    const s0 = pose(G, 0, 0);
-    hg.strokeStyle = '#ffffff';
-    hg.lineWidth = 1.5;
-    hg.beginPath();
-    hg.moveTo(s0.x * mk + mox - Math.sin(s0.a) * 4, s0.y * mk + moy + Math.cos(s0.a) * 4);
-    hg.lineTo(s0.x * mk + mox + Math.sin(s0.a) * 4, s0.y * mk + moy - Math.cos(s0.a) * 4);
-    hg.stroke();
 
     // Camera viewport footprint box
     const camMX = targetX / scale + cx0, camMY = targetZ / scale + cy0;
@@ -60,12 +104,16 @@ export function createHudOverlay(hg, view) {
     }
 
     // Car dots
-    const dots = [];
-    const sorted = [...R.cars].sort((a, b) => (a.me - b.me) || (a.id === cam.targetId ? 1 : 0));
-    for (const c of sorted) {
+    _cmpTargetId = cam.targetId;
+    const sorted = fillSorted(R.cars, cmpDot);
+    _dots.length = sorted.length;
+    for (let i = 0; i < sorted.length; i++) {
+      const c = sorted[i];
       const wq = carWorldPose(c);
       const dx = wq.x * mk + mox, dy = wq.y * mk + moy;
-      dots.push({ id: c.id, x: dx, y: dy });
+      let dot = _dots[i];
+      if (!dot) { dot = { id: c.id, x: dx, y: dy }; _dots[i] = dot; }
+      else { dot.id = c.id; dot.x = dx; dot.y = dy; }
       const rad = c.me ? 3.5 : 2.3;
       hg.fillStyle = c.c1 || '#fff';
       ell(hg, dx, dy, rad, rad);
@@ -76,24 +124,27 @@ export function createHudOverlay(hg, view) {
         hg.stroke();
       }
     }
-    miniRect = { x: mx0, y: my0, w: mw, h: mh, mk, mox, moy, dots };
+    _miniRectObj.x = mx0; _miniRectObj.y = my0; _miniRectObj.w = mw; _miniRectObj.h = mh;
+    _miniRectObj.mk = mk; _miniRectObj.mox = mox; _miniRectObj.moy = moy;
+    miniRect = _miniRectObj;
     hg.restore();
   }
 
   function drawPositionTags(R, tgt, st) {
     const { W, H, scale, cam } = st;
-    const ranked = [...R.cars].sort((a, b) => (a.out - b.out) || (b.p - a.p));
-    const rankOf = new Map();
-    ranked.forEach((c, i) => rankOf.set(c.id, i + 1));
+    const ranked = fillSorted(R.cars, cmpRank);
+    _rankOf.clear();
+    for (let i = 0; i < ranked.length; i++) _rankOf.set(ranked[i].id, i + 1);
     const refCar = tgt || R.cars.find(c => c.me) || R.cars[0];
     const refPos = carWorldPose(refCar);
-    const placed = [];
+    let placedN = 0;
 
     hg.save();
     hg.font = '700 10px "Titillium Web",sans-serif';
     hg.textAlign = 'center';
     hg.textBaseline = 'middle';
-    for (const c of ranked) {
+    for (let i = 0; i < ranked.length; i++) {
+      const c = ranked[i];
       if (c.out && !c.me && c.id !== cam.targetId) continue;
       const wq = carWorldPose(c);
       const dist = Math.hypot(wq.x - refPos.x, wq.y - refPos.y);
@@ -102,12 +153,22 @@ export function createHudOverlay(hg, view) {
       const sp = projectTo2D(w.x, w.y + Math.max(0.25, (R.L || 4.8) * scale * 0.45), w.z);
       if (!sp.vis || sp.x < 24 || sp.x > W - 24 || sp.y < 18 || sp.y > H - 18) continue;
       let sy = sp.y - 16;
-      const label = c.me ? `P${rankOf.get(c.id)} · YOU` : `P${rankOf.get(c.id)}`;
-      const pw = hg.measureText(label).width + 10, ph = 16;
-      for (const b of placed) {
+      const rank = _rankOf.get(c.id);
+      const label = c.me ? `P${rank} · YOU` : `P${rank}`;
+      let pw = _labelWCache.get(label);
+      if (pw === undefined) {
+        pw = hg.measureText(label).width + 10;
+        if (_labelWCache.size < 64) _labelWCache.set(label, pw);
+      }
+      const ph = 16;
+      for (let bi = 0; bi < placedN; bi++) {
+        const b = _placed[bi];
         if (Math.abs(sp.x - b.x) < (pw + b.w) / 2 + 2 && Math.abs(sy - b.y) < ph + 2) sy = b.y - ph - 3;
       }
-      placed.push({ x: sp.x, y: sy, w: pw });
+      let pSlot = _placed[placedN];
+      if (!pSlot) { pSlot = { x: sp.x, y: sy, w: pw }; _placed[placedN] = pSlot; }
+      else { pSlot.x = sp.x; pSlot.y = sy; pSlot.w = pw; }
+      placedN++;
       hg.fillStyle = c.me ? 'rgba(20,24,30,.88)' : 'rgba(15,18,22,.74)';
       hg.strokeStyle = c.me ? '#ffffff' : (c.id === cam.targetId ? '#f5c518' : 'rgba(255,255,255,.22)');
       hg.lineWidth = 1;
@@ -141,17 +202,18 @@ export function createHudOverlay(hg, view) {
     if (R && G) {
       // Overview LOD dots when cars are tiny on huge tracks
       if (useDotAssist) {
-        const sorted = [...R.cars].sort((a, b) => (a.me - b.me) || (a.id === cam.targetId ? 1 : 0));
-        for (const c of sorted) {
+        _cmpTargetId = cam.targetId;
+        const sorted = fillSorted(R.cars, cmpDot);
+        for (let i = 0; i < sorted.length; i++) {
+          const c = sorted[i];
           const wq = carWorldPose(c);
           const w = toWorld(wq.x, wq.y, c.s, c.d);
           const sp = projectTo2D(w.x, w.y + 0.2, w.z);
           if (!sp.vis) continue;
-          hg.save();
-          if (c.ghost) hg.globalAlpha = 0.45;
-          if (c.out) hg.globalAlpha = c.rec === 'done' ? 0.5 : 0.8;
+          const dim = c.ghost || c.out;
+          if (dim) hg.globalAlpha = c.out ? (c.rec === 'done' ? 0.5 : 0.8) : 0.45;
           drawCarDot(hg, sp.x, sp.y, 6.2, c.c1, c.c2, c.num, c.me, c.id === cam.targetId);
-          hg.restore();
+          if (dim) hg.globalAlpha = 1;
         }
       } else {
         for (const c of R.cars) {

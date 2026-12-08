@@ -91,6 +91,15 @@ const _arbSign = new Float64Array(4);
 const _fzFallback = new Float64Array(4);
 const _fzEff = new Float64Array(4);
 const _driveSplit = new Float64Array(4);
+const _det = new Uint8Array(4);
+
+function axleShare(a, b) {
+  const s = _fzEff[a] + _fzEff[b];
+  if (s <= 1) return 0.5;
+  if (_fzEff[a] <= 0) return 0;
+  if (_fzEff[b] <= 0) return 1;
+  return 0.08 * 0.5 + 0.92 * (_fzEff[a] / s);
+}
 
 export function stepVehicle(c, spec, h, env = {}) {
   // Default 6-DOF & damage fields for backwards compatibility
@@ -226,16 +235,12 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (!c.wheelSpin) c.wheelSpin = [false, false, false, false];
   if (!c.slipPower) c.slipPower = [0, 0, 0, 0];
 
+  const cdmg = c.cornerDmg;
   for (let i = 0; i < 4; i++) {
-    _fzEff[i] = c.cornerDmg?.[i]?.detached ? 0 : Math.max(0, fzW[i]);
+    const d0 = cdmg && cdmg[i]?.detached ? 1 : 0;
+    _det[i] = d0;
+    _fzEff[i] = d0 ? 0 : Math.max(0, fzW[i]);
   }
-  const axleShare = (a, b) => {
-    const s = _fzEff[a] + _fzEff[b];
-    if (s <= 1) return 0.5;
-    if (_fzEff[a] <= 0) return 0;
-    if (_fzEff[b] <= 0) return 1;
-    return 0.08 * 0.5 + 0.92 * (_fzEff[a] / s);
-  };
   const fShare = spec.driveBias > 0 ? axleShare(0, 1) : 0.5;
   const rShare = axleShare(2, 3);
   _driveSplit[0] = spec.driveBias * fShare;
@@ -256,10 +261,10 @@ export function stepVehicle(c, spec, h, env = {}) {
   _sat[0] = 0; _sat[1] = 0; _sat[2] = 0; _sat[3] = 0;
 
   for (let i = 0; i < 4; i++) {
-    const dmg = c.cornerDmg?.[i];
+    const dmg = cdmg?.[i];
     const fz_i = _fzEff[i];
     sumFzW += fz_i;
-    if (dmg?.detached && Math.abs(vLon) > 0.2) {
+    if (_det[i] && Math.abs(vLon) > 0.2) {
       const scrapeF = -0.35 * m * GRAV * 0.25 * Math.sign(vLon);
       FxTotal += scrapeF;
       Mz += -_ly[i] * scrapeF;
@@ -392,6 +397,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   _fStat[0] = fStatF; _fStat[1] = fStatF; _fStat[2] = fStatR; _fStat[3] = fStatR;
   const kerbOff = env.surface === 'kerb' ? 0.015 * Math.sin((c.x + c.y) * 3.5) : 0;
   const hs = h * 0.25;
+  const rateDampExp = Math.exp(-0.4 * hs);
   let groundedWheels = 0;
   let scrapeDragSum = 0, scrapeMzSum = 0;
   const roofH = spec.openWheel ? 0.52 : 0.72;
@@ -419,7 +425,7 @@ export function stepVehicle(c, spec, h, env = {}) {
         const comp = Math.max(0, spec.rideH - _zCorner[i]);
         c.comp[i] = comp;
         let fz = 0;
-        if (c.cornerDmg?.[i]?.detached) {
+        if (_det[i]) {
           c.bottomImp = Math.max(c.bottomImp, 0.8);
         } else if (_zCorner[i] <= spec.rideH) {
           groundedWheels++;
@@ -436,7 +442,7 @@ export function stepVehicle(c, spec, h, env = {}) {
           fz += Math.min(m * GRAV * 1.8, pen * spec.bumpK * 4.0 + Math.max(0, -_vzCorner[i]) * spec.cSusp * 1.5);
           if (-_vzCorner[i] > 0.45) c.bottomImp = Math.max(c.bottomImp, -_vzCorner[i]);
         }
-        c.fz[i] = c.cornerDmg?.[i]?.detached ? 0 : fz;
+        c.fz[i] = _det[i] ? 0 : fz;
         sumFz += fz;
         // Positive fz at front (_lx > 0) pitches nose UP (+pitch); at left (_ly > 0) rolls right-side DOWN (+roll)
         sumPitchM += fz * _lx[i];
@@ -478,7 +484,7 @@ export function stepVehicle(c, spec, h, env = {}) {
       const digSign = -Math.sign(vLat);
       const leadStart = vLat > 0 ? 0 : 1;
       for (let i = leadStart; i < 4; i += 2) {
-        if (c.cornerDmg?.[i]?.detached) continue;
+        if (_det[i]) continue;
         if (_zCorner[i] > spec.rideH + 0.05) continue;
         const wSurf = c.wheelSurf[i];
         const digK = wSurf === 'gravel' ? 1.35 : (wSurf === 'dirt' ? 0.95 : (wSurf === 'grass' ? 0.75 : 0));
@@ -534,8 +540,8 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.z += maxFloorPen * 0.5;
       c.vz = Math.max(0, c.vz * -0.18);
     }
-    c.pitchRate = (c.pitchRate + pitchAcc * hs) * Math.exp(-0.4 * hs);
-    c.rollRate = (c.rollRate + rollAcc * hs) * Math.exp(-0.4 * hs);
+    c.pitchRate = (c.pitchRate + pitchAcc * hs) * rateDampExp;
+    c.rollRate = (c.rollRate + rollAcc * hs) * rateDampExp;
     c.pitch += c.pitchRate * hs;
     c.roll += c.rollRate * hs;
     if (c.pitch > Math.PI) c.pitch -= Math.PI * 2;
@@ -545,7 +551,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     if (hardLand || (landed && sub === 3)) {
       const sinP2 = Math.sin(c.pitch), sinR2 = Math.sin(c.roll);
       for (let i = 0; i < 4; i++) {
-        if (c.cornerDmg?.[i]?.detached) continue;
+        if (_det[i]) continue;
         const groundZ_i = wheelZ ? (wheelZ[i] || 0) : kerbOff;
         const zC = spec.rideH + c.z + _lx[i] * sinP2 + _ly[i] * sinR2 - groundZ_i;
         const fL = _fStat[i] + (spec.rideH - zC) * spec.kSusp;

@@ -189,18 +189,21 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const capAt = k => {
     const j = (i0 + k) % G.N;
     const dist = k * G.ds;
+    const refJ = refLine[j];
     const laneD = holdDist > 0
-      ? (dist <= holdDist ? planTgt : refLine[j] + (planTgt - refLine[j]) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
-      : refLine[j] + (c.d - refLine[j]) * Math.max(0, 1 - dist / (R.L * 10));
-    const off = Math.abs(laneD - refLine[j]);
-    let kEff = R.kLocal[j];
+      ? (dist <= holdDist ? planTgt : refJ + (planTgt - refJ) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
+      : refJ + (c.d - refJ) * Math.max(0, 1 - dist / (R.L * 10));
+    const off = Math.abs(laneD - refJ);
+    const kLoc = R.kLocal[j];
+    let kEff = kLoc;
     const kc = R.kCenter[j];
-    if (off > 0.25 && R.kLocal[j] > 1e-4) {
+    if (off > 0.25 && kLoc > 1e-4) {
       const kOff = Math.abs(kc) / Math.max(0.35, 1 - kc * laneD);
-      kEff = Math.max(R.kLocal[j], R.kLocal[j] + (kOff - R.kLocal[j]) * Math.min(1, off / G.hw));
+      kEff = Math.max(kLoc, kLoc + (kOff - kLoc) * Math.min(1, off / G.hw));
     }
     lastKEff = kEff;
     lastDsStep = G.ds * clamp(1 - kc * laneD, 0.4, 1.6);
+    if (Math.abs(kEff) < 1e-6 && R.lockLim[j] > 0) return Infinity;
     const marbles = kEff > 0.004 ? 1 - 0.04 * Math.min(1, off / G.hw) : 1;
     const cosB = cosBank[j], sinB = sinBank[j];
     const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);

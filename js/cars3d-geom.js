@@ -449,6 +449,15 @@ export function mergeStaticMeshes(root, opts = {}) {
   }
   walk(root, null, ident);
 
+  const removeChild = (parent, child) => {
+    if (!parent) return;
+    if (typeof parent.remove === 'function') parent.remove(child);
+    else if (parent.children) {
+      const idx = parent.children.indexOf(child);
+      if (idx >= 0) parent.children.splice(idx, 1);
+    }
+  };
+
   for (const [material, byFlag] of buckets) {
     for (const list of byFlag.values()) {
       if (list.length < 2) continue;
@@ -460,7 +469,7 @@ export function mergeStaticMeshes(root, opts = {}) {
       if (first.renderOrder) merged.renderOrder = first.renderOrder;
       for (let i = 0; i < list.length; i++) {
         const { mesh: m, parent } = list[i];
-        if (parent) parent.remove(m);
+        removeChild(parent, m);
         if (m.geometry && !m.geometry.userData?.shared) m.geometry.dispose();
       }
       root.add(merged);
@@ -474,7 +483,7 @@ export function mergeStaticMeshes(root, opts = {}) {
       prune(c);
       if (c.isObject3D && !c.geometry && !c.isSprite && !c.isLine
         && c.children.length === 0 && !c.name && Object.keys(c.userData || {}).length === 0) {
-        obj.remove(c);
+        removeChild(obj, c);
       }
     }
   };
