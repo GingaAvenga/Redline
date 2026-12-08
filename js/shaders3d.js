@@ -37,6 +37,7 @@ export function createGrassSharedUniforms(scale) {
     uInvScale: { value: 1 / safeScale },
     // xy = ortho focus XZ, z = 1 if ortho (iso/top) else 0 (ground persp), w = ortho effective distance in meters
     uGrassCam: { value: new THREE.Vector4(0, 0, 0, 0) },
+    _shellMeshes: [],
   };
 }
 
@@ -45,6 +46,7 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale) {
   uniforms.uTime.value = Number.isFinite(timeSec) ? timeSec : 0;
   if (!camInfo) return;
   const invScale = 1 / Math.max(1e-4, scale || uniforms.uScale.value || 1);
+  let shellsVisible = true;
   if (camInfo.mode === 'ground') {
     uniforms.uGrassCam.value.set(0, 0, 0, 0);
   } else {
@@ -52,6 +54,11 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale) {
     // so full-circuit overview collapses upper shells cleanly while close zoom shows fuzzy turf.
     const effDistM = (camInfo.halfH || 0) * 1.15 * invScale;
     uniforms.uGrassCam.value.set(camInfo.targetX || 0, camInfo.targetZ || 0, 1, effDistM);
+    shellsVisible = effDistM < 95;
+  }
+  const shells = uniforms._shellMeshes;
+  if (shells) {
+    for (let i = 0; i < shells.length; i++) shells[i].visible = shellsVisible;
   }
 }
 
@@ -119,10 +126,10 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           ? max(uGrassCam.w, length(vGrassWorldPos.xz - uGrassCam.xy) * uInvScale)
           : distance(cameraPosition, vGrassWorldPos) * uInvScale;
         float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
+        ${isBase ? '' : 'if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;'}
         float gMacro = rlFbm2(gMeter * 0.14);
         float gClump = rlFbm2(gMeter * 0.85 + vec2(5.2, 11.8));
         ${isBase ? '' : `
-        if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;
         // Domain-warped, two-angle rotated organic tuft noise (no axis-aligned grid lines)
         vec2 gWarp = vec2(
           rlNoise2(gMeter * 0.90 + vec2(3.1, 7.4)),
@@ -197,6 +204,7 @@ export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, sh
     shellMesh.userData.grassLayer = i;
     group.add(shellMesh);
     meshes.push(shellMesh);
+    if (sharedUniforms?._shellMeshes) sharedUniforms._shellMeshes.push(shellMesh);
   }
 
   // Layer 0: opaque, depth-writing base layer (uShellHeight = 0.0) fills underneath all blade gaps.

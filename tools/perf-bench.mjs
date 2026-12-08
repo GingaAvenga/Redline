@@ -631,9 +631,9 @@ if (want('tracks')) {
     const t0 = performance.now();
     const sceneObj = mods.models3d.buildTrackScene(G, T, toWorld, scale);
     const buildMs = performance.now() - t0;
-    sceneObj.update(1.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 15 });
+    sceneObj.update(1.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 40 * scale });
     const nearSt = countTreeStats(sceneObj.group);
-    sceneObj.update(1.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 90 });
+    sceneObj.update(1.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 120 * scale });
     const farSt = countTreeStats(sceneObj.group);
     console.log(
       `${id.padEnd(11)} | build=${buildMs.toFixed(0).padStart(5)}ms | nearDraws=${String(nearSt.draws).padStart(3)} (inst=${nearSt.instDraws}/${nearSt.instances}, sh=${nearSt.shadowDraws}) | farDraws=${String(farSt.draws).padStart(3)} | farTris=${String(farSt.tris).padStart(7)} | mats=${nearSt.materials}`

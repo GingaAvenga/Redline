@@ -5,7 +5,7 @@ import { pose } from './geometry.js';
 import { themeFor, buildEnvCache, inPoly } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
-import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
+import { setShadow, addBox, makeStdMat, mergeStaticMeshes } from './cars3d-geom.js';
 import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
 import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, computeKerbTapers, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
@@ -337,91 +337,136 @@ function buildPitLane(ctx) {
   const crewBobAmp = Math.max(0.015, 0.08 * scale);
   const pitStalls = [];
 
+  const padInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const accentInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.55, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const padInst = new THREE.InstancedMesh(padGeo, padInstMat, 10);
+  padInst.receiveShadow = true;
+  padInst.renderOrder = 11;
+  const accentInst = accentGeo ? new THREE.InstancedMesh(accentGeo, accentInstMat, 10) : null;
+  if (accentInst) { accentInst.receiveShadow = true; accentInst.renderOrder = 12; }
+
+  const suitInstMat = makeStdMat(0xffffff, 0.7, 0.08);
+  const helmInstMat = makeStdMat(0xffffff, 0.32, 0.2);
+  const crewLegInst = setShadow(new THREE.InstancedMesh(legGeo, crewLegMat, 30));
+  const crewTorsoInst = setShadow(new THREE.InstancedMesh(torsoGeo, suitInstMat, 30));
+  const crewHelmInst = setShadow(new THREE.InstancedMesh(helmetGeo, helmInstMat, 30));
+  const crewVisorInst = new THREE.InstancedMesh(visorGeo, crewVisorMat, 30);
+
+  const standGroup = new THREE.Group();
+  const lolliArmInst = setShadow(new THREE.InstancedMesh(armGeo, standMat, 10));
+  const lolliTrimMat = makeStdMat(0xffffff, 0.4, 0.15);
+  const lolliTrimInst = new THREE.InstancedMesh(trimGeo, lolliTrimMat, 10);
+
+  const dummy = new THREE.Object3D();
+  dummy.rotation.order = 'YXZ';
+  const tmpCol = new THREE.Color();
+  let crewIdx = 0;
+
   for (let slot = 0; slot < 10; slot++) {
     const sStall = G.pit.stalls[slot] ?? art.pitStalls?.[slot] ?? 0;
     const defTeam = LIV.open[slot % LIV.open.length];
     const c1 = defTeam[0], c2 = defTeam[1];
 
-    const padMat = new THREE.MeshStandardMaterial({
-      color: c1, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-    });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: c2, roughness: 0.55, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-    });
-    const suitMat = makeStdMat(c1, 0.7, 0.08);
-    const helmetMat = makeStdMat(c2, 0.32, 0.2);
     const lollipopDiscMat = new THREE.MeshStandardMaterial({
       color: c2, emissive: c2, emissiveIntensity: 0.28, roughness: 0.35, metalness: 0.08,
     });
-    const lollipopTrimMat = makeStdMat(c1, 0.4, 0.15);
 
     const q = pose(G, sStall, boxD);
     const w = toWorld(q.x, q.y);
-    const stallGroup = new THREE.Group();
-    const padMesh = new THREE.Mesh(padGeo, padMat);
-    padMesh.receiveShadow = true;
-    padMesh.renderOrder = 11;
-    stallGroup.add(padMesh);
-    if (accentGeo) {
-      const accentMesh = new THREE.Mesh(accentGeo, accentMat);
-      accentMesh.receiveShadow = true;
-      accentMesh.renderOrder = 12;
-      stallGroup.add(accentMesh);
+    dummy.position.set(w.x, TRACK_Y - 0.005 + profile.elevAt(sStall), w.z);
+    dummy.rotation.set(0, -q.a, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    padInst.setMatrixAt(slot, dummy.matrix);
+    padInst.setColorAt(slot, tmpCol.set(c1));
+    if (accentInst) {
+      accentInst.setMatrixAt(slot, dummy.matrix);
+      accentInst.setColorAt(slot, tmpCol.set(c2));
     }
-    stallGroup.position.set(w.x, TRACK_Y - 0.005 + profile.elevAt(sStall), w.z);
-    stallGroup.rotation.y = -q.a;
-    group.add(stallGroup);
 
     const crew = [];
     for (const sOff of [-1.5, 0, 1.5]) {
       const qc = pose(G, sStall + sOff, crewD);
       const wc = toWorld(qc.x, qc.y);
       const baseY = TRACK_Y - 0.005 + profile.elevAt(sStall + sOff);
-      const fig = new THREE.Group();
-      fig.add(setShadow(new THREE.Mesh(legGeo, crewLegMat)));
-      fig.add(setShadow(new THREE.Mesh(torsoGeo, suitMat)));
-      fig.add(setShadow(new THREE.Mesh(helmetGeo, helmetMat)));
-      fig.add(new THREE.Mesh(visorGeo, crewVisorMat));
-      fig.position.set(wc.x, baseY, wc.z);
-      fig.rotation.y = -qc.a;
-      group.add(fig);
-      crew.push({ group: fig, baseY });
+      dummy.position.set(wc.x, baseY, wc.z);
+      dummy.rotation.set(0, -qc.a, 0);
+      dummy.updateMatrix();
+      crewLegInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewTorsoInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewTorsoInst.setColorAt(crewIdx, tmpCol.set(c1));
+      crewHelmInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewHelmInst.setColorAt(crewIdx, tmpCol.set(c2));
+      crewVisorInst.setMatrixAt(crewIdx, dummy.matrix);
+      crew.push({ idx: crewIdx, x: wc.x, z: wc.z, yaw: -qc.a, baseY, curY: baseY });
+      crewIdx++;
     }
 
     const lolliS = sStall + 2.9;
     const ql = pose(G, lolliS, lolliD);
     const wl = toWorld(ql.x, ql.y);
-    const lolliGroup = new THREE.Group();
-    lolliGroup.add(setShadow(new THREE.Mesh(standGeo, standMat)));
+    const standBaseY = TRACK_Y + profile.elevAt(lolliS);
+    const standMesh = setShadow(new THREE.Mesh(standGeo, standMat));
+    standMesh.position.set(wl.x, standBaseY, wl.z);
+    standMesh.rotation.y = -ql.a;
+    standGroup.add(standMesh);
+
+    const pivY = standBaseY + standH * 0.92;
+    dummy.position.set(wl.x, pivY, wl.z);
+    dummy.rotation.set(0, -ql.a, 0);
+    dummy.updateMatrix();
+    lolliArmInst.setMatrixAt(slot, dummy.matrix);
+    lolliTrimInst.setMatrixAt(slot, dummy.matrix);
+    lolliTrimInst.setColorAt(slot, tmpCol.set(c1));
+
     const lollipopPivot = new THREE.Group();
-    lollipopPivot.position.set(0, standH * 0.92, 0);
-    lollipopPivot.add(setShadow(new THREE.Mesh(armGeo, standMat)));
-    lollipopPivot.add(new THREE.Mesh(trimGeo, lollipopTrimMat));
+    lollipopPivot.position.set(wl.x, pivY, wl.z);
+    lollipopPivot.rotation.order = 'YXZ';
+    lollipopPivot.rotation.set(0, -ql.a, 0);
     lollipopPivot.add(new THREE.Mesh(discGeo, lollipopDiscMat));
-    lolliGroup.add(lollipopPivot);
-    lolliGroup.position.set(wl.x, TRACK_Y + profile.elevAt(lolliS), wl.z);
-    lolliGroup.rotation.y = -ql.a;
-    group.add(lolliGroup);
+    group.add(lollipopPivot);
 
     pitStalls.push({
       slot,
       sStall,
-      padMat,
-      accentMat,
-      suitMat,
-      helmetMat,
+      lolliX: wl.x,
+      lolliY: pivY,
+      lolliZ: wl.z,
+      lolliYaw: -ql.a,
+      lolliRotX: 0,
       lollipopPivot,
       lollipopDiscMat,
-      lollipopTrimMat,
       lolliDownAngle,
       crew,
       crewBobAmp,
     });
   }
 
-  return pitStalls;
+  for (const im of [padInst, accentInst, crewTorsoInst, crewHelmInst, lolliTrimInst]) {
+    if (im?.instanceColor) im.instanceColor.needsUpdate = true;
+  }
+  mergeStaticMeshes(standGroup);
+  group.add(padInst);
+  if (accentInst) group.add(accentInst);
+  group.add(crewLegInst, crewTorsoInst, crewHelmInst, crewVisorInst, standGroup, lolliArmInst, lolliTrimInst);
+
+  return {
+    pitStalls,
+    padInst,
+    accentInst,
+    crewLegInst,
+    crewTorsoInst,
+    crewHelmInst,
+    crewVisorInst,
+    lolliArmInst,
+    lolliTrimInst,
+  };
 }
 
 function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
@@ -966,15 +1011,16 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     }
   }
 
-  const boardTexCache = new Map(), postMat = makeStdMat(0x2d333d, 0.6, 0.4);
+  const boardMatCache = new Map(), postMat = makeStdMat(0x2d333d, 0.6, 0.4);
   const bw = Math.max(0.18, 1.8 * scale), bh = Math.max(0.14, 1.35 * scale), postH = bh * 0.7;
+  const boardsGroup = new THREE.Group();
   for (const bz of art.brakeZones || []) {
     for (const b of bz.boards || []) {
       const q = pose(G, b.s, b.side * (G.hw + 2.4)), w = toWorld(q.x, q.y), by = profile.surfaceYAt(b.s, b.side * G.hw);
-      let tex = boardTexCache.get(b.dist);
-      if (!tex) { tex = createBrakeBoardTexture(b.dist); boardTexCache.set(b.dist, tex); }
+      let bMat = boardMatCache.get(b.dist);
+      if (!bMat) { bMat = makeStdMat(0xffffff, 0.55, 0.05, { map: createBrakeBoardTexture(b.dist) }); boardMatCache.set(b.dist, bMat); }
       const bg = new THREE.Group();
-      const panel = setShadow(new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, 0.14 * scale), bh, bw), makeStdMat(0xffffff, 0.55, 0.05, { map: tex })));
+      const panel = setShadow(new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, 0.14 * scale), bh, bw), bMat));
       panel.position.y = postH + bh * 0.5;
       bg.add(panel);
       for (const sgn of [-0.34, 0.34]) {
@@ -982,8 +1028,12 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         post.position.set(0, postH * 0.5, sgn * bw);
         bg.add(post);
       }
-      bg.position.set(w.x, by, w.z); bg.rotation.y = -q.a; group.add(bg);
+      bg.position.set(w.x, by, w.z); bg.rotation.y = -q.a; boardsGroup.add(bg);
     }
+  }
+  if (boardsGroup.children.length) {
+    mergeStaticMeshes(boardsGroup);
+    group.add(boardsGroup);
   }
 
   const gantryGroup = new THREE.Group();
@@ -998,21 +1048,23 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     post.position.set(0, gHeight * 0.5, sgn * gSpan * 0.49);
     gantryGroup.add(post);
   }
-  const startLightMats = [], podGeo = new THREE.CylinderGeometry(Math.max(0.04, 0.32 * scale), Math.max(0.04, 0.32 * scale), Math.max(0.06, 0.4 * scale), 10);
+  const startLightMats = [], startLightPods = [], podGeo = new THREE.CylinderGeometry(Math.max(0.04, 0.32 * scale), Math.max(0.04, 0.32 * scale), Math.max(0.06, 0.4 * scale), 10);
   podGeo.rotateZ(Math.PI / 2);
   for (let i = 0; i < 5; i++) {
     const lMat = new THREE.MeshStandardMaterial({ color: 0x3b0d0d, emissive: 0xff2211, emissiveIntensity: 0.15, roughness: 0.25 });
     startLightMats.push(lMat);
     const pod = new THREE.Mesh(podGeo, lMat);
     pod.position.set(-Math.max(0.09, 0.68 * scale), gHeight - Math.max(0.04, 0.2 * scale), (i - 2) * (gSpan * 0.13));
+    startLightPods.push(pod);
     gantryGroup.add(pod);
   }
+  mergeStaticMeshes(gantryGroup, { skip: new Set(startLightPods) });
   gantryGroup.position.set(sfWorld.x, sfY, sfWorld.z); gantryGroup.rotation.y = -sfPose.a;
   ctx.markOccluder(gantryGroup);
   group.add(gantryGroup);
 
   const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
-  const bayTrimMats = [];
+  let fasciaInst = null;
   const gar = findFallbackGarage(G, clearance, overlapsBuilding);
   if (gar) {
     const gw = toWorld(gar.pose.x, gar.pose.y);
@@ -1027,6 +1079,8 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       : gLen / 10;
     const bayGeo = new THREE.BoxGeometry(baySlotW * 0.68, gH * 0.50, 0.04);
     const fasciaGeo = new THREE.BoxGeometry(baySlotW * 0.82, gH * 0.16, 0.06);
+    fasciaInst = new THREE.InstancedMesh(fasciaGeo, makeStdMat(0xffffff, 0.45, 0.15), 10);
+    const fDummy = new THREE.Object3D(), fCol = new THREE.Color();
     for (let b = 0; b < 10; b++) {
       const bayX = gar.aligned
         ? Math.max(-gLen * 0.46, Math.min(gLen * 0.46, (G.pit.stalls[b] ?? 0) * scale))
@@ -1034,12 +1088,14 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       const bay = new THREE.Mesh(bayGeo, bayMat);
       bay.position.set(bayX, gH * 0.27, bayFaceZ);
       garGroup.add(bay);
-      const trimMat = makeStdMat(LIV.open[b % LIV.open.length][0], 0.45, 0.15);
-      bayTrimMats.push(trimMat);
-      const fascia = new THREE.Mesh(fasciaGeo, trimMat);
-      fascia.position.set(bayX, gH * 0.66, bayFaceZ);
-      garGroup.add(fascia);
+      fDummy.position.set(bayX, gH * 0.66, bayFaceZ);
+      fDummy.updateMatrix();
+      fasciaInst.setMatrixAt(b, fDummy.matrix);
+      fasciaInst.setColorAt(b, fCol.set(LIV.open[b % LIV.open.length][0]));
     }
+    if (fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
+    mergeStaticMeshes(garGroup);
+    garGroup.add(fasciaInst);
     garGroup.position.set(gw.x, 0.02, gw.z); garGroup.rotation.y = -gar.pose.a; ctx.markOccluder(garGroup); group.add(garGroup);
   }
 
@@ -1056,7 +1112,9 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         addBox(gsGroup, len, th, (dep / 5) * 1.02, makeStdMat(gsBaseCol.clone().multiplyScalar(0.84 + 0.16 * f1), 0.72, 0.1), 0, th * 0.5, tz);
       }
       addBox(gsGroup, len * 1.04, maxH * 0.09, dep * 0.75, makeStdMat(theme.grandstandRim, 0.55, 0.12), 0, maxH * 1.2, backDir * dep * 0.15);
-      for (let p = 0; p < 5; p++) addBox(gsGroup, Math.max(0.06, 0.45 * scale), maxH * 1.2, Math.max(0.06, 0.45 * scale), makeStdMat(0x525d6d, 0.6, 0.35), ((p / 4) - 0.5) * len * 0.92, maxH * 0.6, backDir * dep * 0.46);
+      const gsPostMat = makeStdMat(0x525d6d, 0.6, 0.35);
+      for (let p = 0; p < 5; p++) addBox(gsGroup, Math.max(0.06, 0.45 * scale), maxH * 1.2, Math.max(0.06, 0.45 * scale), gsPostMat, ((p / 4) - 0.5) * len * 0.92, maxH * 0.6, backDir * dep * 0.46);
+      mergeStaticMeshes(gsGroup);
       gsGroup.position.set(gw.x, 0.02, gw.z); gsGroup.rotation.y = -gs.pose.a; ctx.markOccluder(gsGroup); group.add(gsGroup);
     }
   }
@@ -1069,7 +1127,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         startLightMats[i].emissiveIntensity = on ? 3.5 : 0.1;
       }
     },
-    bayTrimMats,
+    fasciaInst,
   };
 }
 
@@ -1133,34 +1191,54 @@ export function buildTrackScene(G, T, toWorld, scale) {
 
   const { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
   buildRoadSurface(ctx);
-  const pitStalls = buildPitLane(ctx);
+  const pitState = buildPitLane(ctx);
+  const pitStalls = pitState.pitStalls;
   const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys);
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
-  const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
+  const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
   buildChaseScenery(ctx, osmBuildingsBox, barrierRuns);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
 
+  const _pitCol = new THREE.Color();
+  const _pitDummy = new THREE.Object3D();
+  _pitDummy.rotation.order = 'YXZ';
+
   function setPitTeams(cars) {
     if (!cars) return;
+    let c1Dirty = false, c2Dirty = false, fasciaDirty = false;
     for (let slot = 0; slot < pitStalls.length; slot++) {
       const car = (Array.isArray(cars) ? cars.find(c => c && c.id === slot) : null) ?? cars[slot];
       if (!car) continue;
       const st = pitStalls[slot];
       if (car.c1) {
-        st.padMat.color.set(car.c1);
-        st.suitMat.color.set(car.c1);
-        st.lollipopTrimMat.color.set(car.c1);
-        if (bayTrimMats[slot]) bayTrimMats[slot].color.set(car.c1);
+        _pitCol.set(car.c1);
+        pitState.padInst.setColorAt(slot, _pitCol);
+        pitState.lolliTrimInst.setColorAt(slot, _pitCol);
+        for (let k = 0; k < st.crew.length; k++) pitState.crewTorsoInst.setColorAt(st.crew[k].idx, _pitCol);
+        if (fasciaInst) { fasciaInst.setColorAt(slot, _pitCol); fasciaDirty = true; }
+        c1Dirty = true;
       }
       if (car.c2) {
-        st.accentMat.color.set(car.c2);
-        st.helmetMat.color.set(car.c2);
+        _pitCol.set(car.c2);
+        if (pitState.accentInst) pitState.accentInst.setColorAt(slot, _pitCol);
+        for (let k = 0; k < st.crew.length; k++) pitState.crewHelmInst.setColorAt(st.crew[k].idx, _pitCol);
         st.lollipopDiscMat.color.set(car.c2);
         st.lollipopDiscMat.emissive.set(car.c2);
+        c2Dirty = true;
       }
     }
+    if (c1Dirty) {
+      if (pitState.padInst.instanceColor) pitState.padInst.instanceColor.needsUpdate = true;
+      if (pitState.lolliTrimInst.instanceColor) pitState.lolliTrimInst.instanceColor.needsUpdate = true;
+      if (pitState.crewTorsoInst.instanceColor) pitState.crewTorsoInst.instanceColor.needsUpdate = true;
+    }
+    if (c2Dirty) {
+      if (pitState.accentInst?.instanceColor) pitState.accentInst.instanceColor.needsUpdate = true;
+      if (pitState.crewHelmInst.instanceColor) pitState.crewHelmInst.instanceColor.needsUpdate = true;
+    }
+    if (fasciaDirty && fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
   }
 
   let lastCrewTime = null;
@@ -1170,6 +1248,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     const pivotAlpha = 1 - Math.exp(-10 * dt);
     const crewAlpha = 1 - Math.exp(-14 * dt);
     const list = Array.isArray(cars) ? cars : [];
+    let lolliDirty = false, crewDirty = false;
 
     for (let slot = 0; slot < pitStalls.length; slot++) {
       const st = pitStalls[slot];
@@ -1189,14 +1268,45 @@ export function buildTrackScene(G, T, toWorld, scale) {
         }
       }
       const targetRot = stopping ? st.lolliDownAngle : 0;
-      st.lollipopPivot.rotation.x += (targetRot - st.lollipopPivot.rotation.x) * pivotAlpha;
+      const nextRot = st.lolliRotX + (targetRot - st.lolliRotX) * pivotAlpha;
+      if (Math.abs(nextRot - st.lolliRotX) > 1e-4) {
+        st.lolliRotX = nextRot;
+        st.lollipopPivot.rotation.x = nextRot;
+        _pitDummy.position.set(st.lolliX, st.lolliY, st.lolliZ);
+        _pitDummy.rotation.set(nextRot, st.lolliYaw, 0);
+        _pitDummy.updateMatrix();
+        pitState.lolliArmInst.setMatrixAt(slot, _pitDummy.matrix);
+        pitState.lolliTrimInst.setMatrixAt(slot, _pitDummy.matrix);
+        lolliDirty = true;
+      }
       for (let k = 0; k < st.crew.length; k++) {
         const cr = st.crew[k];
         const targetY = servicing
           ? cr.baseY + Math.abs(Math.sin(timeSec * 9.0 + slot * 1.3 + k * 2.1)) * st.crewBobAmp
           : cr.baseY;
-        cr.group.position.y += (targetY - cr.group.position.y) * crewAlpha;
+        const nextY = cr.curY + (targetY - cr.curY) * crewAlpha;
+        if (Math.abs(nextY - cr.curY) > 1e-4) {
+          cr.curY = nextY;
+          _pitDummy.position.set(cr.x, nextY, cr.z);
+          _pitDummy.rotation.set(0, cr.yaw, 0);
+          _pitDummy.updateMatrix();
+          pitState.crewLegInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewTorsoInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewHelmInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewVisorInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          crewDirty = true;
+        }
       }
+    }
+    if (lolliDirty) {
+      pitState.lolliArmInst.instanceMatrix.needsUpdate = true;
+      pitState.lolliTrimInst.instanceMatrix.needsUpdate = true;
+    }
+    if (crewDirty) {
+      pitState.crewLegInst.instanceMatrix.needsUpdate = true;
+      pitState.crewTorsoInst.instanceMatrix.needsUpdate = true;
+      pitState.crewHelmInst.instanceMatrix.needsUpdate = true;
+      pitState.crewVisorInst.instanceMatrix.needsUpdate = true;
     }
   }
 

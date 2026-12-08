@@ -432,6 +432,15 @@ for (const id of TEST_IDS) {
   assert.equal(sceneObj.grassUniforms.uTime.value, 5.5);
   assert.equal(sceneObj.grassUniforms.uGrassCam.value.z, 1);
   assert.ok(sceneObj.grassUniforms.uGrassCam.value.w > 0);
+  if (T.type !== 'street') {
+    const shells = byKey.get('redline-grass-shell-edge-v1') || [];
+    sceneObj.update(6.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 40 * scale });
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must be visible at close zoom`);
+    sceneObj.update(6.1, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 100 * scale });
+    assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in ortho when effDistM >= 95`);
+    sceneObj.update(6.2, { mode: 'ground', targetX: 0, targetZ: 0, halfH: 100 * scale });
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must remain visible in ground persp mode`);
+  }
 
   // 2. Ragged asphalt/runoff/pit/service-road transition skirts on non-street circuits
   if (T.type !== 'street') {
