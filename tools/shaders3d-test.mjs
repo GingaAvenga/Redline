@@ -400,26 +400,28 @@ for (const id of TEST_IDS) {
     }
   }
 
-  // 1. Grass shell invariants: 11 shells above base = 12 layers per grass mesh, and NEVER on hills/gravel/asphalt
-  assert.ok(shaders3d.GRASS_SHELL_LAYERS >= 8 && shaders3d.GRASS_SHELL_LAYERS <= 14, 'shell count must be 8-14');
+  // 1. Grass shell invariants: near-track verges use stacked shells on non-street circuits; distant ground/OSM/hills stay single-pass
+  assert.ok(shaders3d.GRASS_SHELL_LAYERS >= 5 && shaders3d.GRASS_SHELL_LAYERS <= 8, 'shell count must be 5-8');
   assert.ok(shaders3d.GRASS_SHELL_HEIGHT_M >= 0.16 && shaders3d.GRASS_SHELL_HEIGHT_M <= 0.28, 'shell height must be 0.16-0.28');
-  assert.ok(grassLayerCounts.size > 0, `${id}: expected at least one shell-textured grass surface`);
-  for (const [, count] of grassLayerCounts) {
-    assert.equal(count, shaders3d.GRASS_SHELL_LAYERS + 1, `${id}: each grass mesh must have base + ${shaders3d.GRASS_SHELL_LAYERS} shells`);
-  }
-
-  // Check shell uniforms & shader features on base and top shell
-  const shellMeshes = [...(byKey.get('redline-grass-shell-edge-v1') || []), ...(byKey.get('redline-grass-shell-v1') || [])];
-  assert.ok(shellMeshes.length > 0, `${id}: expected upper grass shell meshes`);
-  const sampleShellShader = compileMaterialHook(shellMeshes[0].material, `${id}:grass-shell`);
-  assert.ok(sampleShellShader.uniforms.uShellHeight.value > 0 && sampleShellShader.uniforms.uShellHeight.value <= 1.0);
-  assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
-  assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
-  assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
-  assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
   if (T.type !== 'street') {
-    const plainShells = byKey.get('redline-grass-shell-v1') || [];
-    assert.ok(plainShells.length >= shaders3d.GRASS_SHELL_LAYERS, `${id}: base ground plane must use shell grass`);
+    assert.ok(grassLayerCounts.size > 0, `${id}: expected shell-textured near-track verge grass`);
+    for (const [, count] of grassLayerCounts) {
+      assert.equal(count, shaders3d.GRASS_SHELL_LAYERS + 1, `${id}: each verge grass mesh must have base + ${shaders3d.GRASS_SHELL_LAYERS} shells`);
+    }
+    // Check shell uniforms & shader features on upper verge shells
+    const shellMeshes = byKey.get('redline-grass-shell-edge-v1') || [];
+    assert.ok(shellMeshes.length >= shaders3d.GRASS_SHELL_LAYERS, `${id}: expected upper verge grass shell meshes`);
+    const sampleShellShader = compileMaterialHook(shellMeshes[0].material, `${id}:grass-shell`);
+    assert.ok(sampleShellShader.uniforms.uShellHeight.value > 0 && sampleShellShader.uniforms.uShellHeight.value <= 1.0);
+    assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
+    assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
+    assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
+    assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
+    // Distant ground plane and OSM background grass must stay single-pass (no upper discard shells)
+    assert.equal((byKey.get('redline-grass-shell-v1') || []).length, 0, `${id}: distant ground/OSM grass must not stack discard shells`);
+    assert.ok((byKey.get('redline-grass-base-v1') || []).length >= 1, `${id}: base ground plane must use single-pass procedural grass`);
+  } else {
+    assert.equal(grassLayerCounts.size, 0, `${id}: street circuits must not stack grass shells`);
   }
 
   // Verify trackObj.update updates uTime and uGrassCam in both ground and iso modes
@@ -525,6 +527,41 @@ for (const id of TEST_IDS) {
   };
   assert.ok(widthAtSeg(0) < widthAtSeg(7) * 0.5, 'kerb start width must taper down smoothly');
   assert.ok(widthAtSeg(14) < widthAtSeg(7) * 0.85, 'kerb end width must taper down smoothly');
+}
+
+// Verify buildWallRibbonGeo extrudes exact full thickness so sponsor boards sit strictly in front of the wall face
+{
+  const scale = 0.25;
+  const wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
+  const dWall = 12.0;
+  const zCenter = (dWall + wallHalfThickM) * scale;
+  const wGeo = geo3d.buildWallRibbonGeo(
+    [{ x: 0, z: zCenter }, { x: 10, z: zCenter }],
+    () => 0,
+    1.15 * scale,
+    wallThick,
+    new THREE_MOCK.Color(0xffffff),
+    null,
+    0,
+    false,
+    scale,
+    null,
+    true
+  );
+  const pos = wGeo.getAttribute('position').array;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    if (pos[i + 2] < minZ) minZ = pos[i + 2];
+    if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+  }
+  const actualThick = maxZ - minZ;
+  assert.ok(Math.abs(actualThick - wallThick) < 1e-5, `wall thickness mismatch: got ${actualThick}, expected ${wallThick}`);
+  const innerFaceM = minZ / scale;
+  assert.ok(Math.abs(innerFaceM - dWall) < 1e-4, `wall inner face mismatch: got ${innerFaceM}, expected ${dWall}`);
+  const boardHalfThickM = 0.5 * Math.max(0.03, 0.14 * scale) / scale;
+  const boardBackM = (dWall - boardHalfThickM - 0.02) + boardHalfThickM;
+  assert.ok(boardBackM < innerFaceM, `sponsor board back (${boardBackM}) must clear wall inner face (${innerFaceM})`);
 }
 
 console.log(`shaders3d-test: all assertions passed across ${TEST_IDS.length} circuits`);

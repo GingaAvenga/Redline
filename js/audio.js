@@ -98,10 +98,13 @@ export function createAudioEngine() {
 
   function connectOptionalBridge() {
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
+    if (window.location.hash !== '#dev') return;
     try {
       const qp = new URLSearchParams(window.location.search);
       const url = qp.get('enginesim');
       if (!url || url === wsUrl) return;
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1')) return;
       wsUrl = url;
       ws = new WebSocket(url);
       ws.onerror = () => { ws = null; };

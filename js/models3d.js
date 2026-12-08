@@ -2,36 +2,20 @@
 import * as THREE from 'three';
 import { LIV } from './data.js';
 import { pose } from './geometry.js';
-import { themeFor, buildEnvCache } from './render-env.js';
+import { themeFor, buildEnvCache, inPoly } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
+import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, computeKerbTapers, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
-import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
-
-function inRing2D(x, y, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
+import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, enhanceBaseGrassMaterial, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
 
 function inAnyPoly(x, y, polys) {
   for (let i = 0; i < polys.length; i++) {
     const p = polys[i], b = p.bbox;
     if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) continue;
-    if (!inRing2D(x, y, p.outer)) continue;
-    let inHole = false;
-    if (p.holes) {
-      for (let h = 0; h < p.holes.length; h++) {
-        if (inRing2D(x, y, p.holes[h])) { inHole = true; break; }
-      }
-    }
-    if (!inHole) return true;
+    if (inPoly(x, y, p.outer, p.holes)) return true;
   }
   return false;
 }
@@ -448,18 +432,9 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
         runVi.push(vi);
       }
       if (runPts.length >= 2) {
-        const rn = runPts.length;
-        const cumLen = new Float64Array(rn);
-        for (let m = 1; m < rn; m++) {
-          cumLen[m] = cumLen[m - 1] + Math.hypot(runPts[m].x - runPts[m - 1].x, runPts[m].z - runPts[m - 1].z);
-        }
-        const totalLen = cumLen[rn - 1];
-        const taperLen = Math.min(totalLen * 0.30, Math.max((kerbWIn + kerbWOut) * 2.8, stripeLen * 1.4));
-        for (let m = 0; m < rn; m++) {
-          const dEnd = Math.min(cumLen[m], totalLen - cumLen[m]);
-          const tLin = taperLen > 1e-4 ? Math.min(1, dEnd / taperLen) : 1;
-          const taper = tLin * tLin * (3 - 2 * tLin);
-          const wHereM = 1.50 * (0.04 + 0.96 * taper);
+        const tapers = computeKerbTapers(runPts, kerbWIn + kerbWOut, stripeLen);
+        for (let m = 0; m < runPts.length; m++) {
+          const wHereM = 1.50 * (0.04 + 0.96 * tapers[m]);
           kExtra[runVi[m]] = Math.max(kExtra[runVi[m]], Math.max(0, wHereM - 0.13));
         }
         const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, stripeLen);
@@ -828,7 +803,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
     const unf = unfoldOffsetPolyline(pts, ys, closed);
     const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(wallThick * 2.5, 1.4 * scale));
     if (sm.pts.length < 2) return;
-    const g = buildWallRibbonGeo(sm.pts, k => sm.ys[k], wallH, wallThick, barrierColW, colB, stripeLen, closed, scale);
+    const g = buildWallRibbonGeo(sm.pts, k => sm.ys[k], wallH, wallThick, barrierColW, colB, stripeLen, closed, scale, null, true);
     if (g) trackWallGeos.push(g);
     barrierRuns.push({ pts: sm.pts, ys: sm.ys, closed, side });
   };
@@ -1101,15 +1076,10 @@ export function buildTrackScene(G, T, toWorld, scale) {
     roughness: 0.94, metalness: 0.02,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
   });
-  if (isStreet) {
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.receiveShadow = true; ground.renderOrder = 0;
-    group.add(ground);
-  } else {
-    // Cap base ground shell height strictly below water (0.024) & gravel (0.030) so all grass is fluffy without clipping sand
-    const groundShellH = Math.min(GRASS_SHELL_HEIGHT_M * scale, 0.017);
-    addGrassShellMeshes(group, groundGeo, groundMat, grassUniforms, groundShellH, 0.2, false);
-  }
+  if (!isStreet) enhanceBaseGrassMaterial(groundMat, grassUniforms);
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.receiveShadow = true; ground.renderOrder = 0;
+  group.add(ground);
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   let cachedGravelMat = null;
   const getGravelMat = () => cachedGravelMat || (cachedGravelMat = new THREE.MeshStandardMaterial({

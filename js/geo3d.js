@@ -355,13 +355,16 @@ export function buildGrassVergeGeo(rows, closed = false, tileWorld = 10) {
   return geo;
 }
 
-// Clamped-miter flat ribbon with optional semicircular end-caps for smooth road junctions
-export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = false) {
+function computeMiterFrames(pts) {
   if (!pts || pts.length < 2) return null;
   const clean = [pts[0]];
+  const cleanIdx = [0];
   for (let i = 1; i < pts.length; i++) {
     const prev = clean[clean.length - 1];
-    if (Math.hypot(pts[i].x - prev.x, pts[i].z - prev.z) > 1e-4) clean.push(pts[i]);
+    if (Math.hypot(pts[i].x - prev.x, pts[i].z - prev.z) > 1e-4) {
+      clean.push(pts[i]);
+      cleanIdx.push(i);
+    }
   }
   const n = clean.length;
   if (n < 2) return null;
@@ -373,7 +376,7 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
     segT[i] = { x: dx / dl, z: dz / dl };
   }
 
-  const lPts = new Array(n), rPts = new Array(n);
+  const frames = new Array(n);
   for (let i = 0; i < n; i++) {
     let nx, nz, miter = 1;
     if (i === 0) {
@@ -394,6 +397,20 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
         miter = Math.min(1.6, 1 / dot);
       }
     }
+    frames[i] = { nx, nz, miter };
+  }
+  return { clean, cleanIdx, segT, frames, n };
+}
+
+// Clamped-miter flat ribbon with optional semicircular end-caps for smooth road junctions
+export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = false) {
+  const mf = computeMiterFrames(pts);
+  if (!mf) return null;
+  const { clean, segT, frames, n } = mf;
+
+  const lPts = new Array(n), rPts = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const { nx, nz, miter } = frames[i];
     const off = halfW * miter;
     lPts[i] = { x: clean[i].x - nx * off, z: clean[i].z - nz * off };
     rPts[i] = { x: clean[i].x + nx * off, z: clean[i].z + nz * off };
@@ -446,46 +463,13 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
 // Optional isEdgeClearFn(x, z) clips each side independently so skirts never render across overlapping asphalt.
 export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1, isEdgeClearFn = null) {
   if (!pts || pts.length < 2 || skirtW <= 0) return [];
-  const clean = [pts[0]];
-  const cleanIdx = [0];
-  for (let i = 1; i < pts.length; i++) {
-    const prev = clean[clean.length - 1];
-    if (Math.hypot(pts[i].x - prev.x, pts[i].z - prev.z) > 1e-4) {
-      clean.push(pts[i]);
-      cleanIdx.push(i);
-    }
-  }
-  const n = clean.length;
-  if (n < 2) return [];
-
-  const segT = new Array(n - 1);
-  for (let i = 0; i < n - 1; i++) {
-    const dx = clean[i + 1].x - clean[i].x, dz = clean[i + 1].z - clean[i].z;
-    const dl = Math.hypot(dx, dz) || 1;
-    segT[i] = { x: dx / dl, z: dz / dl };
-  }
+  const mf = computeMiterFrames(pts);
+  if (!mf) return [];
+  const { clean, cleanIdx, frames, n } = mf;
 
   const lIn = new Array(n), lOut = new Array(n), rIn = new Array(n), rOut = new Array(n);
   for (let i = 0; i < n; i++) {
-    let nx, nz, miter = 1;
-    if (i === 0) {
-      nx = -segT[0].z; nz = segT[0].x;
-    } else if (i === n - 1) {
-      nx = -segT[n - 2].z; nz = segT[n - 2].x;
-    } else {
-      const t0 = segT[i - 1], t1 = segT[i];
-      const n0x = -t0.z, n0z = t0.x;
-      const n1x = -t1.z, n1z = t1.x;
-      const bx = n0x + n1x, bz = n0z + n1z;
-      const bl = Math.hypot(bx, bz);
-      if (bl < 1e-4) {
-        nx = n0x; nz = n0z;
-      } else {
-        nx = bx / bl; nz = bz / bl;
-        const dot = Math.max(0.55, nx * n0x + nz * n0z);
-        miter = Math.min(1.6, 1 / dot);
-      }
-    }
+    const { nx, nz, miter } = frames[i];
     const offIn = halfW * miter;
     const offOut = (halfW + skirtW) * miter;
     lIn[i] = { x: clean[i].x - nx * offIn, z: clean[i].z - nz * offIn };
@@ -520,14 +504,19 @@ export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1, isEd
   return out;
 }
 
-// Smooth mitered 3D extruded wall along a polyline (unfolds local offset bowties so corners never spike)
-export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, stripeLen = 0, closed = false, scale = 1, scuffFn = null) {
+// Smooth mitered 3D extruded wall along a polyline (thickness is full wall width)
+export function buildWallRibbonGeo(pts, yBaseFn, height, thickness, colA, colB = null, stripeLen = 0, closed = false, scale = 1, scuffFn = null, preSmoothed = false) {
   if (!pts || pts.length < 2) return null;
+  const halfThick = thickness * 0.5;
   const rawYs = new Array(pts.length);
   for (let i = 0; i < pts.length; i++) rawYs[i] = yBaseFn(i);
-  const unf = unfoldOffsetPolyline(pts, rawYs, closed);
-  const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(halfThick * 2.5, 1.4 * scale));
-  const p = sm.pts, yArr = sm.ys;
+  let p = pts, yArr = rawYs;
+  if (!preSmoothed) {
+    const unf = unfoldOffsetPolyline(pts, rawYs, closed);
+    const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(thickness * 2.5, 1.4 * scale));
+    p = sm.pts;
+    yArr = sm.ys;
+  }
   const n = p.length;
   if (n < 2) return null;
 
@@ -701,6 +690,23 @@ export function buildFenceRibbonGeo(pts, yBaseArr, yOff, height, closed = false)
   return geo;
 }
 
+export function computeKerbTapers(pts, totalW, stripeLen) {
+  const n = pts.length;
+  const cumLen = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    cumLen[i] = cumLen[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  }
+  const totalLen = cumLen[n - 1];
+  const taperLen = Math.min(totalLen * 0.30, Math.max(totalW * 2.8, (stripeLen || 1) * 1.4));
+  const tapers = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const dEnd = Math.min(cumLen[i], totalLen - cumLen[i]);
+    const tLin = taperLen > 1e-4 ? Math.min(1, dEnd / taperLen) : 1;
+    tapers[i] = tLin * tLin * (3 - 2 * tLin);
+  }
+  return tapers;
+}
+
 // Beveled, serrated 3D raised kerb ribbon with longitudinal end tapers and alternating painted rumble ribs
 export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut, colA, colB, stripeLen) {
   if (!pts || pts.length < 2) return null;
@@ -743,17 +749,10 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
   }
 
   const totalW = widthIn + widthOut;
-  const cumLen = new Float64Array(n);
-  for (let i = 1; i < n; i++) {
-    cumLen[i] = cumLen[i - 1] + Math.hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z);
-  }
-  const totalLen = cumLen[n - 1];
-  const taperLen = Math.min(totalLen * 0.30, Math.max(totalW * 2.8, (stripeLen || 1) * 1.4));
+  const tapers = computeKerbTapers(p, totalW, stripeLen);
   const prof = new Array(n);
   for (let i = 0; i < n; i++) {
-    const dEnd = Math.min(cumLen[i], totalLen - cumLen[i]);
-    const tLin = taperLen > 1e-4 ? Math.min(1, dEnd / taperLen) : 1;
-    const taper = tLin * tLin * (3 - 2 * tLin);
+    const taper = tapers[i];
     const wHere = totalW * (0.04 + 0.96 * taper);
     const hHere = kerbH * taper;
     const rib = (i % 2 === 0) ? 1.0 : 0.86;

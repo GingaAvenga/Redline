@@ -6,7 +6,7 @@ import { clipPolylineByClearance, roundPolylineCorners, planBarrierBoards } from
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
 import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
-import { GRASS_SHELL_HEIGHT_M, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
+import { enhanceBaseGrassMaterial, createTransitionSkirtMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
 
 export function buildOsmScenery(ctx) {
   const { G, toWorld, scale, group, theme, envCache, isStreet, isOval, isMed, isCoastal, clearance, isCamForeground, getGravelMat, grassBump, asphaltBump } = ctx;
@@ -147,15 +147,7 @@ export function buildOsmScenery(ctx) {
   }
 
   addMergedGround(group, polyBuckets.farmland, () => new THREE.MeshStandardMaterial({ map: createFarmlandTexture(theme), bumpMap: grassBump, bumpScale: 0.03, roughness: 0.96, metalness: 0 }), 1);
-  if (polyBuckets.grass.length) {
-    const mergedOsmGrass = mergeGeos(polyBuckets.grass);
-    if (mergedOsmGrass) {
-      const osmGrassBaseMat = new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.95, metalness: 0 });
-      // Cap OSM polygon shell height strictly below water (0.024) & gravel (0.030) so background OSM grass never pokes through higher layers
-      const osmShellH = Math.min(GRASS_SHELL_HEIGHT_M * scale, 0.009);
-      addGrassShellMeshes(group, mergedOsmGrass, osmGrassBaseMat, ctx.grassUniforms, osmShellH, 2, false);
-    }
-  }
+  addMergedGround(group, polyBuckets.grass, () => enhanceBaseGrassMaterial(new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.95, metalness: 0 }), ctx.grassUniforms), 2);
   addMergedGround(group, polyBuckets.forest, () => new THREE.MeshStandardMaterial({ map: createForestFloorTexture(theme), bumpMap: grassBump, bumpScale: 0.04, roughness: 0.96, metalness: 0 }), 3);
 
   // Monaco: OSM sea coastlines are polylines rather than water polygons, so add Port Hercule & the Mediterranean basin

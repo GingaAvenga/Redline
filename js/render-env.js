@@ -133,7 +133,7 @@ export function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function inRing(x, y, ring) {
+export function inRing(x, y, ring) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [xi, yi] = ring[i], [xj, yj] = ring[j];
@@ -142,7 +142,7 @@ function inRing(x, y, ring) {
   return inside;
 }
 
-function inPoly(x, y, outer, holes) {
+export function inPoly(x, y, outer, holes) {
   if (!outer || outer.length < 3 || !inRing(x, y, outer)) return false;
   if (holes) for (const h of holes) if (inRing(x, y, h)) return false;
   return true;

@@ -713,7 +713,7 @@ export function recover(R, c, act, vd, rng, ev) {
 
 
 // Unified spatial awareness: gaze lookahead, left/right mirrors, blind spots, and wall/kerb margins.
-export function perceive(R, c, act, lim) {
+function perceive(R, c, act, lim) {
   const G = R.G;
   const cnNow = G.cn[c.segIdx];
   const skill = c.drv?.skill ?? 0.6;

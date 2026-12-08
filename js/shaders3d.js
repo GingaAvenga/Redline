@@ -2,11 +2,11 @@
 // asphalt/runoff wear, modular concrete barriers, ridged kerbs, and faceted distant hills.
 import * as THREE from 'three';
 
-export const GRASS_SHELL_LAYERS = 11; // 11 stacked shell layers above base layer (12 meshes total)
+export const GRASS_SHELL_LAYERS = 6; // 6 stacked shell layers above base layer on near-track verges (7 meshes total)
 export const GRASS_SHELL_HEIGHT_M = 0.22; // ~22cm tall shaggy turf
 
 // Shared fast 2D world-space hash, value noise, and 2-octave fBm (zero texture memory, zero UV tiling).
-export const WORLD_NOISE_GLSL = /* glsl */ `
+const WORLD_NOISE_GLSL = /* glsl */ `
 float rlHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -146,7 +146,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 gCool = vec3(0.84, 0.94, 0.86);
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
-          ? 'mix(0.92, 0.40, gDistFade * vGrassEdgeTaper)'
+          ? (useEdgeAttr ? 'mix(0.92, 0.40, gDistFade * vGrassEdgeTaper)' : '0.92')
           : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
         diffuseColor.rgb *= gAo;
         ${isBase ? '' : `
@@ -161,6 +161,15 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
       );
   };
   return mat;
+}
+
+// Single-pass procedural base grass (no upper discard shells) for distant ground plane and background OSM grass.
+export function enhanceBaseGrassMaterial(mat, sharedUniforms) {
+  mat.transparent = false;
+  mat.depthWrite = true;
+  mat.roughness = 0.95;
+  mat.metalness = 0.0;
+  return patchGrassShellMaterial(mat, sharedUniforms, 0.0, 0.0, true, false);
 }
 
 // Create opaque depth-writing base grass mesh plus N stacked shell layers sharing one BufferGeometry.
