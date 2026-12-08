@@ -6,13 +6,14 @@ import { clipPolylineByClearance, roundPolylineCorners } from './track3d-math.js
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
 import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildWallRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
+import { GRASS_SHELL_HEIGHT_M, addGrassShellMeshes, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
 
 export function buildOsmScenery(ctx) {
   const { G, toWorld, scale, group, theme, envCache, isStreet, isOval, isMed, isCoastal, clearance, isCamForeground, getGravelMat, grassBump, asphaltBump } = ctx;
   const polyBuckets = { farmland: [], grass: [], forest: [], gravel: [], asphalt_paddock: [], water: [] };
   const serviceRoadGeos = [], osmBarrierGeos = [];
   const bldgWallGeos = [], bldgRoofGeos = [], gsTierGeos = [], gsRoofGeos = [];
-  const spectatorList = [], treeList = [], osmBuildingsBox = [];
+  const spectatorList = [], treeList = [], osmBuildingsBox = [], osmExcludePolys = [];
   let hasOsmGrandstands = false;
 
   const wallColorBase = new THREE.Color(theme.building);
@@ -47,12 +48,15 @@ export function buildOsmScenery(ctx) {
       } else if (kind === 'water') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 40);
         if (g) polyBuckets.water.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'gravel') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.030, 14);
         if (g) polyBuckets.gravel.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'asphalt_paddock') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.040, 24);
         if (g) polyBuckets.asphalt_paddock.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'building') {
         if (!clearance.isPolyClear(f.outer, 1.3)) continue;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
@@ -123,8 +127,13 @@ export function buildOsmScenery(ctx) {
         const bH = Math.max(0.11, 1.15 * scale), bT = Math.max(0.035, 0.35 * scale);
         for (const run of runs) {
           const smooth = roundPolylineCorners(run, 3.5, 3);
-          const wPts = smooth.map(([x, y]) => toWorld(x, y));
-          const g = buildWallRibbonGeo(wPts, () => 0.036, bH, bT, barrierColW, null, 0, false);
+          const wPts = smooth.map(([x, y]) => {
+            const w = toWorld(x, y);
+            const nt = clearance.nearestTrack(x, y);
+            const sc = nt.dist < G.hw + 14 ? 0.55 : 0.25;
+            return { x: w.x, z: w.z, m: sc };
+          });
+          const g = buildWallRibbonGeo(wPts, () => 0.036, bH, bT, barrierColW, null, 0, false, scale);
           if (g) osmBarrierGeos.push(g);
         }
       }
@@ -132,7 +141,15 @@ export function buildOsmScenery(ctx) {
   }
 
   addMergedGround(group, polyBuckets.farmland, () => new THREE.MeshStandardMaterial({ map: createFarmlandTexture(theme), bumpMap: grassBump, bumpScale: 0.03, roughness: 0.96, metalness: 0 }), 1);
-  addMergedGround(group, polyBuckets.grass, () => new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.94, metalness: 0 }), 2);
+  if (polyBuckets.grass.length) {
+    const mergedOsmGrass = mergeGeos(polyBuckets.grass);
+    if (mergedOsmGrass) {
+      const osmGrassBaseMat = new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.95, metalness: 0 });
+      // Cap OSM polygon shell height strictly below water (0.024) & gravel (0.030) so background OSM grass never pokes through higher layers
+      const osmShellH = Math.min(GRASS_SHELL_HEIGHT_M * scale, 0.011);
+      addGrassShellMeshes(group, mergedOsmGrass, osmGrassBaseMat, ctx.grassUniforms, osmShellH, 2, false);
+    }
+  }
   addMergedGround(group, polyBuckets.forest, () => new THREE.MeshStandardMaterial({ map: createForestFloorTexture(theme), bumpMap: grassBump, bumpScale: 0.04, roughness: 0.96, metalness: 0 }), 3);
 
   // Monaco: OSM sea coastlines are polylines rather than water polygons, so add Port Hercule & the Mediterranean basin
@@ -146,6 +163,7 @@ export function buildOsmScenery(ctx) {
     ];
     const hg = triangulatePolyGeo(portHercule, null, toWorld, 0.024, 40);
     if (hg) polyBuckets.water.push(hg);
+    osmExcludePolys.push({ bbox: { minX: -260, minY: -425, maxX: 1405, maxY: 1105 }, outer: portHercule, holes: null });
   }
 
   let waterMat = null;
@@ -155,8 +173,8 @@ export function buildOsmScenery(ctx) {
   }
   const hasEnoughOsmGravel = polyBuckets.gravel.length >= 3;
   addMergedGround(group, polyBuckets.gravel, getGravelMat, 5);
-  addMergedGround(group, serviceRoadGeos, () => new THREE.MeshStandardMaterial({ map: createRunoffTexture(theme.serviceRoad, 33), bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), 6);
-  addMergedGround(group, polyBuckets.asphalt_paddock, () => new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), 7);
+  addMergedGround(group, serviceRoadGeos, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: createRunoffTexture(theme.serviceRoad, 33), bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), scale), 6);
+  addMergedGround(group, polyBuckets.asphalt_paddock, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), scale), 7);
 
   if (bldgWallGeos.length) {
     const m = setShadow(new THREE.Mesh(mergeGeos(bldgWallGeos), new THREE.MeshStandardMaterial({
@@ -202,7 +220,7 @@ export function buildOsmScenery(ctx) {
     group.add(spMesh);
   }
 
-  return { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
+  return { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
 }
 
 
@@ -324,9 +342,11 @@ export function buildChaseScenery(ctx, osmBuildingsBox) {
     hillGeos.push(hg);
   }
   if (hillGeos.length) {
-    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), makeStdMat(0xffffff, 0.96, 0.0, { vertexColors: true }));
+    const hillMat = enhanceHillMaterial(makeStdMat(0xffffff, 0.95, 0.0, { vertexColors: true }), scale);
+    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), hillMat);
     hillMesh.receiveShadow = false;
     hillMesh.castShadow = false;
+    hillMesh.userData.distantHills = true;
     group.add(hillMesh);
   }
 
@@ -496,8 +516,8 @@ export function buildMonacoHarbor(ctx, osmBuildingsBox) {
     [-255, 92], [-205, 138], [-202, 185], [-192, 235], [-184, 302],
     [-178, 385], [-105, 398], [42, 388], [165, 392],
   ].map(([x, y]) => toWorld(x, y));
-  const quayGeo = buildWallRibbonGeo(quayEdge, () => 0.022, Math.max(0.06, 0.75 * scale), Math.max(0.08, 1.6 * scale), new THREE.Color(0xd8d2c6), null, 0, false);
-  if (quayGeo) group.add(setShadow(new THREE.Mesh(quayGeo, makeStdMat(0xffffff, 0.78, 0.06, { vertexColors: true })), true, true));
+  const quayGeo = buildWallRibbonGeo(quayEdge, () => 0.022, Math.max(0.06, 0.75 * scale), Math.max(0.08, 1.6 * scale), new THREE.Color(0xd8d2c6), null, 0, false, scale);
+  if (quayGeo) group.add(setShadow(new THREE.Mesh(quayGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.88, 0.02, { vertexColors: true }), scale, 0.75)), true, true));
 
   // Floating marina pontoons jutting into Port Hercule
   const pontoonMat = makeStdMat(0xc7b9a4, 0.82, 0.04);

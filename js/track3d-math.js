@@ -278,7 +278,7 @@ function segIntersect2D(a, b, c, d) {
 // Trim local bowtie self-intersections and 180-degree spikes from offset polylines (walls, kerbs, road edges).
 export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 28) {
   if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
-  let p = pts.map(q => ({ x: q.x, z: q.z }));
+  let p = pts.map(q => (q.m !== undefined ? { x: q.x, z: q.z, m: q.m } : { x: q.x, z: q.z }));
   let y = ys ? [...ys] : null;
 
   for (let pass = 0; pass < 4; pass++) {
@@ -299,15 +299,17 @@ export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow =
         const hit = segIntersect2D(p[i], p[iNext], p[j], p[jNext]);
         if (!hit) continue;
         const yHit = y ? y[i] + (y[iNext] - y[i]) * hit.t : 0;
+        const mHit = (p[i].m !== undefined && p[iNext].m !== undefined) ? p[i].m + (p[iNext].m - p[i].m) * hit.t : undefined;
+        const hitPt = mHit !== undefined ? { x: hit.x, z: hit.z, m: mHit } : { x: hit.x, z: hit.z };
         const np = [], ny = y ? [] : null;
         if (!closed || i < j) {
           for (let k = 0; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
-          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          np.push(hitPt); if (ny) ny.push(yHit);
           for (let k = j + 1; k < n; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
         } else {
           // Wrap-around loop [i+1 .. n-1, 0 .. j] trimmed; keep [jNext .. i] + hit
           for (let k = jNext; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
-          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          np.push(hitPt); if (ny) ny.push(yHit);
         }
         p = np; y = ny;
         changed = true; trimmed = true;

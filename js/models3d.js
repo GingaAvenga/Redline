@@ -6,21 +6,48 @@ import { themeFor, buildEnvCache } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
-import { createGrassTextures, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildMiterRibbonGeo, buildWallRibbonGeo, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
+import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
+import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildWallRibbonGeo, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
+import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
+
+function inRing2D(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function inAnyPoly(x, y, polys) {
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i], b = p.bbox;
+    if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) continue;
+    if (!inRing2D(x, y, p.outer)) continue;
+    let inHole = false;
+    if (p.holes) {
+      for (let h = 0; h < p.holes.length; h++) {
+        if (inRing2D(x, y, p.holes[h])) { inHole = true; break; }
+      }
+    }
+    if (!inHole) return true;
+  }
+  return false;
+}
 
 const MED_IDS = new Set(['monza', 'monaco', 'southgarda']);
 const COASTAL_IDS = new Set(['longbeach']);
 
 function buildRoadSurface(ctx) {
-  const { G, T, N, toWorld, scale, group, vTrack, hw, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
+  const { G, T, N, toWorld, scale, group, vTrack, hw, isStreet, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
   const VN = vTrack.N;
-  const trackCols = [-1, -0.5, 0, 0.5, 1];
+  const trackCols = [-1, -0.68, -0.34, 0, 0.34, 0.68, 1];
   const nCols = trackCols.length;
   const aPos = new Float32Array(VN * nCols * 3);
   const aUv = new Float32Array(VN * nCols * 2);
   const aCol = new Float32Array(VN * nCols * 3);
+  const aRub = new Float32Array(VN * nCols);
   const aIdx = new Uint32Array(VN * (nCols - 1) * 6);
   const leftEdge1 = [], leftEdge2 = [], rightEdge1 = [], rightEdge2 = [];
   const edgeW = Math.max(0.32, G.hw * 0.055);
@@ -29,7 +56,7 @@ function buildRoadSurface(ctx) {
     const s = vTrack.s[i];
     const cx = vTrack.cx[i], cy = vTrack.cy[i], nx = vTrack.nx[i], ny = vTrack.ny[i];
     const lineD = vTrack.line[i] || 0;
-    const brakeDark = (vTrack.cn[i] || 0) * 0.14;
+    const brakeDark = (vTrack.cn[i] || 0) * 0.45;
     for (let c = 0; c < nCols; c++) {
       const dM = trackCols[c] * G.hw;
       const w = toWorld(cx + nx * dM, cy + ny * dM);
@@ -38,9 +65,10 @@ function buildRoadSurface(ctx) {
       aPos[vi * 3] = w.x; aPos[vi * 3 + 1] = y; aPos[vi * 3 + 2] = w.z;
       aUv[vi * 2] = s / 10; aUv[vi * 2 + 1] = (trackCols[c] * 0.5 + 0.5) * (G.hw * 2 / 10);
       const distLine = Math.abs(dM - lineD) / Math.max(1, G.hw);
-      const rubber = Math.exp(-(distLine * distLine) * 4.5) * (0.20 + brakeDark);
-      const edgeAO = (c === 0 || c === nCols - 1) ? 0.08 : 0;
-      const lum = Math.max(0.62, 1.0 - rubber - edgeAO);
+      const rubberAmt = Math.min(1, Math.exp(-(distLine * distLine) * 4.8) * (0.72 + brakeDark));
+      aRub[vi] = rubberAmt;
+      const edgeAO = (c === 0 || c === nCols - 1) ? 0.07 : 0;
+      const lum = Math.max(0.74, 1.0 - rubberAmt * 0.10 - edgeAO);
       aCol[vi * 3] = lum; aCol[vi * 3 + 1] = lum; aCol[vi * 3 + 2] = lum * 1.02;
     }
     leftEdge1.push(toWorld(cx - nx * G.hw, cy - ny * G.hw));
@@ -60,13 +88,15 @@ function buildRoadSurface(ctx) {
   asphaltGeo.setAttribute('position', new THREE.BufferAttribute(aPos, 3));
   asphaltGeo.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
   asphaltGeo.setAttribute('color', new THREE.BufferAttribute(aCol, 3));
+  asphaltGeo.setAttribute('aRubber', new THREE.BufferAttribute(aRub, 1));
   asphaltGeo.setIndex(new THREE.BufferAttribute(aIdx, 1));
   asphaltGeo.computeVertexNormals();
 
-  const trackMesh = new THREE.Mesh(asphaltGeo, new THREE.MeshStandardMaterial({
+  const trackMat = enhanceAsphaltMaterial(new THREE.MeshStandardMaterial({
     map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.035,
-    vertexColors: true, roughness: 0.82, metalness: 0.05,
-  }));
+    vertexColors: true, roughness: 0.80, metalness: 0.04,
+  }), scale);
+  const trackMesh = new THREE.Mesh(asphaltGeo, trackMat);
   trackMesh.receiveShadow = true;
   trackMesh.castShadow = T.id === 'suzuka';
   trackMesh.renderOrder = 10;
@@ -77,8 +107,8 @@ function buildRoadSurface(ctx) {
   if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
   if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
 
-  // Narrow tarmac verge outside white edge lines so grass does not razor-cut into the track edge
-  if (T.type !== 'oval') {
+  // Street circuits keep a solid concrete shoulder outside edge lines; road/kart/oval tracks use ragged skirts + shell grass verges
+  if (isStreet) {
     const vergeGeos = [];
     const vergeW = Math.min(0.85, G.hw * 0.12);
     for (const side of [-1, 1]) {
@@ -103,10 +133,10 @@ function buildRoadSurface(ctx) {
       }
     }
     if (vergeGeos.length) {
-      const vm = new THREE.Mesh(mergeGeos(vergeGeos), new THREE.MeshStandardMaterial({
+      const vm = new THREE.Mesh(mergeGeos(vergeGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
         map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.02,
         color: 0x9aa0a8, roughness: 0.88, metalness: 0.04, depthWrite: false,
-      }));
+      }), scale));
       vm.receiveShadow = true;
       vm.renderOrder = 9;
       group.add(vm);
@@ -127,9 +157,9 @@ function buildRoadSurface(ctx) {
     }
     const bridgeWallCol = new THREE.Color(0xcbd5e1);
     const bridgeDeckH = Math.max(0.14, 1.3 * scale), bridgeParapetH = Math.max(0.12, 1.15 * scale);
-    const parapetMat = makeStdMat(0xdce2e8, 0.72, 0.08, { vertexColors: true });
+    const parapetMat = enhanceBarrierMaterial(makeStdMat(0xdce2e8, 0.90, 0.02, { vertexColors: true }), scale, 1.15);
     for (const sidePts of [bridgePtsL, bridgePtsR]) {
-      const wg = buildWallRibbonGeo(sidePts, k => bridgeY[k] - bridgeDeckH * 0.65, bridgeDeckH * 0.65 + bridgeParapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false);
+      const wg = buildWallRibbonGeo(sidePts, k => bridgeY[k] - bridgeDeckH * 0.65, bridgeDeckH * 0.65 + bridgeParapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false, scale);
       if (wg) group.add(setShadow(new THREE.Mesh(wg, parapetMat)));
     }
     const pierMat = makeStdMat(0x94a3b8, 0.78, 0.08);
@@ -161,10 +191,10 @@ function buildPitLane(ctx) {
   const pitHalfW = G.pit.halfW * scale;
   const pitGeo = buildMiterRibbonGeo(pitCtr, pitHalfW, k => pitY[k], 10 * scale, false);
   if (pitGeo) {
-    const pitMesh = new THREE.Mesh(pitGeo, new THREE.MeshStandardMaterial({
+    const pitMesh = new THREE.Mesh(pitGeo, enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
       map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.025,
       color: 0xe4e8ee, roughness: 0.84, metalness: 0.04,
-    }));
+    }), scale));
     pitMesh.receiveShadow = true;
     pitMesh.renderOrder = 9;
     group.add(pitMesh);
@@ -178,8 +208,8 @@ function buildPitLane(ctx) {
     pitWallPts.push(toWorld(q.x, q.y));
     pitWallY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
   }
-  const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false);
-  if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, makeStdMat(0xffffff, 0.72, 0.1, { vertexColors: true }))));
+  const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false, scale);
+  if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, 1.05))));
 
   // Fast-lane / pit-box divider line (sized in real meters and kept clear of pit boxes)
   const divL = [], divR = [], divY = [];
@@ -377,9 +407,12 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const kerbH = Math.max(0.004, (G.type === 'kart' || G.type === 'oval' ? 0.024 : 0.055) * scale);
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
   const kerbCenterOffset = G.hw + 0.60;
+  const kerbActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const runoffActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const gravelActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
 
   for (const side of [-1, 1]) {
-    const active = new Uint8Array(N);
+    const active = kerbActive[String(side)];
     const gKerb = side < 0 ? G.kerbL : G.kerbR;
     if (gKerb) {
       for (let i = 0; i < N; i++) {
@@ -410,11 +443,15 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       i = j;
     }
   }
-  if (kerbGeos.length) group.add(setShadow(new THREE.Mesh(mergeGeos(kerbGeos), makeStdMat(0xffffff, 0.62, 0.06, { vertexColors: true })), true, true));
+  if (kerbGeos.length) {
+    const kerbMat = enhanceKerbMaterial(makeStdMat(0xffffff, 0.78, 0.03, { vertexColors: true }), scale);
+    group.add(setShadow(new THREE.Mesh(mergeGeos(kerbGeos), kerbMat), true, true));
+  }
 
-  const runoffGeos = [];
+  const runoffGeos = [], runoffSkirtGeos = [];
+  const runoffSkirtW = 0.50;
   for (const side of [-1, 1]) {
-    const active = new Uint8Array(N);
+    const active = runoffActive[String(side)];
     for (const rf of art.runoffs) {
       if (rf.side !== side || profile.inPitCorridor(rf.i * G.ds, side, 8)) continue;
       const mx1 = G.cx[rf.i] + G.nx[rf.i] * side * (G.hw * 1.55), my1 = G.cy[rf.i] + G.ny[rf.i] * side * (G.hw * 1.55);
@@ -427,37 +464,60 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     while (i < N) {
       if (!active[i]) { i++; continue; }
       const lP = [], rP = [], ys = [];
+      const skL = [], skR = [];
       let j = i;
       while (j < N && active[j]) j++;
       const endK = Math.min(VN - 1, j * sub - 1);
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
+        const dOut = G.hw * 2.15;
         const pIn = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw + 0.8), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw + 0.8));
-        const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 2.15), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 2.15));
-        if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
+        const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * dOut, vTrack.cy[vi] + vTrack.ny[vi] * side * dOut);
+        const pSkOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (dOut + runoffSkirtW), vTrack.cy[vi] + vTrack.ny[vi] * side * (dOut + runoffSkirtW));
+        if (side > 0) {
+          lP.push(pIn); rP.push(pOut);
+          skL.push(pOut); skR.push(pSkOut);
+        } else {
+          lP.push(pOut); rP.push(pIn);
+          skL.push(pSkOut); skR.push(pOut);
+        }
         ys.push(0.046 + profile.elevAt(vTrack.s[vi]));
       }
       if (lP.length >= 2) {
         const rg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 12 * scale);
         if (rg) runoffGeos.push(rg);
+        if (!isStreet) {
+          const skg = buildSkirtRibbonGeo(skL, skR, k => ys[k], k => ys[k], side > 0 ? 1 : 0, side > 0 ? 0 : 1, false, 12 * scale);
+          if (skg) runoffSkirtGeos.push(skg);
+        }
       }
       i = j;
     }
   }
+  let runoffTex = null;
   if (runoffGeos.length) {
-    const rm = new THREE.Mesh(mergeGeos(runoffGeos), new THREE.MeshStandardMaterial({
-      map: createRunoffTexture(theme.runoff, 47), bumpMap: ctx.asphaltBump, bumpScale: 0.02,
-      roughness: 0.9, metalness: 0.03, depthWrite: false,
-    }));
+    runoffTex = createRunoffTexture(theme.runoff, 47);
+    const rm = new THREE.Mesh(mergeGeos(runoffGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
+      map: runoffTex, bumpMap: ctx.asphaltBump, bumpScale: 0.02,
+      roughness: 0.86, metalness: 0.03, depthWrite: false,
+    }), scale));
     rm.receiveShadow = true;
     rm.renderOrder = 8;
     group.add(rm);
+  }
+  if (runoffSkirtGeos.length) {
+    const skMat = createTransitionSkirtMaterial(runoffTex || createRunoffTexture(theme.runoff, 47), ctx.asphaltBump, 0xffffff, scale);
+    const sm = new THREE.Mesh(mergeGeos(runoffSkirtGeos), skMat);
+    sm.receiveShadow = true;
+    sm.renderOrder = 8.5;
+    sm.userData.transitionSkirt = 'runoff';
+    group.add(sm);
   }
 
   if (!isOval && !isStreet && !hasEnoughOsmGravel && G.gravelSide) {
     const procGravel = [];
     for (const side of [-1, 1]) {
-      const ok = new Uint8Array(N);
+      const ok = gravelActive[String(side)];
       for (let i = 0; i < N; i++) {
         if (G.gravelSide[i] !== side || profile.inPitCorridor(i * G.ds, side, 10)) continue;
         let clear = true;
@@ -490,6 +550,190 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     }
     if (procGravel.length) addMergedGround(group, procGravel, getGravelMat, 5);
   }
+
+  return { kerbActive, runoffActive, gravelActive };
+}
+
+// Ragged asphalt-to-grass transition skirts and near-track shell-textured grass verges/infields.
+function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
+  const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, asphaltMap, asphaltBump, grassBump, grassUniforms } = ctx;
+  if (isStreet) return;
+  const VN = vTrack.N, sub = vTrack.sub;
+  const { kerbActive, runoffActive, gravelActive } = surfaceFlags;
+
+  const underKerbGeos = [];
+  const trackSkirtGeos = [];
+  const grassVergeGeos = [];
+  const skirtW = 0.48;
+  const sides = [-1, 1];
+
+  const isGrassBlocked = (mx, my, nodeIdx) => (
+    clearance.pitClearance(mx, my) < 0.7 ||
+    clearance.otherTrackClearance(mx, my, nodeIdx) < 0.7 ||
+    inAnyPoly(mx, my, osmExcludePolys)
+  );
+
+  for (const side of sides) {
+    const kAct = kerbActive[String(side)];
+    const rAct = runoffActive[String(side)];
+    const gAct = gravelActive[String(side)];
+    const isOvalOuter = isOval && side !== G.pitSide;
+
+    // 1. Narrow tarmac strip under kerbs + ragged 0.48m transition skirt along non-runoff track borders
+    // (Ovals have concrete outer wall flush with the banked outside, so only the inner oval apron gets a skirt.)
+    let i = 0;
+    while (!isOvalOuter && i < VN) {
+      const nodeI = Math.floor(i / sub) % N;
+      const inPit = profile.inPitCorridor(vTrack.s[i], side, 2);
+      if (inPit || rAct[nodeI]) { i++; continue; }
+      const skL = [], skR = [], skY = [];
+      const ukL = [], ukR = [], ukY = [];
+      let j = i;
+      while (j < VN) {
+        const nj = Math.floor(j / sub) % N;
+        if (profile.inPitCorridor(vTrack.s[j], side, 2) || rAct[nj]) break;
+        const hasK = !!kAct[nj];
+        const dIn = hasK ? (G.hw + 1.22) : G.hw;
+        const dOut = dIn + skirtW;
+        const pIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dIn, vTrack.cy[j] + vTrack.ny[j] * side * dIn);
+        const pOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dOut, vTrack.cy[j] + vTrack.ny[j] * side * dOut);
+        if (side > 0) { skL.push(pIn); skR.push(pOut); } else { skL.push(pOut); skR.push(pIn); }
+        skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0012);
+
+        if (hasK) {
+          const uIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * G.hw, vTrack.cy[j] + vTrack.ny[j] * side * G.hw);
+          const uOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * (G.hw + 1.25), vTrack.cy[j] + vTrack.ny[j] * side * (G.hw + 1.25));
+          if (side > 0) { ukL.push(uIn); ukR.push(uOut); } else { ukL.push(uOut); ukR.push(uIn); }
+          ukY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0022);
+        } else if (ukL.length >= 2) {
+          const ug = buildFlatRibbonGeo(ukL, ukR, k => ukY[k], k => ukY[k], false, 10 * scale);
+          if (ug) underKerbGeos.push(ug);
+          ukL.length = 0; ukR.length = 0; ukY.length = 0;
+        } else {
+          ukL.length = 0; ukR.length = 0; ukY.length = 0;
+        }
+        j++;
+      }
+      if (ukL.length >= 2) {
+        const ug = buildFlatRibbonGeo(ukL, ukR, k => ukY[k], k => ukY[k], false, 10 * scale);
+        if (ug) underKerbGeos.push(ug);
+      }
+      if (skL.length >= 2) {
+        const closed = i === 0 && j === VN;
+        const sg = buildSkirtRibbonGeo(skL, skR, k => skY[k], k => skY[k], side > 0 ? 1 : 0, side > 0 ? 0 : 1, closed, 10 * scale);
+        if (sg) trackSkirtGeos.push(sg);
+      }
+      i = j;
+    }
+
+    // 2. Near-track grass verge ribbon extending 12-15cm underneath asphalt/runoff skirts with tapered stray border tufts
+    let gRows = [];
+    const flushGrass = (closed = false) => {
+      if (gRows.length >= 2) {
+        const gg = buildGrassVergeGeo(gRows, closed, 44 * scale);
+        if (gg) grassVergeGeos.push(gg);
+      }
+      gRows = [];
+    };
+    let allValid = true;
+    let prevHasR = null;
+    for (let vi = 0; vi < VN; vi++) {
+      const nodeI = Math.floor(vi / sub) % N;
+      const elev = profile.elevAt(vTrack.s[vi]);
+      if (elev > 0.03 || profile.inPitCorridor(vTrack.s[vi], side, 2) || gAct[nodeI]) {
+        allValid = false;
+        prevHasR = null;
+        flushGrass(false);
+        continue;
+      }
+      const hasR = !isOvalOuter && !!rAct[nodeI];
+      if (prevHasR !== null && hasR !== prevHasR) {
+        allValid = false;
+        flushGrass(false);
+      }
+      prevHasR = hasR;
+      const hasK = !isOvalOuter && !hasR && !!kAct[nodeI];
+      const wallDist = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dBorder = isOvalOuter ? (wallDist + 0.30) : hasR ? (G.hw * 2.15) : hasK ? (G.hw + 1.22) : G.hw;
+      const skW = isOvalOuter ? 0.28 : hasR ? 0.50 : skirtW;
+      const yBorder = isOvalOuter ? (0.015 + elev) : hasR ? (0.046 + elev) : profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
+
+      // Check that the near-border grass strip itself is clear of gravel, water, paddock, pit lane, and other track loops
+      const checkD = dBorder + skW + 0.35;
+      if (isGrassBlocked(cx + nx * side * checkD, cy + ny * side * checkD, nodeI)) {
+        allValid = false;
+        flushGrass(false);
+        continue;
+      }
+
+      // Probe outward to choose safe verge width without overlapping gravel, water, buildings, or opposite track segments
+      const maxOut = Math.min(dBorder + 20, Math.max(wallDist + 10, dBorder + 12));
+      let dOut = dBorder + skW + 1.0;
+      for (const stepD of [dBorder + skW + 2.5, dBorder + skW + 6.0, dBorder + skW + 11.0, maxOut]) {
+        if (stepD <= dOut) continue;
+        const px = cx + nx * side * stepD, py = cy + ny * side * stepD;
+        if (isGrassBlocked(px, py, nodeI)) break;
+        dOut = stepD;
+      }
+
+      // 5 columns: underlap beneath skirt (14cm+ under outer edge) -> stray border tufts -> verge -> ground blend -> outer fade
+      const d0 = dBorder + 0.08;
+      const d1 = dBorder + skW - 0.14;
+      const d2 = dBorder + skW + 0.40;
+      const d3 = Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55);
+      const d4 = Math.max(d3 + 0.5, dOut);
+      const ds = [d0, d1, d2, d3, d4];
+      const yGround = Math.min(yBorder - 0.003, 0.015 + elev);
+      const ysRaw = [yBorder - 0.0035, yBorder - 0.0032, yBorder - 0.0025, yGround, Math.min(yGround, 0.012 + elev)];
+      const tapersRaw = [0.0, 0.30, 0.88, 1.0, 0.0];
+
+      const pts = [], ys = [], taper = [];
+      if (side > 0) {
+        for (let c = 0; c < 5; c++) {
+          pts.push(toWorld(cx + nx * ds[c], cy + ny * ds[c]));
+          ys.push(ysRaw[c]);
+          taper.push(tapersRaw[c]);
+        }
+      } else {
+        for (let c = 4; c >= 0; c--) {
+          pts.push(toWorld(cx - nx * ds[c], cy - ny * ds[c]));
+          ys.push(ysRaw[c]);
+          taper.push(tapersRaw[c]);
+        }
+      }
+      gRows.push({ pts, ys, taper });
+    }
+    flushGrass(allValid && gRows.length === VN);
+  }
+
+  if (underKerbGeos.length) {
+    const um = new THREE.Mesh(mergeGeos(underKerbGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
+      map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.02,
+      color: 0x9aa0a8, roughness: 0.88, metalness: 0.03, depthWrite: false,
+    }), scale));
+    um.receiveShadow = true;
+    um.renderOrder = 9;
+    group.add(um);
+  }
+  if (trackSkirtGeos.length) {
+    const skMat = createTransitionSkirtMaterial(asphaltMap, asphaltBump, 0x9aa0a8, scale);
+    const sm = new THREE.Mesh(mergeGeos(trackSkirtGeos), skMat);
+    sm.receiveShadow = true;
+    sm.renderOrder = 11;
+    sm.userData.transitionSkirt = 'asphalt';
+    group.add(sm);
+  }
+  if (grassVergeGeos.length) {
+    const mergedVerge = mergeGeos(grassVergeGeos);
+    if (mergedVerge) {
+      const vergeBaseMat = new THREE.MeshStandardMaterial({
+        map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035,
+        roughness: 0.95, metalness: 0.0,
+      });
+      addGrassShellMeshes(group, mergedVerge, vergeBaseMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.4, true);
+    }
+  }
 }
 
 function buildSafetyBarriers(ctx, osmBarrierGeos) {
@@ -500,6 +744,14 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const wallHalfThickM = 0.5 * wallThick / scale;
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
 
+  const wallScuffAt = (vi, side) => {
+    const kIdx = Math.floor(vi / sub) % N;
+    const outsideSide = (G.signedK?.[kIdx] ?? 0) >= 0 ? -1 : 1;
+    const cn = vTrack.cn[vi] || 0;
+    if (isOval) return side === -G.pitSide ? (0.35 + 0.65 * Math.min(1, cn * 1.5)) : 0.18;
+    return side === outsideSide ? (0.28 + 0.72 * Math.min(1, cn * 1.4)) : (0.18 + 0.22 * cn);
+  };
+
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
       const pts = [], ys = [];
@@ -508,10 +760,11 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.asphaltClearance(wx, wy) <= 0.25) continue;
-        pts.push(toWorld(wx, wy));
+        const w = toWorld(wx, wy);
+        pts.push({ x: w.x, z: w.z, m: wallScuffAt(vi, side) });
         ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
-      const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, null, 0, true);
+      const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, null, 0, true, scale);
       if (g) trackWallGeos.push(g);
       return;
     }
@@ -524,7 +777,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       const endK = Math.min(VN - 1, j * sub - 1);
       const flush = () => {
         if (pts.length >= 2) {
-          const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false);
+          const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false, scale);
           if (g) trackWallGeos.push(g);
         }
         pts = []; ys = [];
@@ -538,7 +791,8 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
           flush();
           continue;
         }
-        pts.push(toWorld(wx, wy));
+        const w = toWorld(wx, wy);
+        pts.push({ x: w.x, z: w.z, m: wallScuffAt(vi, side) });
         ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       flush();
@@ -561,7 +815,10 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   }
 
   const allWallGeos = [...osmBarrierGeos, ...trackWallGeos];
-  if (allWallGeos.length) group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), makeStdMat(0xffffff, 0.65, 0.14, { vertexColors: true })), true, true));
+  if (allWallGeos.length) {
+    const wallMat = enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, isOval ? 1.45 : 1.15);
+    group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), wallMat), true, true));
+  }
 }
 
 function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
@@ -765,6 +1022,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
 
   const vTrack = buildVisualTrackSamples(G, 2.0);
   const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
+  const grassUniforms = createGrassSharedUniforms(scale);
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   let cachedGravelMat = null;
   const getGravelMat = () => cachedGravelMat || (cachedGravelMat = new THREE.MeshStandardMaterial({
@@ -775,14 +1033,15 @@ export function buildTrackScene(G, T, toWorld, scale) {
     N: G.N, vTrack, hw: G.hw * scale,
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
-    asphaltMap, asphaltBump, grassBump, getGravelMat,
+    asphaltMap, asphaltBump, grassBump, getGravelMat, grassUniforms,
     whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false }),
   };
 
-  const { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
+  const { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
   buildRoadSurface(ctx);
   const pitStalls = buildPitLane(ctx);
-  buildKerbsAndRunoff(ctx, hasEnoughOsmGravel);
+  const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel);
+  buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
   buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
@@ -858,7 +1117,9 @@ export function buildTrackScene(G, T, toWorld, scale) {
     updatePitCrew,
     setOccluderView: occGhost.setView,
     dispose: occGhost.dispose,
-    update(timeSec) {
+    grassUniforms,
+    update(timeSec, camInfo = null) {
+      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
     },

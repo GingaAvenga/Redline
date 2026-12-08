@@ -11,10 +11,18 @@ export function overlapsBuildings(boxes, mx, my, padM) {
 }
 
 /* ---------- BufferGeometry merging ---------- */
+const MERGE_EXTRA_ATTRS = [
+  ['aAlpha', 1],
+  ['aEdgeTaper', 1],
+  ['aScuff', 1],
+  ['aAlong', 3],
+];
+
 export function mergeGeos(list) {
   if (!list || !list.length) return null;
   let totalV = 0, totalI = 0;
   let hasUv = true, hasCol = true;
+  const hasExtra = MERGE_EXTRA_ATTRS.map(() => true);
   for (const g of list) {
     const p = g.getAttribute('position');
     if (!p || !p.count) continue;
@@ -22,6 +30,9 @@ export function mergeGeos(list) {
     totalI += g.index ? g.index.count : p.count;
     if (!g.getAttribute('uv')) hasUv = false;
     if (!g.getAttribute('color')) hasCol = false;
+    for (let e = 0; e < MERGE_EXTRA_ATTRS.length; e++) {
+      if (!g.getAttribute(MERGE_EXTRA_ATTRS[e][0])) hasExtra[e] = false;
+    }
   }
   if (!totalV || !totalI) {
     for (const g of list) g.dispose();
@@ -31,6 +42,7 @@ export function mergeGeos(list) {
   const norm = new Float32Array(totalV * 3);
   const uv = hasUv ? new Float32Array(totalV * 2) : null;
   const col = hasCol ? new Float32Array(totalV * 3) : null;
+  const extras = MERGE_EXTRA_ATTRS.map(([, sz], e) => (hasExtra[e] ? new Float32Array(totalV * sz) : null));
   const idx = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
 
   let vOff = 0, iOff = 0;
@@ -43,6 +55,9 @@ export function mergeGeos(list) {
     norm.set(n.array, vOff * 3);
     if (uv) uv.set(g.getAttribute('uv').array, vOff * 2);
     if (col) col.set(g.getAttribute('color').array, vOff * 3);
+    for (let e = 0; e < MERGE_EXTRA_ATTRS.length; e++) {
+      if (extras[e]) extras[e].set(g.getAttribute(MERGE_EXTRA_ATTRS[e][0]).array, vOff * MERGE_EXTRA_ATTRS[e][1]);
+    }
     if (g.index) {
       const src = g.index.array;
       for (let k = 0; k < src.length; k++) idx[iOff + k] = src[k] + vOff;
@@ -59,6 +74,9 @@ export function mergeGeos(list) {
   out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   if (uv) out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   if (col) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  for (let e = 0; e < MERGE_EXTRA_ATTRS.length; e++) {
+    if (extras[e]) out.setAttribute(MERGE_EXTRA_ATTRS[e][0], new THREE.BufferAttribute(extras[e], MERGE_EXTRA_ATTRS[e][1]));
+  }
   out.setIndex(new THREE.BufferAttribute(idx, 1));
   return out;
 }
@@ -280,6 +298,63 @@ export function buildFlatRibbonGeo(leftPts, rightPts, yLeftFn, yRightFn, closed 
   return geo;
 }
 
+// Transition skirt ribbon with per-vertex aAlpha (1.0 inner border, 0.0 outer edge) and +Y upward winding.
+export function buildSkirtRibbonGeo(leftPts, rightPts, yLeftFn, yRightFn, leftAlpha = 1, rightAlpha = 0, closed = false, tileWorld = 1) {
+  const geo = buildFlatRibbonGeo(leftPts, rightPts, yLeftFn, yRightFn, closed, tileWorld);
+  if (!geo) return null;
+  const n = leftPts.length;
+  const alpha = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    alpha[i * 2] = leftAlpha;
+    alpha[i * 2 + 1] = rightAlpha;
+  }
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1));
+  return geo;
+}
+
+// Multi-column trackside grass verge strip with per-vertex aEdgeTaper for shell height tapering near borders.
+export function buildGrassVergeGeo(rows, closed = false, tileWorld = 10) {
+  const n = rows ? rows.length : 0;
+  if (n < 2) return null;
+  const nCols = rows[0].pts.length;
+  if (nCols < 2) return null;
+  const invTile = 1 / Math.max(1e-4, tileWorld);
+  const pos = new Float32Array(n * nCols * 3);
+  const uv = new Float32Array(n * nCols * 2);
+  const taper = new Float32Array(n * nCols);
+  for (let i = 0; i < n; i++) {
+    const row = rows[i];
+    for (let c = 0; c < nCols; c++) {
+      const vi = i * nCols + c;
+      const pt = row.pts[c];
+      pos[vi * 3] = pt.x;
+      pos[vi * 3 + 1] = row.ys[c];
+      pos[vi * 3 + 2] = pt.z;
+      uv[vi * 2] = pt.x * invTile;
+      uv[vi * 2 + 1] = pt.z * invTile;
+      taper[vi] = row.taper[c];
+    }
+  }
+  const segs = closed ? n : n - 1;
+  const idx = new Uint32Array(segs * (nCols - 1) * 6);
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % n;
+    for (let c = 0; c < nCols - 1; c++) {
+      const a = i * nCols + c, b = a + 1, c2 = j * nCols + c, d = c2 + 1;
+      const base = (i * (nCols - 1) + c) * 6;
+      idx[base] = a; idx[base + 1] = b; idx[base + 2] = c2;
+      idx[base + 3] = b; idx[base + 4] = d; idx[base + 5] = c2;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('aEdgeTaper', new THREE.BufferAttribute(taper, 1));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // Clamped-miter flat ribbon with optional semicircular end-caps for smooth road junctions
 export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = false) {
   if (!pts || pts.length < 2) return null;
@@ -368,7 +443,7 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
 }
 
 // Smooth mitered 3D extruded wall along a polyline (unfolds local offset bowties so corners never spike)
-export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, stripeLen = 0, closed = false) {
+export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, stripeLen = 0, closed = false, scale = 1, scuffFn = null) {
   if (!pts || pts.length < 2) return null;
   const rawYs = new Array(pts.length);
   for (let i = 0; i < pts.length; i++) rawYs[i] = yBaseFn(i);
@@ -417,18 +492,23 @@ export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB =
   // 3 visible quads per segment (top, left side, right side) = 12 verts, 18 indices per seg
   const pos = new Float32Array(segs * 12 * 3);
   const norm = new Float32Array(segs * 12 * 3);
+  const uv = new Float32Array(segs * 12 * 2);
   const col = new Float32Array(segs * 12 * 3);
+  const scuff = new Float32Array(segs * 12);
   const idx = new Uint32Array(segs * 18);
+  const invScale = 1 / Math.max(1e-4, scale || 1);
 
   let runDist = 0;
   let vi = 0, ii = 0;
-  const pushQuad = (p0, p1, p2, p3, nx, ny, nz, c) => {
+  const pushQuad = (p0, p1, p2, p3, uvs, scVals, nx, ny, nz, c) => {
     const base = vi;
     const arr = [p0, p1, p2, p3];
     for (let k = 0; k < 4; k++) {
       pos[vi * 3] = arr[k][0]; pos[vi * 3 + 1] = arr[k][1]; pos[vi * 3 + 2] = arr[k][2];
       norm[vi * 3] = nx; norm[vi * 3 + 1] = ny; norm[vi * 3 + 2] = nz;
+      uv[vi * 2] = uvs[k][0]; uv[vi * 2 + 1] = uvs[k][1];
       col[vi * 3] = c.r; col[vi * 3 + 1] = c.g; col[vi * 3 + 2] = c.b;
+      scuff[vi] = scVals[k];
       vi++;
     }
     idx[ii++] = base; idx[ii++] = base + 1; idx[ii++] = base + 2;
@@ -441,23 +521,29 @@ export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB =
     const y0 = yArr[i], y1 = yArr[j];
     const t0 = y0 + height, t1 = y1 + height;
     const c = (colB && stripeLen > 0 && Math.floor(runDist / stripeLen) % 2 === 1) ? colB : colA;
+    const u0 = runDist * invScale;
+    const u1 = (runDist + segL) * invScale;
     runDist += segL;
 
+    const s0 = p[i].m !== undefined ? p[i].m : (scuffFn ? scuffFn(p[i].x, p[i].z) : 0.30);
+    const s1 = p[j].m !== undefined ? p[j].m : (scuffFn ? scuffFn(p[j].x, p[j].z) : 0.30);
     const l0 = left[i], l1 = left[j], r0 = right[i], r1 = right[j];
     const onx = segN[i].nx, onz = segN[i].nz;
 
-    // Top face (+Y)
-    pushQuad([l0.x, t0, l0.z], [r0.x, t0, r0.z], [r1.x, t1, r1.z], [l1.x, t1, l1.z], 0, 1, 0, c);
+    // Top face (+Y): v = 1.5 tags top cap so grime/scuff bands apply only to vertical sides
+    pushQuad([l0.x, t0, l0.z], [r0.x, t0, r0.z], [r1.x, t1, r1.z], [l1.x, t1, l1.z], [[u0, 1.5], [u0, 1.5], [u1, 1.5], [u1, 1.5]], [0, 0, 0, 0], 0, 1, 0, c);
     // Right face (+normal)
-    pushQuad([r0.x, y0, r0.z], [r1.x, y1, r1.z], [r1.x, t1, r1.z], [r0.x, t0, r0.z], onx, 0, onz, c);
+    pushQuad([r0.x, y0, r0.z], [r1.x, y1, r1.z], [r1.x, t1, r1.z], [r0.x, t0, r0.z], [[u0, 0], [u1, 0], [u1, 1], [u0, 1]], [s0, s1, s1, s0], onx, 0, onz, c);
     // Left face (-normal)
-    pushQuad([l1.x, y1, l1.z], [l0.x, y0, l0.z], [l0.x, t0, l0.z], [l1.x, t1, l1.z], -onx, 0, -onz, c);
+    pushQuad([l1.x, y1, l1.z], [l0.x, y0, l0.z], [l0.x, t0, l0.z], [l1.x, t1, l1.z], [[u1, 0], [u0, 0], [u0, 1], [u1, 1]], [s1, s0, s0, s1], -onx, 0, -onz, c);
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aScuff', new THREE.BufferAttribute(scuff, 1));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   return geo;
 }
@@ -523,12 +609,16 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
   // 3 quads per segment (inner ramp, crest plateau, outer drop) = 12 verts, 18 indices per seg
   const pos = new Float32Array(segCount * 12 * 3);
   const norm = new Float32Array(segCount * 12 * 3);
+  const uv = new Float32Array(segCount * 12 * 2);
   const col = new Float32Array(segCount * 12 * 3);
+  const along = new Float32Array(segCount * 12 * 3);
   const idx = new Uint32Array(segCount * 18);
+  const latFracs = [0.0, 0.28, 0.82, 1.0];
+  const invStripe = 1 / Math.max(1e-4, stripeLen || 1);
 
   let runDist = 0;
   let vi = 0, ii = 0;
-  const pushQuad = (a, b, cPt, dPt, clr) => {
+  const pushQuad = (a, b, cPt, dPt, uvs, tx, tz, clr) => {
     const base = vi;
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = cPt[0] - a[0], vy = cPt[1] - a[1], vz = cPt[2] - a[2];
@@ -539,7 +629,9 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
     for (let k = 0; k < 4; k++) {
       pos[vi * 3] = arr[k][0]; pos[vi * 3 + 1] = arr[k][1]; pos[vi * 3 + 2] = arr[k][2];
       norm[vi * 3] = qnx; norm[vi * 3 + 1] = qny; norm[vi * 3 + 2] = qnz;
+      uv[vi * 2] = uvs[k][0]; uv[vi * 2 + 1] = uvs[k][1];
       col[vi * 3] = clr.r; col[vi * 3 + 1] = clr.g; col[vi * 3 + 2] = clr.b;
+      along[vi * 3] = tx; along[vi * 3 + 1] = 0; along[vi * 3 + 2] = tz;
       vi++;
     }
     idx[ii++] = base; idx[ii++] = base + 1; idx[ii++] = base + 2;
@@ -547,14 +639,19 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
   };
 
   for (let i = 0; i < segCount; i++) {
-    const segL = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].z - p[i].z);
+    const dx = p[i + 1].x - p[i].x, dz = p[i + 1].z - p[i].z;
+    const segL = Math.hypot(dx, dz) || 1e-5;
+    const tx = dx / segL, tz = dz / segL;
     const clr = (colB && stripeLen > 0 && Math.floor(runDist / stripeLen) % 2 === 1) ? colB : colA;
+    const u0 = runDist * invStripe;
+    const u1 = (runDist + segL) * invStripe;
     runDist += segL;
     for (let k = 0; k < 3; k++) {
+      const l0 = latFracs[k], l1 = latFracs[k + 1];
       if (side > 0) {
-        pushQuad(prof[i][k], prof[i][k + 1], prof[i + 1][k + 1], prof[i + 1][k], clr);
+        pushQuad(prof[i][k], prof[i][k + 1], prof[i + 1][k + 1], prof[i + 1][k], [[u0, l0], [u0, l1], [u1, l1], [u1, l0]], tx, tz, clr);
       } else {
-        pushQuad(prof[i][k + 1], prof[i][k], prof[i + 1][k], prof[i + 1][k + 1], clr);
+        pushQuad(prof[i][k + 1], prof[i][k], prof[i + 1][k], prof[i + 1][k + 1], [[u0, l1], [u0, l0], [u1, l0], [u1, l1]], tx, tz, clr);
       }
     }
   }
@@ -562,7 +659,9 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aAlong', new THREE.BufferAttribute(along, 3));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   return geo;
 }
