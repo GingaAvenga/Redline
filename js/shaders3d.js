@@ -75,12 +75,10 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         uniform float uTime;
         uniform float uScale;
         uniform float uInvScale;
-        uniform vec4 uGrassCam;
         uniform float uShellHeight;
         uniform float uShellTotalH;
         ${useEdgeAttr ? 'attribute float aEdgeTaper;' : ''}
         varying vec3 vGrassWorldPos;
-        varying float vGrassDistFade;
         varying float vGrassEdgeTaper;
         ${WORLD_NOISE_GLSL}`
       )
@@ -90,21 +88,16 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 grassWp0 = (modelMatrix * vec4(transformed, 1.0)).xyz;
         vec2 grassMeter0 = grassWp0.xz * uInvScale;
         float gEdge = ${useEdgeAttr ? 'clamp(aEdgeTaper, 0.0, 1.0)' : '1.0'};
-        float gDistM = uGrassCam.z > 0.5
-          ? max(uGrassCam.w, length(grassWp0.xz - uGrassCam.xy) * uInvScale)
-          : distance(cameraPosition, grassWp0) * uInvScale;
-        float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
         float gMacroV = rlFbm2(grassMeter0 * 0.14);
         float gHeightVar = mix(0.72, 1.28, gMacroV);
         ${isBase ? '' : `
-        float gLift = uShellHeight * uShellTotalH * gHeightVar * gEdge * gDistFade;
+        float gLift = uShellHeight * uShellTotalH * gHeightVar * gEdge;
         transformed.y += gLift;
-        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gEdge * gDistFade;
+        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gEdge;
         transformed.x += gSway;
         transformed.z += gSway * 0.6;
         `}
         vGrassWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vGrassDistFade = gDistFade;
         vGrassEdgeTaper = gEdge;`
       );
 
@@ -113,19 +106,23 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         '#include <common>',
         `#include <common>
         uniform float uInvScale;
+        uniform vec4 uGrassCam;
         uniform float uShellHeight;
         varying vec3 vGrassWorldPos;
-        varying float vGrassDistFade;
         varying float vGrassEdgeTaper;
         ${WORLD_NOISE_GLSL}`
       )
       .replace(
         '#include <clipping_planes_fragment>',
         `vec2 gMeter = vGrassWorldPos.xz * uInvScale;
+        float gDistM = uGrassCam.z > 0.5
+          ? max(uGrassCam.w, length(vGrassWorldPos.xz - uGrassCam.xy) * uInvScale)
+          : distance(cameraPosition, vGrassWorldPos) * uInvScale;
+        float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
         float gMacro = rlFbm2(gMeter * 0.14);
         float gClump = rlFbm2(gMeter * 0.85 + vec2(5.2, 11.8));
         ${isBase ? '' : `
-        if (vGrassDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;
+        if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;
         // Domain-warped, two-angle rotated organic tuft noise (no axis-aligned grid lines)
         vec2 gWarp = vec2(
           rlNoise2(gMeter * 0.90 + vec2(3.1, 7.4)),
@@ -135,7 +132,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec2 gRot1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos / 0.072);
         vec2 gRot2 = mat2(0.4848, -0.8746, 0.8746, 0.4848) * (gPos / 0.041) + vec2(13.7, 29.3);
         float gTuft = smoothstep(0.16, 0.90, rlNoise2(gRot1) * 0.62 + rlNoise2(gRot2) * 0.38);
-        float gLocalHeight = clamp(mix(0.68, 1.28, gMacro * 0.60 + gClump * 0.40) * vGrassEdgeTaper * vGrassDistFade, 0.01, 1.32);
+        float gLocalHeight = clamp(mix(0.68, 1.28, gMacro * 0.60 + gClump * 0.40) * vGrassEdgeTaper * gDistFade, 0.01, 1.32);
         float gThresh = (pow(uShellHeight, 0.80) * 0.92) / gLocalHeight;
         if (gTuft < gThresh) discard;
         `}
@@ -149,7 +146,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 gCool = vec3(0.84, 0.94, 0.86);
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
-          ? 'mix(0.92, 0.40, vGrassDistFade * vGrassEdgeTaper)'
+          ? 'mix(0.92, 0.40, gDistFade * vGrassEdgeTaper)'
           : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
         diffuseColor.rgb *= gAo;
         ${isBase ? '' : `

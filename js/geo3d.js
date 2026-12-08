@@ -442,6 +442,66 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
   return mergeGeos(parts);
 }
 
+// Paired left/right ragged transition skirts hugging a mitered road ribbon (pit lane, service roads).
+export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1) {
+  if (!pts || pts.length < 2 || skirtW <= 0) return [];
+  const clean = [pts[0]];
+  const cleanIdx = [0];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = clean[clean.length - 1];
+    if (Math.hypot(pts[i].x - prev.x, pts[i].z - prev.z) > 1e-4) {
+      clean.push(pts[i]);
+      cleanIdx.push(i);
+    }
+  }
+  const n = clean.length;
+  if (n < 2) return [];
+
+  const segT = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = clean[i + 1].x - clean[i].x, dz = clean[i + 1].z - clean[i].z;
+    const dl = Math.hypot(dx, dz) || 1;
+    segT[i] = { x: dx / dl, z: dz / dl };
+  }
+
+  const lIn = new Array(n), lOut = new Array(n), rIn = new Array(n), rOut = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let nx, nz, miter = 1;
+    if (i === 0) {
+      nx = -segT[0].z; nz = segT[0].x;
+    } else if (i === n - 1) {
+      nx = -segT[n - 2].z; nz = segT[n - 2].x;
+    } else {
+      const t0 = segT[i - 1], t1 = segT[i];
+      const n0x = -t0.z, n0z = t0.x;
+      const n1x = -t1.z, n1z = t1.x;
+      const bx = n0x + n1x, bz = n0z + n1z;
+      const bl = Math.hypot(bx, bz);
+      if (bl < 1e-4) {
+        nx = n0x; nz = n0z;
+      } else {
+        nx = bx / bl; nz = bz / bl;
+        const dot = Math.max(0.55, nx * n0x + nz * n0z);
+        miter = Math.min(1.6, 1 / dot);
+      }
+    }
+    const offIn = halfW * miter;
+    const offOut = (halfW + skirtW) * miter;
+    lIn[i] = { x: clean[i].x - nx * offIn, z: clean[i].z - nz * offIn };
+    lOut[i] = { x: clean[i].x - nx * offOut, z: clean[i].z - nz * offOut };
+    rIn[i] = { x: clean[i].x + nx * offIn, z: clean[i].z + nz * offIn };
+    rOut[i] = { x: clean[i].x + nx * offOut, z: clean[i].z + nz * offOut };
+  }
+
+  const yClean = k => yFn(cleanIdx[k]);
+  const out = [];
+  const gL = buildSkirtRibbonGeo(lOut, lIn, yClean, yClean, 0, 1, false, tileWorld);
+  const gR = buildSkirtRibbonGeo(rIn, rOut, yClean, yClean, 1, 0, false, tileWorld);
+  if (gL) out.push(gL);
+  if (gR) out.push(gR);
+  return out;
+}
+
 // Smooth mitered 3D extruded wall along a polyline (unfolds local offset bowties so corners never spike)
 export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, stripeLen = 0, closed = false, scale = 1, scuffFn = null) {
   if (!pts || pts.length < 2) return null;

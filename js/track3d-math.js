@@ -612,3 +612,151 @@ export function evalWheelFx(fz, mass, locked, spinning, slipP, prevSlipT, dt) {
   }
   return { slipT, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
 }
+
+export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, isOval, isStreet, overlapsBuilding }) {
+  if (isOval) return [];
+  const VN = vTrack.N;
+  const wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
+  const bW = Math.max(0.35, 3.6 * scale);
+  const bT = Math.max(0.03, 0.14 * scale);
+  const boardHalfThickM = 0.5 * bT / scale;
+  const panelStepM = bW / scale;
+  const gapM = 22;
+  const pitPad = isStreet ? 6 : 10;
+
+  const brakeBoards = [];
+  if (isStreet && art?.brakeZones) {
+    for (const bz of art.brakeZones) {
+      for (const b of bz.boards || []) brakeBoards.push({ s: b.s, side: b.side });
+    }
+  }
+
+  const out = [];
+  for (const side of [-1, 1]) {
+    const fx = new Float64Array(VN);
+    const fy = new Float64Array(VN);
+    const dWalls = new Float64Array(VN);
+    for (let vi = 0; vi < VN; vi++) {
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      dWalls[vi] = dWall;
+      fx[vi] = vTrack.cx[vi] + vTrack.nx[vi] * side * dWall;
+      fy[vi] = vTrack.cy[vi] + vTrack.ny[vi] * side * dWall;
+    }
+
+    const cumArc = new Float64Array(VN + 1);
+    for (let vi = 0; vi < VN; vi++) {
+      const vj = (vi + 1) % VN;
+      cumArc[vi + 1] = cumArc[vi] + Math.hypot(fx[vj] - fx[vi], fy[vj] - fy[vi]);
+    }
+    const totalArc = cumArc[VN];
+    if (totalArc < panelStepM * 2) continue;
+
+    const sampleWallAt = (arc) => {
+      const a = ((arc % totalArc) + totalArc) % totalArc;
+      let lo = 0, hi = VN - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (cumArc[mid] <= a) lo = mid;
+        else hi = mid - 1;
+      }
+      const k = lo;
+      const kNext = (k + 1) % VN;
+      const segLen = cumArc[k + 1] - cumArc[k];
+      const t = segLen > 1e-6 ? (a - cumArc[k]) / segLen : 0;
+
+      const dWall = dWalls[k] + (dWalls[kNext] - dWalls[k]) * t;
+      const cx = vTrack.cx[k] + (vTrack.cx[kNext] - vTrack.cx[k]) * t;
+      const cy = vTrack.cy[k] + (vTrack.cy[kNext] - vTrack.cy[k]) * t;
+      let nx = vTrack.nx[k] + (vTrack.nx[kNext] - vTrack.nx[k]) * t;
+      let ny = vTrack.ny[k] + (vTrack.ny[kNext] - vTrack.ny[k]) * t;
+      const nl = Math.hypot(nx, ny) || 1;
+      nx /= nl;
+      ny /= nl;
+      const cn = (vTrack.cn[k] || 0) + ((vTrack.cn[kNext] || 0) - (vTrack.cn[k] || 0)) * t;
+      const sNext = k === VN - 1 ? G.L : vTrack.s[kNext];
+      const s = vTrack.s[k] + (sNext - vTrack.s[k]) * t;
+      const sNorm = ((s % G.L) + G.L) % G.L;
+      const i = Math.floor(sNorm / G.ds) % G.N;
+
+      const dWallMid = side * (dWall + wallHalfThickM);
+      const dFace = side * dWall;
+      const dBoard = side * (dWall - boardHalfThickM - 0.02);
+      return {
+        wx: cx + nx * dWallMid,
+        wy: cy + ny * dWallMid,
+        fx: cx + nx * dFace,
+        fy: cy + ny * dFace,
+        bx: cx + nx * dBoard,
+        by: cy + ny * dBoard,
+        cn,
+        s: sNorm,
+        i,
+        yBase: profile.surfaceYAt(sNorm, side * G.hw),
+      };
+    };
+
+    const sampleValidPanel = (arc) => {
+      const p = sampleWallAt(arc);
+      const pPrev = sampleWallAt(arc - panelStepM * 0.5);
+      const pNext = sampleWallAt(arc + panelStepM * 0.5);
+      const tx = pNext.fx - pPrev.fx;
+      const ty = pNext.fy - pPrev.fy;
+      if (Math.hypot(tx, ty) < panelStepM * 0.5) return null;
+      if (Math.max(p.cn, G.cn[p.i] || 0) >= 0.30) return null;
+      if (profile.inPitCorridor(p.s, side, pitPad)) return null;
+      if (!isStreet && G.wallFromOsm && (G.wallFromOsm[p.i] & (side > 0 ? 1 : 2))) return null;
+      if (clearance.pitClearance(p.wx, p.wy) <= 1.4 || clearance.asphaltClearance(p.wx, p.wy) <= 0.25) return null;
+      if (
+        clearance.asphaltClearance(p.bx, p.by) <= 0.5 ||
+        clearance.otherTrackClearance(p.bx, p.by, p.i) <= 1.5 ||
+        clearance.pitClearance(p.bx, p.by) <= 2.0 ||
+        overlapsBuilding(p.bx, p.by, 1.5)
+      ) return null;
+      if (isStreet) {
+        const minBrakeGap = panelStepM * 0.5 + 2.2;
+        for (const bb of brakeBoards) {
+          if (bb.side !== side) continue;
+          let ds = Math.abs(p.s - bb.s);
+          if (ds > G.L * 0.5) ds = G.L - ds;
+          if (ds < minBrakeGap) return null;
+        }
+      }
+      return {
+        mx: p.bx,
+        my: p.by,
+        yBase: p.yBase,
+        yaw: Math.atan2(tx, ty),
+        side,
+        s: p.s,
+        i: p.i,
+      };
+    };
+
+    let a = 0;
+    let runIdx = 0;
+    let firstRunStartA = -1;
+    while (a < totalArc) {
+      const maxPanels = (runIdx % 2 === 0) ? 4 : 3;
+      const cand = [];
+      for (let k = 0; k < maxPanels; k++) {
+        const centerA = a + k * panelStepM;
+        if (centerA >= totalArc) break;
+        if (firstRunStartA >= 0 && centerA + panelStepM * 0.5 > firstRunStartA + totalArc - gapM) break;
+        const panel = sampleValidPanel(centerA);
+        if (!panel) break;
+        cand.push(panel);
+      }
+      if (cand.length >= 2) {
+        const ci = runIdx % 3;
+        for (const p of cand) out.push({ ...p, ci, runIdx });
+        if (firstRunStartA < 0) firstRunStartA = a;
+        runIdx++;
+        a += cand.length * panelStepM + gapM;
+      } else {
+        a += cand.length === 1 ? panelStepM : 2.0;
+      }
+    }
+  }
+  return out;
+}

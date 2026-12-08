@@ -415,8 +415,12 @@ for (const id of TEST_IDS) {
   assert.ok(sampleShellShader.uniforms.uShellHeight.value > 0 && sampleShellShader.uniforms.uShellHeight.value <= 1.0);
   assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
   assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
-  assert.ok(sampleShellShader.vertexShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m');
+  assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
   assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
+  if (T.type !== 'street') {
+    const plainShells = byKey.get('redline-grass-shell-v1') || [];
+    assert.ok(plainShells.length >= shaders3d.GRASS_SHELL_LAYERS, `${id}: base ground plane must use shell grass`);
+  }
 
   // Verify trackObj.update updates uTime and uGrassCam in both ground and iso modes
   sceneObj.update(4.25, { mode: 'ground', targetX: 10, targetZ: -5, halfH: 20 });
@@ -427,9 +431,10 @@ for (const id of TEST_IDS) {
   assert.equal(sceneObj.grassUniforms.uGrassCam.value.z, 1);
   assert.ok(sceneObj.grassUniforms.uGrassCam.value.w > 0);
 
-  // 2. Ragged asphalt/runoff transition skirts on non-street circuits
+  // 2. Ragged asphalt/runoff/pit/service-road transition skirts on non-street circuits
   if (T.type !== 'street') {
     assert.ok(skirtMeshes.length > 0, `${id}: non-street circuit must build ragged transition skirt`);
+    assert.ok(skirtMeshes.some(m => m.userData.transitionSkirt === 'pit'), `${id}: non-street circuit must build pit road transition skirt`);
     for (const sm of skirtMeshes) {
       const aAlpha = sm.geometry.getAttribute('aAlpha');
       let hasOne = false, hasZero = false;

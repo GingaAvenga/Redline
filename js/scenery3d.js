@@ -2,16 +2,16 @@
 import * as THREE from 'three';
 import { pose, pitOffsetAt } from './geometry.js';
 import { hash2 } from './render-env.js';
-import { clipPolylineByClearance, roundPolylineCorners } from './track3d-math.js';
+import { clipPolylineByClearance, roundPolylineCorners, planBarrierBoards } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
-import { GRASS_SHELL_HEIGHT_M, addGrassShellMeshes, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
+import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
+import { GRASS_SHELL_HEIGHT_M, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
 
 export function buildOsmScenery(ctx) {
   const { G, toWorld, scale, group, theme, envCache, isStreet, isOval, isMed, isCoastal, clearance, isCamForeground, getGravelMat, grassBump, asphaltBump } = ctx;
   const polyBuckets = { farmland: [], grass: [], forest: [], gravel: [], asphalt_paddock: [], water: [] };
-  const serviceRoadGeos = [], osmBarrierGeos = [];
+  const serviceRoadGeos = [], serviceRoadSkirtGeos = [], osmBarrierGeos = [];
   const bldgWallGeos = [], bldgRoofGeos = [], gsTierGeos = [], gsRoofGeos = [];
   const spectatorList = [], treeList = [], osmBuildingsBox = [], osmExcludePolys = [];
   let hasOsmGrandstands = false;
@@ -116,6 +116,10 @@ export function buildOsmScenery(ctx) {
           const wPts = smooth.map(([x, y]) => toWorld(x, y));
           const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.035, 12 * scale, true);
           if (g) serviceRoadGeos.push(g);
+          if (!isStreet) {
+            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0345, 12 * scale);
+            for (const sg of sk) serviceRoadSkirtGeos.push(sg);
+          }
         }
       } else if (kind === 'barrier') {
         const runs = clipPolylineByClearance(
@@ -146,7 +150,7 @@ export function buildOsmScenery(ctx) {
     if (mergedOsmGrass) {
       const osmGrassBaseMat = new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.95, metalness: 0 });
       // Cap OSM polygon shell height strictly below water (0.024) & gravel (0.030) so background OSM grass never pokes through higher layers
-      const osmShellH = Math.min(GRASS_SHELL_HEIGHT_M * scale, 0.011);
+      const osmShellH = Math.min(GRASS_SHELL_HEIGHT_M * scale, 0.009);
       addGrassShellMeshes(group, mergedOsmGrass, osmGrassBaseMat, ctx.grassUniforms, osmShellH, 2, false);
     }
   }
@@ -173,7 +177,18 @@ export function buildOsmScenery(ctx) {
   }
   const hasEnoughOsmGravel = polyBuckets.gravel.length >= 3;
   addMergedGround(group, polyBuckets.gravel, getGravelMat, 5);
-  addMergedGround(group, serviceRoadGeos, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: createRunoffTexture(theme.serviceRoad, 33), bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), scale), 6);
+  let serviceRoadTex = null;
+  if (serviceRoadGeos.length) {
+    serviceRoadTex = createRunoffTexture(theme.serviceRoad, 33);
+    addMergedGround(group, serviceRoadGeos, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: serviceRoadTex, bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), scale), 6);
+  }
+  if (serviceRoadSkirtGeos.length) {
+    const sm = new THREE.Mesh(mergeGeos(serviceRoadSkirtGeos), createTransitionSkirtMaterial(serviceRoadTex || createRunoffTexture(theme.serviceRoad, 33), asphaltBump, 0xffffff, scale));
+    sm.receiveShadow = true;
+    sm.renderOrder = 6.2;
+    sm.userData.transitionSkirt = 'service_road';
+    group.add(sm);
+  }
   addMergedGround(group, polyBuckets.asphalt_paddock, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), scale), 7);
 
   if (bldgWallGeos.length) {
@@ -297,7 +312,7 @@ export function buildTrees(ctx, treeList, osmBuildingsBox) {
 
 /* ---------- Monaco Port Hercule Quays, Pontoons & Luxury Superyachts ---------- */
 export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
-  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, isCamForeground } = ctx;
+  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, art, profile, clearance, isCamForeground } = ctx;
   const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
 
   // 1. Distant rolling horizon hills / terrain silhouette ring outside circuit bounds
@@ -350,25 +365,11 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
     group.add(hillMesh);
   }
 
-  // 2. Continuous catch-fencing ribbons, posts, and non-overlapping sponsor boards along unfolded barriers
+  // 2. Continuous catch-fencing ribbons and posts along unfolded barriers
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
   const fenceH = Math.max(0.22, (isOval ? 2.4 : 2.1) * scale);
   const fencePosts = [], fenceGeos = [], boards = [], tireStacks = [];
   const postStepW = Math.max(0.5, 8.0 * scale);
-  const originW = toWorld(0, 0);
-  const toMeter = (wx, wz) => ({ x: (wx - originW.x) / scale, y: (wz - originW.z) / scale });
-  const isBoardClearOfBarriers = (bxW, bzW, runIdx, vertIdx) => {
-    const minD2 = (2.6 * scale) * (2.6 * scale);
-    for (let r = 0; r < barrierRuns.length; r++) {
-      const rPts = barrierRuns[r].pts;
-      for (let k = 0; k < rPts.length; k++) {
-        if (r === runIdx && Math.abs(k - vertIdx) <= 4) continue;
-        const dx = rPts[k].x - bxW, dz = rPts[k].z - bzW;
-        if (dx * dx + dz * dz < minD2) return false;
-      }
-    }
-    return true;
-  };
 
   for (let rIdx = 0; rIdx < barrierRuns.length; rIdx++) {
     const run = barrierRuns[rIdx];
@@ -381,7 +382,6 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
     const segCount = run.closed ? n : n - 1;
     let nextPostDist = 0;
     let runDist = 0;
-    let postIdx = 0;
     for (let i = 0; i < segCount; i++) {
       const j = (i + 1) % n;
       const p0 = pts[i], p1 = pts[j];
@@ -395,32 +395,15 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
         const px = p0.x + dx * f, pz = p0.z + dz * f;
         const py = ys[i] + (ys[j] - ys[i]) * f;
         fencePosts.push({ x: px, y: py + wallH, z: pz, yaw });
-        if ((postIdx % 3) === 0 && !isOval) {
-          const prevPt = pts[(i - 1 + n) % n], nextPt = pts[(j + 1) % n];
-          const pvx = p0.x - prevPt.x, pvz = p0.z - prevPt.z;
-          const nvx = nextPt.x - p1.x, nvz = nextPt.z - p1.z;
-          const pl = Math.hypot(pvx, pvz) || 1, nl = Math.hypot(nvx, nvz) || 1;
-          const dot = (pvx * tx + pvz * tz) / pl;
-          const dot2 = (tx * nvx + tz * nvz) / nl;
-          if (dot > 0.96 && dot2 > 0.96) {
-            const nxW = -tz * run.side, nzW = tx * run.side;
-            const bxW = px + nxW * (1.15 * scale), bzW = pz + nzW * (1.15 * scale);
-            const bm = toMeter(bxW, bzW);
-            if (
-              clearance.asphaltClearance(bm.x, bm.y) > 1.5 &&
-              clearance.pitClearance(bm.x, bm.y) > 2.2 &&
-              !overlapsBuilding(bm.x, bm.y, 2) &&
-              isBoardClearOfBarriers(bxW, bzW, rIdx, i)
-            ) {
-              boards.push({ x: bxW, y: py, z: bzW, yaw, ci: (postIdx + (run.side > 0 ? 1 : 0)) % 4 });
-            }
-          }
-        }
-        postIdx++;
         nextPostDist += postStepW;
       }
       runDist += segL;
     }
+  }
+
+  for (const b of planBarrierBoards({ G, vTrack, profile, clearance, art, scale, isOval, isStreet, overlapsBuilding })) {
+    const bw = toWorld(b.mx, b.my);
+    boards.push({ x: bw.x, y: b.yBase, z: bw.z, yaw: b.yaw, ci: b.ci });
   }
 
   // 3. Tire barrier stacks at corner outsides
@@ -489,11 +472,11 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
   }
 
   if (boards.length) {
-    const bW = Math.max(0.35, 3.6 * scale), bH = Math.max(0.14, 1.05 * scale), bT = Math.max(0.03, 0.14 * scale);
+    const bW = Math.max(0.35, 3.6 * scale), bH = Math.min(wallH, Math.max(0.14, 1.05 * scale)), bT = Math.max(0.03, 0.14 * scale);
     const boardGeo = new THREE.BoxGeometry(bT, bH, bW);
     boardGeo.translate(0, bH * 0.5, 0);
     const boardInst = setShadow(new THREE.InstancedMesh(boardGeo, makeStdMat(0xffffff, 0.55, 0.1), boards.length), true, true);
-    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0x1f5ea8), new THREE.Color(0xe6b422), new THREE.Color(0x23272e)];
+    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0xe6b422), new THREE.Color(0x1f5ea8)];
     for (let i = 0; i < boards.length; i++) {
       const b = boards[i];
       dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, b.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();

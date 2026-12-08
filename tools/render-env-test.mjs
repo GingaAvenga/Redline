@@ -14,6 +14,7 @@ import {
   findFallbackGarage,
   findFallbackGrandstand,
   evalWheelFx,
+  planBarrierBoards,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
 import { TRACKS } from '../js/tracks.js';
@@ -196,6 +197,54 @@ for (const [id, tr] of Object.entries(TRACKS)) {
     assert.ok(Math.hypot(vTrack.cx[vi] - G.cx[i], vTrack.cy[vi] - G.cy[i]) < 1e-6, `${id} visual sample must match node ${i}`);
     assert.ok(Math.abs(Math.hypot(vTrack.nx[vi], vTrack.ny[vi]) - 1) < 1e-6, `${id} visual normal must be unit length`);
   }
+
+  // Barrier boards: grouped runs on straights/approaches, flush on walls, no singletons, 3-color cycle
+  const boards = planBarrierBoards({
+    G,
+    vTrack,
+    profile,
+    clearance,
+    art,
+    scale,
+    isOval: tr.type === 'oval',
+    isStreet: tr.type === 'street',
+    overlapsBuilding: overlapsBldg,
+  });
+  if (tr.type === 'oval') {
+    assert.equal(boards.length, 0, `${id} oval must not generate barrier boards`);
+  } else {
+    assert.ok(boards.length > 0, `${id} non-oval must generate barrier boards`);
+    const runsByKey = new Map();
+    for (const b of boards) {
+      assert.ok(Number.isFinite(b.mx) && Number.isFinite(b.my) && Number.isFinite(b.yBase) && Number.isFinite(b.yaw), `${id} board coords must be finite`);
+      assert.ok(b.ci === 0 || b.ci === 1 || b.ci === 2, `${id} board color index must be 0..2, got ${b.ci}`);
+      assert.ok(clearance.asphaltClearance(b.mx, b.my) > 0.5, `${id} board must clear asphalt`);
+      assert.ok(clearance.otherTrackClearance(b.mx, b.my, b.i) > 1.5, `${id} board must clear other track branches`);
+      assert.ok(clearance.pitClearance(b.mx, b.my) > 2.0, `${id} board must clear pit lane`);
+      assert.ok(!overlapsBldg(b.mx, b.my, 1.5), `${id} board must not overlap buildings`);
+      assert.ok((G.cn[b.i] || 0) < 0.30, `${id} board must sit on straight/approach (cn < 0.30)`);
+      assert.ok(!profile.inPitCorridor(b.s, b.side, tr.type === 'street' ? 6 : 10), `${id} board must skip pit corridor`);
+      if (tr.type !== 'street' && G.wallFromOsm) {
+        assert.equal(G.wallFromOsm[b.i] & (b.side > 0 ? 1 : 2), 0, `${id} board must skip OSM wall segments`);
+      }
+      const key = `${b.side}:${b.runIdx}`;
+      let arr = runsByKey.get(key);
+      if (!arr) { arr = []; runsByKey.set(key, arr); }
+      arr.push(b);
+    }
+    for (const side of [-1, 1]) {
+      const sideRuns = [...runsByKey.entries()]
+        .filter(([k]) => k.startsWith(`${side}:`))
+        .map(([, arr]) => arr)
+        .sort((a, b) => a[0].runIdx - b[0].runIdx);
+      for (let r = 0; r < sideRuns.length; r++) {
+        const run = sideRuns[r];
+        assert.ok(run.length >= 2 && run.length <= 4, `${id} run length must be 2..4 (no singletons), got ${run.length}`);
+        assert.equal(run[0].ci, r % 3, `${id} side ${side} run ${r} must cycle red->yellow->blue`);
+        for (const p of run) assert.equal(p.ci, run[0].ci, `${id} all panels in run must share color`);
+      }
+    }
+  }
 }
 
 // 3b. roundPolylineCorners preserves endpoints and smooths sharp corners without NaNs
@@ -319,6 +368,10 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   }
   assert.ok(renderSrc.includes('evalWheelFx('), 'renderer must gate tire FX through evalWheelFx');
   assert.ok(renderSrc.includes('1 - Math.exp(-rate * dt)'), 'renderer must scale FX emission probability by dt');
+  const scenerySrc = fs.readFileSync(new URL('../js/scenery3d.js', import.meta.url), 'utf8');
+  assert.ok(!scenerySrc.includes('0x23272e'), 'dark charcoal board color must be removed');
+  assert.ok(scenerySrc.includes('planBarrierBoards('), 'buildChaseScenery must use planBarrierBoards');
+  assert.ok(!scenerySrc.includes('isCamForeground(bx'), 'boards must not be culled by isCamForeground');
 }
 
 // 8. Tire smoke & skidmark gating (unloaded wheel suppressed, lock/spin/sustained slip power gated)
