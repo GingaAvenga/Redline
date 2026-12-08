@@ -1,5 +1,5 @@
 // 2D OBB Collision Detection, Sequential Impulse Solver & Barrier Impacts
-import { CAR_SHAPES } from './data.js';
+import { CAR_SHAPES, getPartSpec } from './data.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -23,7 +23,7 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+export function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
   const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
   const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
@@ -147,30 +147,97 @@ function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
   return { pen: minPen, nx, ny, px, py, points };
 }
 
+function isPartSkipped(car, s) {
+  if (s.kind === 'wheel' && s.ci !== undefined && car.cornerDmg?.[s.ci]?.detached) return true;
+  if (s.slot && car.slotDmg?.[s.slot]) {
+    const sd = car.slotDmg[s.slot];
+    if (sd.detached || sd.intact === false || (sd.D ?? 0) >= 1) return true;
+  }
+  if (s.kind === 'wing' && s.front && (car.frontAeroLoss || 0) > 0.35 && !car.slotDmg?.[s.slot]) return true;
+  if (s.kind === 'wing' && !s.front && (car.rearAeroLoss || 0) > 0.35 && !car.slotDmg?.[s.slot]) return true;
+  return false;
+}
+
+function satOBBCircle(ax, ay, aTheta, aHL, aHW, cx, cy, r) {
+  const cos = Math.cos(aTheta), sin = Math.sin(aTheta);
+  const dx = cx - ax, dy = cy - ay;
+  const lx = dx * cos + dy * sin;
+  const ly = -dx * sin + dy * cos;
+  const clx = clamp(lx, -aHL, aHL);
+  const cly = clamp(ly, -aHW, aHW);
+  let nxL = lx - clx, nyL = ly - cly;
+  let dist = Math.hypot(nxL, nyL);
+  let pen = 0;
+  if (dist > 1e-6) {
+    if (dist >= r) return null;
+    pen = r - dist;
+    nxL /= dist; nyL /= dist;
+  } else {
+    const dxEdge = aHL - Math.abs(lx);
+    const dyEdge = aHW - Math.abs(ly);
+    if (dxEdge < dyEdge) {
+      nxL = lx >= 0 ? 1 : -1; nyL = 0; pen = dxEdge + r;
+    } else {
+      nxL = 0; nyL = ly >= 0 ? 1 : -1; pen = dyEdge + r;
+    }
+  }
+  const nx = cos * nxL - sin * nyL;
+  const ny = sin * nxL + cos * nyL;
+  const px = ax + cos * clx - sin * cly;
+  const py = ay + sin * clx + cos * cly;
+  return { pen, nx, ny, px, py };
+}
+
+export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel = false) {
+  if (Math.abs((car.z || 0) - (deb.z || 0)) > 0.85) return null;
+  const shapes = CAR_SHAPES[carKind] || (openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
+  const cosA = Math.cos(car.theta), sinA = Math.sin(car.theta);
+  let best = null;
+  const isCyl = deb.shape === 'cylinder';
+  const debR = Math.max(0.16, deb.radius || Math.max(deb.hl || 0.25, deb.hw || 0.25));
+  for (let i = 0; i < shapes.length; i++) {
+    const sa = shapes[i];
+    if (isPartSkipped(car, sa)) continue;
+    const sax = car.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
+    const say = car.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
+    const aTheta = (sa.kind === 'wheel' && sa.front) ? car.theta + (car.steerAngle || 0) : car.theta;
+    const col = isCyl
+      ? satOBBCircle(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, debR)
+      : satOBB(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, deb.theta || 0, Math.max(0.14, deb.hl || 0.25), Math.max(0.14, deb.hw || 0.25));
+    if (!col) continue;
+    if (!best || col.pen > best.pen) {
+      best = {
+        hit: true,
+        slot: sa.slot || null,
+        cornerIdx: sa.ci ?? -1,
+        pen: col.pen,
+        nx: col.nx,
+        ny: col.ny,
+        px: col.px,
+        py: col.py,
+      };
+    }
+  }
+  return best;
+}
+
 export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
   if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
   const yawResist = Math.max(1, opts.yawResist || 1);
   const shapes = CAR_SHAPES[opts.carKind] || (opts.openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
   const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
   const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
-  const skipPart = (car, s) => {
-    if (s.kind === 'wheel' && s.ci !== undefined && car.cornerDmg?.[s.ci]?.detached) return true;
-    if (s.kind === 'wing' && s.front && (car.frontAeroLoss || 0) > 0.35) return true;
-    if (s.kind === 'wing' && !s.front && (car.rearAeroLoss || 0) > 0.35) return true;
-    if (s.slot && car.slotDmg?.[s.slot] && (car.slotDmg[s.slot].detached || car.slotDmg[s.slot].intact === false)) return true;
-    return false;
-  };
 
   const hits = [];
   for (let i = 0; i < shapes.length; i++) {
     const sa = shapes[i];
-    if (skipPart(a, sa)) continue;
+    if (isPartSkipped(a, sa)) continue;
     const sax = a.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
     const say = a.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
     const aWheel = sa.kind === 'wheel';
     for (let j = 0; j < shapes.length; j++) {
       const sb = shapes[j];
-      if (skipPart(b, sb)) continue;
+      if (isPartSkipped(b, sb)) continue;
       const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
       const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
       const bWheel = sb.kind === 'wheel';
@@ -195,7 +262,19 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
         mu = 0.35;
         prio = 0;
       }
-      hits.push({ col, contactKind, mu, e: 0.18, prio, wa, wb, slotA: sa.slot || null, slotB: sb.slot || null });
+      let e = 0.18;
+      if (opts.carKind) {
+        const spA = getPartSpec(opts.carKind, sa.slot, a.parts?.[sa.slot] || 'default');
+        const spB = getPartSpec(opts.carKind, sb.slot, b.parts?.[sb.slot] || 'default');
+        if (spA && spB) e = 0.5 * (spA.restitution + spB.restitution);
+        else if (spA) e = spA.restitution;
+        else if (spB) e = spB.restitution;
+      }
+      hits.push({
+        col, contactKind, mu, e, prio, wa, wb,
+        slotA: sa.slot || null, slotB: sb.slot || null,
+        cornerA: sa.ci ?? -1, cornerB: sb.ci ?? -1,
+      });
     }
   }
   if (hits.length === 0) return null;
@@ -207,15 +286,18 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
   }
 
   const points = [];
-  for (let k = 0; k < best.col.points.length && points.length < 3; k++) {
+  for (let k = 0; k < best.col.points.length && points.length < 4; k++) {
     const p = best.col.points[k];
     points.push({
       x: p.x, y: p.y, pen: best.col.pen, nx: best.col.nx, ny: best.col.ny,
-      mu: best.mu, e: best.e, prio: best.prio, jnAcc: 0, jtAcc: 0,
+      mu: best.mu, e: best.e, prio: best.prio,
+      slotA: best.slotA, slotB: best.slotB,
+      cornerA: best.cornerA, cornerB: best.cornerB,
+      jnAcc: 0, jtAcc: 0,
     });
   }
 
-  if (hits.length > 1 && points.length < 3) {
+  if (hits.length > 1 && points.length < 4) {
     const others = [];
     for (let k = 0; k < hits.length; k++) {
       const h = hits[k];
@@ -226,17 +308,22 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
         const p = h.col.points[m];
         others.push({
           x: p.x, y: p.y, pen: h.col.pen, nx: h.col.nx, ny: h.col.ny,
-          mu: h.mu, e: h.e, prio: h.prio, jnAcc: 0, jtAcc: 0,
+          mu: h.mu, e: h.e, prio: h.prio,
+          slotA: h.slotA, slotB: h.slotB,
+          cornerA: h.cornerA, cornerB: h.cornerB,
+          jnAcc: 0, jtAcc: 0,
         });
       }
     }
     others.sort((u, v) => v.pen - u.pen || v.prio - u.prio);
-    for (let k = 0; k < others.length && points.length < 3; k++) {
+    for (let k = 0; k < others.length && points.length < 4; k++) {
       const cand = others[k];
       let distinct = true;
       for (let m = 0; m < points.length; m++) {
         const q = points[m];
-        if (Math.hypot(cand.x - q.x, cand.y - q.y) <= 0.15 && (cand.nx * q.nx + cand.ny * q.ny) >= 0.92) {
+        const sameSlots = cand.slotA === q.slotA && cand.slotB === q.slotB;
+        const minDist = sameSlots ? 0.15 : 0.05;
+        if (Math.hypot(cand.x - q.x, cand.y - q.y) <= minDist && (cand.nx * q.nx + cand.ny * q.ny) >= 0.92) {
           distinct = false;
           break;
         }
@@ -435,6 +522,16 @@ export function solveContactConstraints(contacts, iterations = 6) {
       relVn: relVn0, jn: totalJn, jt: totalJt, impNorm: Math.hypot(totalJn, totalJt),
       contactKind, leading, trailing, launched, closingV, victimCorner,
       slotA: c.slotA || null, slotB: c.slotB || null,
+      points: points.map(pt => ({
+        x: pt.x, y: pt.y, pen: pt.pen,
+        nx: pt.nx ?? nx, ny: pt.ny ?? ny,
+        slotA: pt.slotA ?? c.slotA ?? null,
+        slotB: pt.slotB ?? c.slotB ?? null,
+        cornerA: pt.cornerA ?? -1,
+        cornerB: pt.cornerB ?? -1,
+        jnAcc: pt.jnAcc,
+        jtAcc: pt.jtAcc,
+      })),
     });
   }
   return results;
@@ -448,7 +545,7 @@ export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, Iz
   return solveContactConstraints([c], 6)[0];
 }
 
-export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {
+export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive, opts = {}) {
   const N = G.N;
   const s = ((c.s || 0) % G.L + G.L) % G.L;
   const u = s / G.ds;
@@ -565,8 +662,62 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   }
 
   if (maxPen <= 0) {
-    return { hit: false, imp: 0, jn: 0, px: 0, py: 0, pen: 0 };
+    return { hit: false, imp: 0, jn: 0, jt: 0, px: 0, py: 0, pen: 0, slot: null, slots: [] };
   }
+
+  // Identify struck CAR_SHAPES sub-shape slot(s) against the same wall/pit-wall limits
+  const shapes = CAR_SHAPES[opts.carKind || c.kind] || (opts.openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
+  const cosC = Math.cos(c.theta), sinC = Math.sin(c.theta);
+  const struckMap = new Map();
+  let closestShape = null, closestDist = Infinity;
+  for (let si = 0; si < shapes.length; si++) {
+    const sh = shapes[si];
+    if (isPartSkipped(c, sh)) continue;
+    const scx = c.x + cosC * (sh.lx * halfL) - sinC * (sh.ly * halfW);
+    const scy = c.y + sinC * (sh.lx * halfL) + cosC * (sh.ly * halfW);
+    const sTheta = (sh.kind === 'wheel' && sh.front) ? c.theta + (c.steerAngle || 0) : c.theta;
+    const dHit = Math.hypot(scx - hitX, scy - hitY);
+    if (dHit < closestDist) { closestDist = dHit; closestShape = { sh, scx, scy }; }
+    fillOBBCorners({ x: scx, y: scy, theta: sTheta }, sh.hl * halfL, sh.hw * halfW, _cBx, _cBy);
+    let bestPen = 0, bx = scx, by = scy;
+    for (let k = 0; k < 4; k++) {
+      const qx = _cBx[k], qy = _cBy[k];
+      const d = (qx - cx) * nx + (qy - cy) * ny;
+      let pen = 0;
+      if (d > limitPos) pen = d - limitPos;
+      else if (d < -limitNeg) pen = -limitNeg - d;
+      if (checkPitWall) {
+        const sCorner = sRel + (qx - cx) * trackTx + (qy - cy) * trackTy;
+        if (sCorner >= G.pit.limitStartS && sCorner <= G.pit.limitEndS) {
+          let pPit = !onPitSide
+            ? d * pitSide - (wallAbs - pitWallHalfT)
+            : (wallAbs + pitWallHalfT) - d * pitSide;
+          if (sRel < G.pit.limitStartS && sCorner - G.pit.limitStartS < pPit) pPit = sCorner - G.pit.limitStartS;
+          else if (sRel > G.pit.limitEndS && G.pit.limitEndS - sCorner < pPit) pPit = G.pit.limitEndS - sCorner;
+          if (pPit > pen) pen = pPit;
+        }
+      }
+      if (pen > bestPen) { bestPen = pen; bx = qx; by = qy; }
+    }
+    if (bestPen > 0) {
+      const key = `${sh.slot || 'body'}:${sh.ci ?? -1}`;
+      const prev = struckMap.get(key);
+      if (!prev || bestPen > prev.pen) {
+        struckMap.set(key, { slot: sh.slot || null, cornerIdx: sh.ci ?? -1, px: bx, py: by, pen: bestPen });
+      }
+    }
+  }
+  const struckRaw = Array.from(struckMap.values());
+  if (struckRaw.length === 0 && closestShape) {
+    struckRaw.push({
+      slot: closestShape.sh.slot || null,
+      cornerIdx: closestShape.sh.ci ?? -1,
+      px: hitX,
+      py: hitY,
+      pen: maxPen,
+    });
+  }
+  struckRaw.sort((u, v) => v.pen - u.pen);
 
   const wnx = hitWnx;
   const wny = hitWny;
@@ -581,7 +732,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const vn = vxP * wnx + vyP * wny;
 
   if (vn >= 0) {
-    return { hit: true, imp: 0, jn: 0, px: hitX, py: hitY, pen: maxPen };
+    return { hit: true, imp: 0, jn: 0, jt: 0, px: hitX, py: hitY, nx: wnx, ny: wny, pen: maxPen, slot: struckRaw[0]?.slot || null, slots: [] };
   }
 
   const BARRIER = {
@@ -624,15 +775,24 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   }
 
   const imp = Math.hypot(jx, jy);
+  let penSum = 0;
+  for (let i = 0; i < struckRaw.length; i++) penSum += struckRaw[i].pen;
+  const slots = struckRaw.map(s => {
+    const w = penSum > 1e-6 ? s.pen / penSum : (1 / Math.max(1, struckRaw.length));
+    return { slot: s.slot, cornerIdx: s.cornerIdx, px: s.px, py: s.py, pen: s.pen, jn: jn * w, jt: jt * w };
+  });
   return {
     hit: true,
     imp,
-    jn: imp,
+    jn,
+    jt,
     px: hitX,
     py: hitY,
     nx: wnx,
     ny: wny,
     pen: maxPen,
+    slot: slots[0]?.slot || null,
+    slots,
   };
 }
 

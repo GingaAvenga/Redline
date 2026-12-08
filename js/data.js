@@ -81,6 +81,140 @@ export const CAR_SHAPES = {
   ),
 };
 
+// Data-driven modular part specifications: physics, impulse thresholds, aero/grip penalties, debris, and pit repair.
+const _CLASS_MASS = { kart: 165, formula: 570, gp: 800, indy: 780, gt: 1320, proto: 930, hyper: 1060, stock: 1500, truck: 1550 };
+
+function _mkSpec(m, o) {
+  return {
+    mass: o.mass,
+    restitution: o.restitution ?? 0.18,
+    yieldImpulse: Math.round(m * o.yMul),
+    breakImpulse: Math.round(m * o.bMul),
+    damageExp: o.damageExp ?? 1.6,
+    normalWeight: o.normalWeight ?? 1.0,
+    tangentWeight: o.tangentWeight ?? 0.55,
+    frontAero: o.frontAero ?? 0,
+    rearAero: o.rearAero ?? 0,
+    drag: o.drag ?? 0,
+    latGrip: o.latGrip ?? 0,
+    steerBiasScale: o.steerBiasScale ?? 0,
+    detachable: o.detachable ?? true,
+    perCorner: !!o.perCorner,
+    debrisClass: o.debrisClass ?? 'heavy',
+    debrisKind: o.debrisKind ?? 'carbon',
+    shatterPieces: o.shatterPieces ?? 2,
+    repairable: o.repairable ?? true,
+    pitRepairTime: o.pitRepairTime ?? 1.8,
+    pitReplaceTime: o.pitReplaceTime ?? 4.8,
+    deform: o.deform || { dx: -0.012, dy: -0.008, dz: 0.012, rx: 0.14, ry: 0.10, rz: -0.14 },
+  };
+}
+
+function _openWheelPartSpecs(kind) {
+  const m = _CLASS_MASS[kind];
+  const ovalScale = kind === 'indy' ? 1.12 : 1.0;
+  return {
+    frontWing:   { default: _mkSpec(m, { mass: 11, restitution: 0.16, yMul: 1.45 * ovalScale, bMul: 4.8 * ovalScale, normalWeight: 1.0, tangentWeight: 0.72, frontAero: 0.44, drag: 0.08, steerBiasScale: 0.025, debrisKind: 'wing', shatterPieces: 3, pitRepairTime: 1.6, pitReplaceTime: 5.0, deform: { dx: -0.018, dy: -0.010, dz: 0.014, rx: 0.22, ry: 0.14, rz: -0.20 } }) },
+    rearWing:    { default: _mkSpec(m, { mass: 13, restitution: 0.16, yMul: 1.65 * ovalScale, bMul: 5.5 * ovalScale, normalWeight: 1.0, tangentWeight: 0.65, rearAero: 0.46, drag: 0.07, debrisKind: 'wing', shatterPieces: 3, pitRepairTime: 2.0, pitReplaceTime: 6.2, deform: { dx: 0.016, dy: -0.014, dz: 0.012, rx: 0.18, ry: 0.12, rz: 0.18 } }) },
+    sidepods:    { default: _mkSpec(m, { mass: 18, restitution: 0.18, yMul: 2.05 * ovalScale, bMul: 7.0 * ovalScale, normalWeight: 0.95, tangentWeight: 0.60, frontAero: 0.06, rearAero: 0.10, drag: 0.10, latGrip: 0.04, debrisKind: 'body', shatterPieces: 2, pitRepairTime: 2.2, pitReplaceTime: 6.5, deform: { dx: -0.008, dy: -0.006, dz: -0.020, rx: 0.12, ry: 0.08, rz: -0.08 } }) },
+    engineCover: { default: _mkSpec(m, { mass: 14, restitution: 0.18, yMul: 2.20 * ovalScale, bMul: 7.5 * ovalScale, normalWeight: 0.90, tangentWeight: 0.50, rearAero: 0.08, drag: 0.09, debrisKind: 'body', shatterPieces: 2, pitRepairTime: 1.8, pitReplaceTime: 5.5, deform: { dx: 0.010, dy: -0.008, dz: 0.010, rx: 0.10, ry: 0.08, rz: 0.12 } }) },
+    monocoque:   { default: _mkSpec(m, { mass: 65, restitution: 0.20, yMul: 3.20 * ovalScale, bMul: 11.0 * ovalScale, normalWeight: 1.0, tangentWeight: 0.40, frontAero: 0.12, drag: 0.06, latGrip: 0.06, detachable: false, debrisKind: 'body', shatterPieces: 0, repairable: true, pitRepairTime: 2.5, pitReplaceTime: 0, deform: { dx: -0.006, dy: -0.004, dz: 0.006, rx: 0.05, ry: 0.04, rz: -0.05 } }) },
+    floor:       { default: _mkSpec(m, { mass: 24, restitution: 0.15, yMul: 2.40 * ovalScale, bMul: 8.2 * ovalScale, normalWeight: 0.90, tangentWeight: 0.70, frontAero: 0.16, rearAero: 0.22, drag: 0.08, latGrip: 0.08, detachable: false, debrisKind: 'carbon', shatterPieces: 0, repairable: true, pitRepairTime: 2.2, pitReplaceTime: 0, deform: { dx: 0, dy: -0.006, dz: 0.008, rx: 0.06, ry: 0.04, rz: -0.04 } }) },
+    cockpit:     { default: _mkSpec(m, { mass: 22, restitution: 0.20, yMul: 3.60 * ovalScale, bMul: 12.0 * ovalScale, normalWeight: 1.0, tangentWeight: 0.35, drag: 0.04, detachable: false, debrisKind: 'carbon', shatterPieces: 0, repairable: false, pitRepairTime: 0, pitReplaceTime: 0, deform: { dx: 0, dy: -0.004, dz: 0.004, rx: 0.04, ry: 0.03, rz: -0.03 } }) },
+    suspension:  { default: _mkSpec(m, { mass: 16, restitution: 0.18, yMul: 2.10 * ovalScale, bMul: 7.2 * ovalScale, normalWeight: 1.05, tangentWeight: 0.55, latGrip: 0.14, steerBiasScale: 0.09, detachable: false, debrisKind: 'wishbone', shatterPieces: 0, repairable: true, pitRepairTime: 2.4, pitReplaceTime: 0 }) },
+    wheels:      { default: _mkSpec(m, { mass: 18, restitution: 0.24, yMul: 2.20 * ovalScale, bMul: 7.5 * ovalScale, normalWeight: 1.10, tangentWeight: 0.65, latGrip: 0.12, steerBiasScale: 0.08, detachable: false, perCorner: true, debrisClass: 'heavy', debrisKind: 'wheel', shatterPieces: 0, repairable: true, pitRepairTime: 1.5, pitReplaceTime: 4.0 }) },
+  };
+}
+
+function _closedAeroPartSpecs(kind) {
+  const m = _CLASS_MASS[kind];
+  const isEndur = kind === 'proto' || kind === 'hyper';
+  return {
+    splitter: { default: _mkSpec(m, { mass: 14, restitution: 0.16, yMul: isEndur ? 1.65 : 1.80, bMul: isEndur ? 5.5 : 6.0, normalWeight: 1.0, tangentWeight: 0.70, frontAero: isEndur ? 0.38 : 0.34, drag: 0.08, steerBiasScale: 0.02, debrisKind: 'wing', shatterPieces: 3, pitRepairTime: 1.6, pitReplaceTime: 4.5, deform: { dx: -0.016, dy: -0.010, dz: 0.012, rx: 0.20, ry: 0.12, rz: -0.18 } }) },
+    rearWing: { default: _mkSpec(m, { mass: 16, restitution: 0.16, yMul: isEndur ? 1.85 : 2.00, bMul: isEndur ? 6.0 : 6.5, normalWeight: 1.0, tangentWeight: 0.65, rearAero: isEndur ? 0.42 : 0.36, drag: 0.07, debrisKind: 'wing', shatterPieces: 3, pitRepairTime: 1.9, pitReplaceTime: 5.8, deform: { dx: 0.014, dy: -0.014, dz: 0.012, rx: 0.18, ry: 0.12, rz: 0.18 } }) },
+    diffuser: { default: _mkSpec(m, { mass: 15, restitution: 0.15, yMul: 1.80, bMul: 6.0, normalWeight: 0.95, tangentWeight: 0.65, rearAero: 0.26, drag: 0.08, latGrip: 0.04, debrisKind: 'carbon', shatterPieces: 2, pitRepairTime: 1.8, pitReplaceTime: 5.0, deform: { dx: 0.014, dy: -0.010, dz: 0.010, rx: 0.14, ry: 0.10, rz: 0.14 } }) },
+    body:     { default: _mkSpec(m, { mass: 95, restitution: 0.18, yMul: 2.80, bMul: 10.0, normalWeight: 0.95, tangentWeight: 0.45, frontAero: 0.08, rearAero: 0.08, drag: 0.09, latGrip: 0.05, detachable: false, debrisKind: 'body', shatterPieces: 0, repairable: true, pitRepairTime: 2.2, pitReplaceTime: 0, deform: { dx: -0.006, dy: -0.004, dz: 0.006, rx: 0.05, ry: 0.04, rz: -0.05 } }) },
+    cockpit:  { default: _mkSpec(m, { mass: 45, restitution: 0.18, yMul: 3.50, bMul: 12.0, normalWeight: 1.0, tangentWeight: 0.35, drag: 0.04, detachable: false, debrisKind: 'body', shatterPieces: 0, repairable: false, pitRepairTime: 0, pitReplaceTime: 0, deform: { dx: 0, dy: -0.004, dz: 0.004, rx: 0.04, ry: 0.03, rz: -0.03 } }) },
+    wheels:   { default: _mkSpec(m, { mass: 22, restitution: 0.22, yMul: 2.80, bMul: 9.0, normalWeight: 1.05, tangentWeight: 0.55, latGrip: 0.10, steerBiasScale: 0.07, detachable: false, perCorner: true, debrisClass: 'heavy', debrisKind: 'wheel', shatterPieces: 0, repairable: true, pitRepairTime: 1.5, pitReplaceTime: 4.0 }) },
+  };
+}
+
+function _ovalPartSpecs(kind) {
+  const m = _CLASS_MASS[kind];
+  return {
+    frontBumper: { default: _mkSpec(m, { mass: 22, restitution: 0.19, yMul: 2.50, bMul: 8.5, normalWeight: 1.0, tangentWeight: 0.45, frontAero: 0.16, drag: 0.09, steerBiasScale: 0.02, debrisKind: 'body', shatterPieces: 2, pitRepairTime: 1.8, pitReplaceTime: 4.5, deform: { dx: -0.016, dy: -0.010, dz: 0.012, rx: 0.16, ry: 0.12, rz: -0.16 } }) },
+    rearBumper:  { default: _mkSpec(m, { mass: 20, restitution: 0.19, yMul: 2.60, bMul: 8.8, normalWeight: 1.0, tangentWeight: 0.45, rearAero: 0.08, drag: 0.08, debrisKind: 'body', shatterPieces: 2, pitRepairTime: 1.8, pitReplaceTime: 4.5, deform: { dx: 0.016, dy: -0.010, dz: 0.012, rx: 0.14, ry: 0.10, rz: 0.14 } }) },
+    spoiler:     { default: _mkSpec(m, { mass: 12, restitution: 0.16, yMul: 2.20, bMul: 7.2, normalWeight: 0.95, tangentWeight: 0.60, rearAero: 0.22, drag: 0.06, debrisKind: 'wing', shatterPieces: 2, pitRepairTime: 1.5, pitReplaceTime: 4.2, deform: { dx: 0.014, dy: -0.010, dz: 0.010, rx: 0.18, ry: 0.10, rz: 0.18 } }) },
+    body:        { default: _mkSpec(m, { mass: 120, restitution: 0.20, yMul: 3.50, bMul: 12.5, normalWeight: 0.95, tangentWeight: 0.40, frontAero: 0.06, rearAero: 0.06, drag: 0.08, latGrip: 0.04, detachable: false, debrisKind: 'body', shatterPieces: 0, repairable: true, pitRepairTime: 2.2, pitReplaceTime: 0, deform: { dx: -0.005, dy: -0.004, dz: 0.005, rx: 0.04, ry: 0.03, rz: -0.04 } }) },
+    wheels:      { default: _mkSpec(m, { mass: 24, restitution: 0.22, yMul: 3.20, bMul: 10.5, normalWeight: 1.05, tangentWeight: 0.50, latGrip: 0.10, steerBiasScale: 0.07, detachable: false, perCorner: true, debrisClass: 'heavy', debrisKind: 'wheel', shatterPieces: 0, repairable: true, pitRepairTime: 1.5, pitReplaceTime: 4.0 }) },
+  };
+}
+
+function _kartPartSpecs() {
+  const m = _CLASS_MASS.kart;
+  return {
+    bumpers: { default: _mkSpec(m, { mass: 6, restitution: 0.22, yMul: 2.00, bMul: 7.0, normalWeight: 1.0, tangentWeight: 0.55, drag: 0.06, latGrip: 0.05, debrisKind: 'body', shatterPieces: 2, pitRepairTime: 1.2, pitReplaceTime: 3.5, deform: { dx: -0.014, dy: -0.008, dz: 0.012, rx: 0.16, ry: 0.12, rz: -0.14 } }) },
+    chassis: { default: _mkSpec(m, { mass: 32, restitution: 0.20, yMul: 3.00, bMul: 10.0, normalWeight: 1.0, tangentWeight: 0.45, drag: 0.05, latGrip: 0.08, steerBiasScale: 0.05, detachable: false, debrisKind: 'body', shatterPieces: 0, repairable: true, pitRepairTime: 1.8, pitReplaceTime: 0, deform: { dx: -0.005, dy: -0.004, dz: 0.005, rx: 0.04, ry: 0.03, rz: -0.04 } }) },
+    wheels:  { default: _mkSpec(m, { mass: 5, restitution: 0.24, yMul: 2.20, bMul: 7.5, normalWeight: 1.05, tangentWeight: 0.55, latGrip: 0.12, steerBiasScale: 0.08, detachable: false, perCorner: true, debrisClass: 'heavy', debrisKind: 'wheel', shatterPieces: 0, repairable: true, pitRepairTime: 1.0, pitReplaceTime: 3.0 }) },
+  };
+}
+
+export const PART_SPECS = {
+  kart: _kartPartSpecs(),
+  formula: _openWheelPartSpecs('formula'),
+  gp: _openWheelPartSpecs('gp'),
+  indy: _openWheelPartSpecs('indy'),
+  gt: _closedAeroPartSpecs('gt'),
+  proto: _closedAeroPartSpecs('proto'),
+  hyper: _closedAeroPartSpecs('hyper'),
+  stock: _ovalPartSpecs('stock'),
+  truck: _ovalPartSpecs('truck'),
+};
+
+export function registerPartSpec(kind, slot, variantId, spec) {
+  if (!PART_SPECS[kind]) PART_SPECS[kind] = {};
+  if (!PART_SPECS[kind][slot]) PART_SPECS[kind][slot] = {};
+  const base = PART_SPECS[kind][slot].default || _mkSpec(_CLASS_MASS[kind] || 800, { mass: 12, yMul: 1.8, bMul: 6.0 });
+  PART_SPECS[kind][slot][variantId] = { ...base, ...spec };
+  return PART_SPECS[kind][slot][variantId];
+}
+
+export function getPartSpec(kind, slot, variantId = 'default') {
+  const slotMap = PART_SPECS[kind]?.[slot];
+  if (!slotMap) return null;
+  return slotMap[variantId] || slotMap.default || null;
+}
+
+// Upgrade-ready non-default part variants
+registerPartSpec('gp', 'frontWing', 'reinforced', {
+  mass: 14,
+  yieldImpulse: Math.round(_CLASS_MASS.gp * 2.15),
+  breakImpulse: Math.round(_CLASS_MASS.gp * 6.8),
+  frontAero: 0.40,
+  pitReplaceTime: 5.5,
+});
+registerPartSpec('gp', 'frontWing', 'lightweight', {
+  mass: 8,
+  yieldImpulse: Math.round(_CLASS_MASS.gp * 1.15),
+  breakImpulse: Math.round(_CLASS_MASS.gp * 3.8),
+  frontAero: 0.50,
+  pitReplaceTime: 4.5,
+});
+registerPartSpec('gt', 'splitter', 'reinforced', {
+  mass: 18,
+  yieldImpulse: Math.round(_CLASS_MASS.gt * 2.40),
+  breakImpulse: Math.round(_CLASS_MASS.gt * 7.8),
+  frontAero: 0.31,
+  pitReplaceTime: 5.0,
+});
+registerPartSpec('stock', 'frontBumper', 'reinforced', {
+  mass: 28,
+  yieldImpulse: Math.round(_CLASS_MASS.stock * 3.20),
+  breakImpulse: Math.round(_CLASS_MASS.stock * 10.5),
+  frontAero: 0.14,
+  pitReplaceTime: 5.2,
+});
+
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 // feat: series-specific systems (see skills.js)

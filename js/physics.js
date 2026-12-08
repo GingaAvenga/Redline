@@ -110,6 +110,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.rearAeroLoss === undefined) c.rearAeroLoss = 0;
   if (c.puncture === undefined) c.puncture = 0;
   if (c.dragPen === undefined) c.dragPen = 0;
+  if (c.massDelta === undefined) c.massDelta = 0;
   if (c.slotDmg === undefined) c.slotDmg = {};
 
   const inp = c.in || {};
@@ -140,8 +141,8 @@ export function stepVehicle(c, spec, h, env = {}) {
     c.wheelGroundZ[i] = wheelZ ? (wheelZ[i] || 0) : 0;
   }
 
-  const m = spec.mass;
-  const Iz = spec.Iz;
+  const m = Math.max(spec.mass * 0.75, spec.mass + (c.massDelta || 0));
+  const Iz = spec.Iz * (m / spec.mass);
   const cosT = Math.cos(c.theta);
   const sinT = Math.sin(c.theta);
 

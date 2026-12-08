@@ -1,11 +1,11 @@
 // 3D race FX system: skidmarks, tire smoke, sparks with glow sprites, debris, shockwave rings, and track spills.
 import * as THREE from 'three';
 import { pose } from './geometry.js';
-import { getDebrisGeometry } from './cars3d.js';
+import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), shake = 0, flashT = 0;
+  let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
@@ -129,13 +129,29 @@ export function createFxSystem(scene, view) {
     return { canvas, ctx, tex };
   }
 
+  function disposeDebrisMesh(obj) {
+    obj.traverse(ch => {
+      if (ch.geometry && !ch.geometry.userData?.shared) ch.geometry.dispose();
+      if (ch.material) {
+        const ms = Array.isArray(ch.material) ? ch.material : [ch.material];
+        for (const mt of ms) {
+          if (!mt || mt.userData?.shared) continue;
+          if (mt.map && !mt.map.userData?.shared) mt.map.dispose();
+          mt.dispose();
+        }
+      }
+    });
+  }
+
   function clearFxGroup() {
     for (const m of marks) fxGroup.remove(m.mesh);
     for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
     for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); if (p.glow) p.glow.material.dispose(); }
     for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
     for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); rec.mesh.material.dispose(); rec.tex.dispose(); }
+    for (const obj of trackDebrisMeshes.values()) { fxGroup.remove(obj); disposeDebrisMesh(obj); }
     spillMeshes.clear();
+    trackDebrisMeshes.clear();
     marks = []; debris = []; parts = []; rings = [];
   }
 
@@ -405,6 +421,18 @@ export function createFxSystem(scene, view) {
           const dk = i % 2 === 0 ? 'carbon' : 'body';
           spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'carbon' ? '#1a1d22' : (e.c?.c1 || '#d03030'), carW);
         }
+      } else if (e.type === 'debrisShatter') {
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        emitContactSparks(q.x, q.y, e.s, 0, 0, 0, 0, 5, u * 1.4, u * 2.8, carW * 0.055, 0xffd24d, 0.18);
+        const nShards = Math.min(8, e.count || 4);
+        for (let i = 0; i < nShards; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.8 + Math.random() * 3.4);
+          const dk = i % 3 === 0 ? 'body' : 'carbon';
+          spawnDebris(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, dk === 'body' ? (e.c1 || '#1a1d22') : '#1a1d22', carW * 0.75);
+        }
+      } else if (e.type === 'debrisHit') {
+        const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.c?.vx, e.c?.vy, e.heavy ? 4 : 2, u * 1.2, u * 2.4, carW * 0.05, 0xffe066, 0.15);
       } else if (e.type === 'partBreak') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : (e.c ? carWorldPose(e.c) : pose(G, e.s, e.d));
         const kind = e.part || e.kind || 'carbon';
@@ -465,6 +493,32 @@ export function createFxSystem(scene, view) {
           rec.mesh.material.dispose();
           rec.tex.dispose();
           spillMeshes.delete(id);
+        }
+      }
+
+      // Sync persistent physics-simulated track debris (R.debris) using real detached part geometry when available
+      const tDebris = R.debris || [];
+      const activeDebrisIds = new Set();
+      const carLWorld = (R.L || 4.8) * scale;
+      for (let i = 0; i < tDebris.length; i++) {
+        const deb = tDebris[i];
+        activeDebrisIds.add(deb.id);
+        let obj = trackDebrisMeshes.get(deb.id);
+        if (!obj) {
+          obj = buildDebrisPartMesh(deb.carKind || R.carKind, deb.slot, deb.variantId || 'default', carLWorld, deb.c1, deb.c2, deb.debrisKind || 'carbon', !!deb.shattered);
+          obj.rotation.order = 'YXZ';
+          fxGroup.add(obj);
+          trackDebrisMeshes.set(deb.id, obj);
+        }
+        const w = toWorld(deb.x, deb.y, deb.s, deb.d);
+        obj.position.set(w.x, w.y + 0.02 + Math.max(0, deb.z || 0) * scale, w.z);
+        obj.rotation.set(deb.rx || 0, -(deb.theta || 0), deb.rz || 0);
+      }
+      for (const [id, obj] of trackDebrisMeshes.entries()) {
+        if (!activeDebrisIds.has(id)) {
+          fxGroup.remove(obj);
+          disposeDebrisMesh(obj);
+          trackDebrisMeshes.delete(id);
         }
       }
 

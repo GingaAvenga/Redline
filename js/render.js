@@ -862,6 +862,7 @@ export function makeView(cv) {
             wheelLock: c.wheelLock,
             wheelSpin: c.wheelSpin,
             cornerDmg: c.cornerDmg,
+            slotDmg: c.slotDmg,
             drsOpen,
             frontAeroLoss: c.frontAeroLoss || 0,
             rearAeroLoss: c.rearAeroLoss || 0,

@@ -33,6 +33,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
         str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
         frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
+        slotDmg: c.slotDmg ? Object.fromEntries(Object.entries(c.slotDmg).map(([k, v]) => [k, { D: v.D ?? 0, intact: v.intact !== false, detached: !!v.detached, biasSign: v.biasSign || 0 }])) : null,
         det: c.cornerDmg ? c.cornerDmg.map(cd => cd?.detached ? (cd.tethered === false ? 2 : 1) : 0) : null,
       })),
     });
@@ -98,6 +99,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         pitT: c0.pitT, pitState: c0.pitState,
         in: { str: c0.str + (c1.str - c0.str) * k, thr: c0.thr, brk: c0.brk },
         frontAeroLoss: c0.frontAeroLoss, rearAeroLoss: c0.rearAeroLoss, damage: c0.damage,
+        slotDmg: c0.slotDmg || null,
         cornerDmg,
       };
     });

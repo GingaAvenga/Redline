@@ -1,7 +1,83 @@
 // Modular 9-slot 3D open-wheel car part registry, part builders, and articulated rig.
 import * as THREE from 'three';
-import { CAR } from './data.js';
+import { CAR, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from './data.js';
 import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh } from './cars3d-geom.js';
+
+export { PART_SPECS, registerPartSpec, getPartSpec };
+
+export function attachCrumpledStub(partGroup, kind, slotName, L, W, mats) {
+  if (!partGroup || slotName === 'wheels' || slotName === 'suspension') return;
+  if (partGroup.userData.crumpledStub) return;
+  if (partGroup.userData.brokenWingStub) {
+    partGroup.userData.intactChildren = partGroup.userData.frontWingPivot ? [partGroup.userData.frontWingPivot] : [];
+    partGroup.userData.crumpledStub = partGroup.userData.brokenWingStub;
+    return;
+  }
+  partGroup.userData.intactChildren = [...partGroup.children];
+  const shapes = CAR_SHAPES[kind] || [];
+  const sh = shapes.find(s => s.slot === slotName);
+  const halfL = L * 0.5, halfW = W * 0.5;
+  const cx = sh ? sh.lx * halfL : 0;
+  const cz = sh ? sh.ly * halfW : 0;
+  const cy = slotName === 'rearWing' || slotName === 'spoiler' ? L * 0.16 : L * 0.04;
+  const sx = Math.max(L * 0.035, sh ? sh.hl * halfL * 0.75 : L * 0.06);
+  const sy = Math.max(L * 0.014, L * 0.022);
+  const sz = Math.max(W * 0.12, sh ? sh.hw * halfW * 0.55 : W * 0.22);
+  const stub = new THREE.Group();
+  stub.name = 'stub:' + slotName;
+  stub.position.set(cx, cy, cz);
+  const mat = mats?.carbon || mats?.rimDark;
+  addBox(stub, sx, sy, sz, mat, 0, 0, sz * 0.14, 0.18, 0.22, -0.24);
+  addBox(stub, sx * 0.75, sy * 1.1, sz * 0.45, mat, -sx * 0.12, sy * 0.4, -sz * 0.22, -0.22, -0.18, 0.28);
+  stub.visible = false;
+  partGroup.add(stub);
+  partGroup.userData.crumpledStub = stub;
+}
+
+export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
+  if (!slots) return;
+  for (const [slotName, anchor] of Object.entries(slots)) {
+    if (slotName === 'wheels' || slotName === 'suspension') continue;
+    const dmg = slotDmg?.[slotName];
+    const partGroup = anchor.children[0];
+    if (!dmg) {
+      anchor.visible = true;
+      anchor.position.set(0, 0, 0);
+      anchor.rotation.set(0, 0, 0);
+      if (partGroup?.userData?.crumpledStub && !partGroup.userData.brokenWingStub) {
+        partGroup.userData.crumpledStub.visible = false;
+        if (partGroup.userData.intactChildren) {
+          for (const ch of partGroup.userData.intactChildren) ch.visible = true;
+        }
+      }
+      continue;
+    }
+    const detached = !!(dmg.detached === true || dmg.intact === false || (dmg.D ?? 0) >= 1);
+    if (detached) {
+      anchor.visible = false;
+      continue;
+    }
+    anchor.visible = true;
+    const D = Math.max(0, Math.min(1, dmg.D ?? 0));
+    const sign = dmg.biasSign || 1;
+    const spec = getPartSpec(kind, slotName);
+    if (D <= 0) {
+      anchor.position.set(0, 0, 0);
+      anchor.rotation.set(0, 0, 0);
+    } else {
+      const df = spec?.deform || { dx: -0.012, dy: -0.008, dz: 0.012, rx: 0.14, ry: 0.10, rz: -0.14 };
+      anchor.position.set(df.dx * D * L, df.dy * D * L, df.dz * D * W * sign);
+      anchor.rotation.set(df.rx * D * sign, df.ry * D * sign, df.rz * D);
+    }
+    if (partGroup?.userData?.crumpledStub) {
+      const heavy = D >= 0.5;
+      partGroup.userData.crumpledStub.visible = heavy;
+      if (spec?.detachable !== false && partGroup.userData.intactChildren) {
+        for (const ch of partGroup.userData.intactChildren) ch.visible = !heavy;
+      }
+    }
+  }
+}
 
 export const OPEN_WHEEL_SLOTS = [
   'monocoque',
@@ -21,12 +97,13 @@ export const CAR_PART_REGISTRY = {
   indy: Object.fromEntries(OPEN_WHEEL_SLOTS.map(s => [s, {}])),
 };
 
-export function registerCarPart(kind, slot, variantId, builder) {
+export function registerCarPart(kind, slot, variantId, builder, spec = null) {
   if (!CAR_PART_REGISTRY[kind]) {
     CAR_PART_REGISTRY[kind] = Object.fromEntries(OPEN_WHEEL_SLOTS.map(s => [s, {}]));
   }
   if (!CAR_PART_REGISTRY[kind][slot]) CAR_PART_REGISTRY[kind][slot] = {};
   CAR_PART_REGISTRY[kind][slot][variantId] = builder;
+  if (spec) registerPartSpec(kind, slot, variantId, spec);
 }
 
 
@@ -682,7 +759,10 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     } else if (variantOrObj && variantOrObj.isObject3D) {
       child = variantOrObj;
     }
-    if (child) anchor.add(child);
+    if (child) {
+      if (typeof variantOrObj === 'string') attachCrumpledStub(child, kind, slotName, L, W, assets.mats);
+      anchor.add(child);
+    }
     syncRigRefs();
     return !!child;
   }
@@ -870,15 +950,17 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
       refs.drsFlapPivot.rotation.z = drsAngle;
     }
 
-    // 4. Visual front & rear wing damage + body wear-and-tear
+    // 4. Visual front & rear wing damage + slot deformation/stubs + body wear-and-tear
     const frontLoss = state?.frontAeroLoss || 0;
     const rearLoss = state?.rearAeroLoss || 0;
     const totalDmg = state?.damage || 0;
     const fire = state?.fire || 0;
-    slots.frontWing.visible = true;
-    slots.rearWing.visible = !(rearLoss > 0.35 || totalDmg > 0.78);
+    applySlotDamageVisuals(slots, state?.slotDmg, kind, L, W);
+    if (!state?.slotDmg?.rearWing) {
+      slots.rearWing.visible = !(rearLoss > 0.35 || totalDmg > 0.78);
+    }
 
-    if (refs.frontWingPivot) {
+    if (refs.frontWingPivot && !state?.slotDmg?.frontWing) {
       const f0 = refs.frontFlaps[0];
       const f1 = refs.frontFlaps[1];
       const ep0 = refs.frontEndplates[0];

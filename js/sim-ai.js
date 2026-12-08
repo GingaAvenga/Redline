@@ -267,6 +267,18 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     }
   }
   if (c.back > 0) vd *= .9;
+  if (R.localYellows && R.localYellows.length && c.pitState === 'none') {
+    for (let yi = 0; yi < R.localYellows.length; yi++) {
+      const yz = R.localYellows[yi];
+      let ds = yz.s - c.s;
+      if (ds < -G.L * 0.5) ds += G.L;
+      else if (ds > G.L * 0.5) ds -= G.L;
+      if (ds > -yz.r * 0.5 && ds < yz.r) {
+        vd *= 0.88;
+        break;
+      }
+    }
+  }
   // Held unforced-error timer under wear, kerbs, or heavy pressure
   const underPressure = c.mode === 'push' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING';
   if (R.sc <= 0 && c.pitState === 'none' && c.recState === 'NORMAL' && c.errT <= 0 && c.errCool <= 0) {
@@ -873,6 +885,58 @@ export function think(R, c, act, rng, lim) {
   const closing = !!A && (c.v > A.v + 0.35 || c.vFree > A.v * 1.003);
   const laneBlocked = !A && (passing || c.intent === 'DRAFTING' || c.intent === 'SWITCHBACK');
 
+  let inLocalYellow = false;
+  if (R.localYellows && R.localYellows.length && c.pitState === 'none') {
+    for (let yi = 0; yi < R.localYellows.length; yi++) {
+      const yz = R.localYellows[yi];
+      let ds = yz.s - c.s;
+      if (ds < -G.L * 0.5) ds += G.L;
+      else if (ds > G.L * 0.5) ds -= G.L;
+      if (ds > -yz.r * 0.5 && ds < yz.r) { inLocalYellow = true; break; }
+    }
+  }
+
+  // Skill-scaled avoidance of visible settled/slow track debris ahead
+  let debHaz = null, debGap = 1e9, debHeavy = false;
+  if (R.debris && R.debris.length && c.pitState === 'none') {
+    const skill = c.drv?.skill ?? 0.6;
+    const debScan = clamp(R.L * 5 + c.v * (0.55 + 0.55 * skill), R.L * 6, R.L * 18);
+    let bestPrio = -1;
+    for (let di = 0; di < R.debris.length; di++) {
+      const deb = R.debris[di];
+      if (!deb.settled && Math.hypot(deb.vx || 0, deb.vy || 0) >= 6) continue;
+      if (Math.abs(deb.d) > G.hw + 1.0) continue;
+      let g = deb.s - c.s;
+      if (g < -G.L * 0.5) g += G.L;
+      else if (g > G.L * 0.5) g -= G.L;
+      if (g <= 0 || g >= debScan) continue;
+      const isHeavy = deb.debrisClass === 'heavy';
+      const clr = R.W * 0.5 + (deb.radius || 0.4) + (isHeavy ? 0.55 : 0.25) * (0.7 + 0.6 * skill);
+      if (Math.abs(wantD - deb.d) >= clr && Math.abs(c.d - deb.d) >= clr) continue;
+      const prio = (isHeavy ? 2 : 1) * 1000 - g;
+      if (prio > bestPrio) {
+        bestPrio = prio;
+        debHaz = deb;
+        debGap = g;
+        debHeavy = isHeavy;
+      }
+    }
+    if (debHaz) {
+      const clr = R.W * 0.5 + (debHaz.radius || 0.4) + (debHeavy ? 0.55 : 0.25) * (0.7 + 0.6 * skill);
+      const leftD = Math.max(lo, debHaz.d - clr);
+      const rightD = Math.min(hi, debHaz.d + clr);
+      const leftSpace = debHaz.d - lo;
+      const rightSpace = hi - debHaz.d;
+      const targetSideD = leftSpace >= rightSpace ? leftD : rightD;
+      const avoidWeight = debHeavy ? (0.65 + 0.35 * skill) : (0.35 + 0.55 * skill);
+      wantD = wantD + (targetSideD - wantD) * avoidWeight;
+      if (debHeavy && debGap < R.L * 4.5 && c.reactT <= 0) {
+        c.intent = 'AVOIDING';
+        c.intentT = 0.22;
+      }
+    }
+  }
+
   const brakingHold = (c.in.brk || 0) > 0.22 && (c.passSideT > 0 || passing || c.intent === 'DRAFTING');
   if (haz && c.reactT <= 0) {
     const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
@@ -886,8 +950,8 @@ export function think(R, c, act, rng, lim) {
     const yieldSign = sense.lapperSide ? -sense.lapperSide : (baseLine > 0 ? -1 : 1);
     wantD = yieldSign * lim * .9; // blue flag: yield away from the approaching lapper
     c.intent = 'CLEAN_AIR';
-  } else if (R.sc > 0) {
-    c.intent = 'CLEAN_AIR'; // no overtaking under the safety car
+  } else if (R.sc > 0 || inLocalYellow) {
+    c.intent = 'CLEAN_AIR'; // no overtaking under the safety car or local yellow
   } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || (c.p >= 0.35 && c.intentT <= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && ag <= pullOutGap))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (A && ag < passScan) {

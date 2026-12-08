@@ -197,7 +197,10 @@ const {
   OVAL_SLOTS,
   KART_SLOTS,
   CAR_PART_REGISTRY,
+  PART_SPECS,
+  getPartSpec,
   registerCarPart,
+  applySlotDamageVisuals,
   buildLoftedHull,
   buildWingBladeGeo,
   buildCarMesh,
@@ -205,6 +208,7 @@ const {
   buildTruckMesh,
   buildDebrisGeometry,
   getDebrisGeometry,
+  buildDebrisPartMesh,
 } = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
@@ -457,6 +461,46 @@ for (const [kind, expectedSlots, testSlot] of [
     assert.equal(rig.slots[testSlot].children[0], customPart);
     assert.equal(rig.setPart(testSlot, 'default'), true, `${kind} setPart must restore default`);
   }
+}
+
+// 8. Verify PART_SPECS export, multi-stage slot deformation/stubs, and real-part debris meshes
+{
+  assert.ok(PART_SPECS && PART_SPECS.gp?.frontWing?.default, 'PART_SPECS must be exported alongside CAR_PART_REGISTRY');
+  assert.equal(typeof getPartSpec, 'function', 'getPartSpec must be exported');
+  assert.equal(typeof applySlotDamageVisuals, 'function', 'applySlotDamageVisuals must be exported');
+  assert.equal(typeof buildDebrisPartMesh, 'function', 'buildDebrisPartMesh must be exported');
+
+  const gt = buildCarMesh('gt', 4.6, '#cc2222', '#ffffff');
+  const spAnchor = gt.slots.splitter;
+  const spPart = spAnchor.children[0];
+  assert.ok(spPart.userData.crumpledStub, 'GT splitter must have pre-built crumpledStub');
+  // Intact (D = 0)
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.equal(spAnchor.rotation.x, 0);
+  assert.equal(spPart.userData.crumpledStub.visible, false);
+  // Deformed (0 < D < 0.5): progressive tilt/shift, intact visible, stub hidden
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0.3, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.ok(Math.abs(spAnchor.rotation.x) > 0.02, 'deformed slot anchor must tilt');
+  assert.ok(Math.abs(spAnchor.position.x) > 0.005, 'deformed slot anchor must shift');
+  assert.equal(spPart.userData.crumpledStub.visible, false, 'crumpledStub stays hidden below D=0.5');
+  // Heavy damage (0.5 <= D < 1): swap to crumpledStub
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0.7, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.equal(spPart.userData.crumpledStub.visible, true, 'crumpledStub must show at D >= 0.5');
+  assert.equal(spPart.userData.intactChildren[0].visible, false, 'intact geometry must hide at D >= 0.5 on detachable slot');
+  // Detached (D >= 1): anchor hidden
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 1, intact: false, detached: true, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, false, 'detached slot anchor must hide');
+
+  // Real-part debris mesh & shattered shard fallback
+  for (const [k, sl] of [['gp', 'frontWing'], ['gt', 'splitter'], ['stock', 'frontBumper'], ['gp', 'wheels']]) {
+    const mReal = buildDebrisPartMesh(k, sl, 'default', 4.8, '#e3261b', '#ffffff', 'wing', false);
+    assert.ok(mReal && mReal.children.length > 0, `buildDebrisPartMesh(${k}, ${sl}) must build real part group`);
+  }
+  const mShard = buildDebrisPartMesh('gp', 'frontWing', 'default', 4.8, '#e3261b', '#ffffff', 'carbon', true);
+  assert.ok(mShard && mShard.geometry, 'shattered debris must use shared shard geometry');
 }
 
 console.log('cars3d-test: all assertions passed');

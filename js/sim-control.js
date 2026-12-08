@@ -2,6 +2,7 @@
 import { lineAt, idx, pose, project, surfaceAt } from './geometry.js';
 import { maxCornerSpeedTrig, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, solveTowCableConstraint } from './collisions.js';
+import { getPartSpec } from './data.js';
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const wrapA = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
@@ -56,6 +57,29 @@ function pitTrafficCap(R, c, sRel, tgtV) {
   return tgtV;
 }
 
+export function computePitRepairTime(R, c) {
+  let repairT = 0;
+  const slotDmg = c.slotDmg;
+  if (slotDmg) {
+    for (const [slot, entry] of Object.entries(slotDmg)) {
+      if (!entry) continue;
+      const D = clamp(entry.D ?? (entry.detached || entry.intact === false ? 1 : 0), 0, 1);
+      if (D <= 0.05) continue;
+      const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+      if (!spec || spec.repairable === false) continue;
+      if (entry.detached || entry.intact === false || D >= 1) {
+        repairT += spec.pitReplaceTime || 4.5;
+      } else {
+        repairT += (spec.pitRepairTime || 1.8) * D;
+      }
+    }
+  }
+  if ((c.underfloorDragPen || 0) > 0 || (c.underfloorAeroPen || 0) > 0) repairT += 0.8;
+  const cornerBad = !!(c.puncture > 0 || (c.cornerDmg && c.cornerDmg.some(cd => cd && (cd.flat || (cd.grip ?? 1) < 0.9 || Math.abs(cd.toe || 0) > 0.01))));
+  if (cornerBad) repairT += 1.5;
+  return Math.min(14, repairT);
+}
+
 // Pit decisions and the physical pit lane: entry, speed limit, box, exit.
 export function pitLane(R, c, h, rng, ev) {
   const G = R.G;
@@ -70,7 +94,9 @@ export function pitLane(R, c, h, rng, ev) {
   }
   if (c.pitReq && c.pitState === 'none' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
     c.pitState = 'entry'; c.pitReq = false; c.stops++; c.pitYieldT = 0;
-    c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1));
+    const repairT = computePitRepairTime(R, c);
+    c.pitRepairT = repairT;
+    c.pitDur = c.pitT = Math.max(1.5, R.pitLane * 0.25 + c.st.stop * (c.twoStop ? 0.5 : 1)) + repairT;
     ev.push({ type: 'pitIn', c });
   }
   if (c.pitState !== 'none') {
@@ -130,12 +156,34 @@ export function pitLane(R, c, h, rng, ev) {
           c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
           c.damage = 0;
           c.steerBias = 0;
+          c.baseSteerBias = 0;
           c.latGripPen = 0;
-          if (c.cornerDmg) for (const d of c.cornerDmg) { d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; d.tethered = true; }
+          c.baseLatGripPen = 0;
+          c.underfloorDragPen = 0;
+          c.underfloorAeroPen = 0;
+          c.debrisCutRisk = 0;
+          c.dragPen = 0;
+          c.massDelta = 0;
+          if (c.slotDmg) {
+            for (const [slot, entry] of Object.entries(c.slotDmg)) {
+              const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+              if (!spec || spec.repairable !== false) {
+                entry.D = 0;
+                entry.intact = true;
+                entry.detached = false;
+                entry.biasSign = 0;
+              }
+            }
+          }
+          if (c.cornerDmg) for (const d of c.cornerDmg) { d.D = 0; d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; d.tethered = true; }
           c.frontAeroLoss = 0;
           c.rearAeroLoss = 0;
           c.puncture = 0;
           c.fuel = R.stint * c.st.fuel;
+          if ((c.pitRepairT || 0) > 0) {
+            ev.push({ type: 'pitRepair', c, repairT: c.pitRepairT });
+            c.pitRepairT = 0;
+          }
           c.pitState = 'exit';
         }
       }
@@ -457,6 +505,8 @@ export function scTick(R, act, h, ev) {
     if ((bunched && wrecksClear) || R.scT > R.base * 5.5) {
       for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'work') clearWreck(R, c);
       for (const tr of R.trucks) if (tr.state === 'enroute' || tr.state === 'work') tr.state = 'return';
+      if (R.debris && R.debris.length) R.debris.length = 0;
+      if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
       R.scPhase = 'in'; R.scInT = 0; ev.push({ type: 'scIn' });
     }
   } else if (R.scPhase === 'in') {
@@ -822,7 +872,8 @@ function evalPitWant(R, c) {
   const meWant = c.policy
     ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
     : c.pitReq || (c.auto && c.wear >= c.thr * sc);
-  const severeDmg = (c.latGripPen || 0) > 0.07 || Math.abs(c.steerBias || 0) > 0.06 || (c.puncture || 0) > 0 || (c.frontAeroLoss || 0) > 0.15;
+  const slotSevere = !!(c.slotDmg && Object.values(c.slotDmg).some(sd => sd && (sd.detached || sd.intact === false || (sd.D ?? 0) >= 0.75)));
+  const severeDmg = slotSevere || (c.latGripPen || 0) > 0.07 || Math.abs(c.steerBias || 0) > 0.06 || (c.puncture || 0) > 0 || (c.frontAeroLoss || 0) > 0.15;
   return fuelOut || (c.me
     ? meWant
     : (c.wear >= c.thr * sc && c.wear + left * R.wearLap > .85 * sc) || c.damage > .04 || severeDmg);

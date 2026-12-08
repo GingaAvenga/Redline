@@ -1,8 +1,8 @@
 // Procedural 3D car builders: kart, open-wheel dispatch, stock/GT/prototype, safety car, and tow truck.
 import * as THREE from 'three';
-import { CAR } from './data.js';
+import { CAR, CAR_SHAPES } from './data.js';
 import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry } from './cars3d-geom.js';
-import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, createOpenWheelRig } from './cars3d-openwheel.js';
+import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
 import { registerHyperParts } from './cars3d-hyper.js';
@@ -10,7 +10,7 @@ import { registerStockParts } from './cars3d-stock.js';
 import { registerTruckParts } from './cars3d-truck.js';
 import { buildSafetyCarRig, buildTruckMesh } from './cars3d-service.js';
 
-export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh };
+export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh };
 
 export const CLOSED_AERO_SLOTS = ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels'];
 export const OVAL_SLOTS = ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels'];
@@ -50,13 +50,8 @@ function createSlotAnchors(group, slotNames) {
   return slots;
 }
 
-function applySlotDamageVisibility(slots, slotDmg) {
-  if (!slots) return;
-  for (const [slotName, anchor] of Object.entries(slots)) {
-    const dmg = slotDmg?.[slotName];
-    const hidden = !!(dmg && (dmg.detached === true || dmg.intact === false));
-    anchor.visible = !hidden;
-  }
+function applySlotDamageVisibility(slots, slotDmg, kind, L, W) {
+  applySlotDamageVisuals(slots, slotDmg, kind, L, W);
 }
 
 /* ---------- High-Detail Procedural CIK Racing Kart ---------- */
@@ -259,7 +254,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg);
+    applySlotDamageVisibility(slots, state?.slotDmg, 'kart', L, W);
 
     swPivot.rotation.x = steer * 1.15;
     for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
@@ -351,6 +346,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
       if (!builder) return false;
       ctx.numMat = numMat;
       built = builder(ctx);
+      attachCrumpledStub(built, kind, slotName, L, W, mats);
     }
     while (anchor.children.length) anchor.remove(anchor.children[0]);
     anchor.add(built);
@@ -438,7 +434,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg);
+    applySlotDamageVisibility(slots, state?.slotDmg, kind, L, W);
     const frontLoss = state?.frontAeroLoss || 0;
     const totalDmg = state?.damage || 0;
     const fire = state?.fire || 0;
@@ -456,21 +452,23 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
     }
-    // Progressive front splitter/bumper damage
-    if (frontLoss <= 0.05) {
-      frontBumperPivot.visible = true;
-      frontBumperPivot.position.y = frontBumperBaseY;
-      frontBumperPivot.rotation.set(0, 0, 0);
-    } else if (frontLoss <= 0.18) {
-      frontBumperPivot.visible = true;
-      frontBumperPivot.position.y = frontBumperBaseY - rF * 0.06;
-      frontBumperPivot.rotation.set(0.12, 0.08, -0.10);
-    } else if (frontLoss <= 0.32) {
-      frontBumperPivot.visible = true;
-      frontBumperPivot.position.y = frontBumperBaseY - rF * 0.14;
-      frontBumperPivot.rotation.set(0.24, 0.16, -0.20);
-    } else {
-      frontBumperPivot.visible = false;
+    // Progressive front splitter/bumper damage (legacy fallback when slotDmg has no front entry)
+    if (!state?.slotDmg?.splitter && !state?.slotDmg?.frontBumper) {
+      if (frontLoss <= 0.05) {
+        frontBumperPivot.visible = true;
+        frontBumperPivot.position.y = frontBumperBaseY;
+        frontBumperPivot.rotation.set(0, 0, 0);
+      } else if (frontLoss <= 0.18) {
+        frontBumperPivot.visible = true;
+        frontBumperPivot.position.y = frontBumperBaseY - rF * 0.06;
+        frontBumperPivot.rotation.set(0.12, 0.08, -0.10);
+      } else if (frontLoss <= 0.32) {
+        frontBumperPivot.visible = true;
+        frontBumperPivot.position.y = frontBumperBaseY - rF * 0.14;
+        frontBumperPivot.rotation.set(0.24, 0.16, -0.20);
+      } else {
+        frontBumperPivot.visible = false;
+      }
     }
     // Body scuffs, soot grime, and paint dulling
     const cornerGripLoss = cornerDmg ? Math.max(0, 1 - Math.min(...cornerDmg.map(cd => cd?.grip ?? 1))) : 0;
@@ -508,6 +506,59 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     setNumber,
     updateRig,
   };
+}
+
+export function buildDebrisPartMesh(carKind, slot, variantId, L, c1, c2, fallbackKind = 'carbon', shattered = false) {
+  const assets = getSharedAssets();
+  const mats = assets.mats;
+  const spec = CAR[carKind] || { lm: 4.8, w: 0.45 };
+  const W = L * (spec.w || 0.45);
+  if (!shattered && slot === 'wheels') {
+    const g = new THREE.Group();
+    const r = L * 0.072, w = W * 0.18;
+    const wh = addStandardWheels(g, 0, 0, 0, r, r, w, w, { spokes: 6, compound: 'red', openWheel: true });
+    while (g.children.length > 1) g.remove(g.children[g.children.length - 1]);
+    if (wh.wheels[0]?.cornerAnchor) wh.wheels[0].cornerAnchor.position.set(0, 0, 0);
+    return g;
+  }
+  const builder = !shattered && (CAR_PART_REGISTRY[carKind]?.[slot]?.[variantId] || CAR_PART_REGISTRY[carKind]?.[slot]?.default);
+  if (builder && slot !== 'wheels') {
+    const mat1 = makePaintMat(c1 || '#d03030');
+    const mat2 = makePaintMat(c2 || '#ffffff');
+    const numMat = makeNumberDecalMaterial(7, mat1.color);
+    const m = {
+      isGP: carKind === 'gp',
+      isIndy: carKind === 'indy',
+      rF: L * 0.070,
+      rR: L * 0.072,
+      wF: W * 0.15,
+      wR: W * 0.17,
+      xF: L * 0.295,
+      xR: -L * 0.310,
+      zWheel: W * 0.415,
+    };
+    const part = builder({ kind: carKind, L, W, m, mat1, mat2, numMat, mats });
+    if (part) {
+      const shapes = CAR_SHAPES[carKind] || [];
+      const sh = shapes.find(s => s.slot === slot);
+      if (sh) {
+        const cy = slot === 'rearWing' || slot === 'spoiler' ? L * 0.15 : L * 0.03;
+        part.position.set(-sh.lx * L * 0.5, -cy, -sh.ly * W * 0.5);
+      }
+      const wrapper = new THREE.Group();
+      wrapper.add(part);
+      return wrapper;
+    }
+  }
+  const col = fallbackKind === 'wheel' || fallbackKind === 'rubber' ? '#141414'
+    : (fallbackKind === 'body' || fallbackKind === 'wing' || fallbackKind === 'endplate') ? (c1 || '#1a1d22')
+    : '#1a1d22';
+  const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.48, metalness: 0.28 });
+  const mesh = new THREE.Mesh(getDebrisGeometry(fallbackKind), mat);
+  const sz = Math.max(0.04, W * (shattered ? 0.14 : 0.24));
+  mesh.scale.set(sz, sz, sz);
+  mesh.castShadow = true;
+  return mesh;
 }
 
 export function buildSafetyCarMesh(L) {

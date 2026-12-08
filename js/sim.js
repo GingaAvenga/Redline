@@ -1,12 +1,12 @@
 // Race simulation: pure logic, no DOM. Orchestrates race lifecycle, vehicle stepping, collisions, and scoring.
 import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbColliderAt, solveRacingLine } from './geometry.js';
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
-import { resolveCarWallCollision, collectCarContacts, solveContactConstraints } from './collisions.js';
-import { CAR } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
+import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
+import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 
-export { evalPolicyMode, addSpill, querySpill, retire, deploySafetyCar };
+export { evalPolicyMode, computePitRepairTime, addSpill, querySpill, retire, deploySafetyCar };
 
 const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
@@ -43,9 +43,10 @@ function mkCar(o, me, id, st) {
     recState: 'NORMAL', recT: 0, recLeg: 0, recLegT: 0, recTotalT: 0, stallT: 0,
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
-    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, rollImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ toe: 0, grip: 1, flat: false, detached: false, tethered: true })), interlockT: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, rollImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ D: 0, toe: 0, grip: 1, flat: false, detached: false, tethered: true })), interlockT: 0,
     tireDirt: [0, 0, 0, 0], tireDirtKind: ['dirt', 'dirt', 'dirt', 'dirt'], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'], wheelGroundZ: [0, 0, 0, 0], spillCool: 0,
-    steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0,
+    steerBias: 0, baseSteerBias: 0, latGripPen: 0, baseLatGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0,
+    dragPen: 0, massDelta: 0, underfloorDragPen: 0, underfloorAeroPen: 0, debrisCutRisk: 0, slotDmg: {}, parts: o.parts ? { ...o.parts } : {}, pitRepairT: 0,
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
     tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
@@ -70,7 +71,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     laps, base, k, rateScale, pits: tier.pits, drsZones: track.drsZones || [], wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [], fastest: null,
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
-    spills: [], nextSpillId: 1, trackType: track.type,
+    spills: [], nextSpillId: 1, debris: [], nextDebrisId: 1, localYellows: [], trackType: track.type,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
   R.inMax = insideLimits(G, R.veh, W);
   R.kCenter = new Float64Array(G.N);
@@ -320,6 +321,7 @@ function sub(R, h, rng, ev) {
   act.length = 0;
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
   resolve(R, act, rng, ev);
+  stepDebris(R, act, h, rng, ev);
   if (R.telemetry) recordTelemetry(R, act);
 }
 
@@ -433,9 +435,11 @@ function stepRetired(R, c, h, ev) {
     const proj = project(G, c.x, c.y, c.segIdx);
     c.segIdx = proj.segIdx; c.s = proj.s; c.d = proj.d;
     c.yaw = wrapA(c.theta - proj.heading); c.yawV = c.omega;
-    const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false);
+    const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false, { carKind: R.carKind, openWheel: R.openWheel });
     if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
-      applyFrontImpactDamage(R, c, wRes.px, wRes.py, wRes.imp, ev);
+      for (const sw of wRes.slots || []) {
+        applySlotImpulseDamage(R, c, sw.slot, sw.jn, sw.jt, sw.px, sw.py, wRes.nx, wRes.ny, null, ev, sw.cornerIdx);
+      }
       const imp = Math.min(1, wRes.imp / (R.veh.mass * 12));
       ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy });
     }
@@ -696,22 +700,11 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     c.kerbSparkCool = 0.09;
   }
 
-  const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive);
-  if (wRes.hit && wRes.imp > R.veh.mass * 7.2 && c.cornerDmg) {
-    const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
-    const dx = wRes.px - c.x, dy = wRes.py - c.y;
-    const lx = dx * cosT + dy * sinT, ly = -dx * sinT + dy * cosT;
-    const idx = (lx >= 0 ? 0 : 2) + (ly >= 0 ? 0 : 1);
-    const d = c.cornerDmg[idx];
-    const sev = wRes.imp / (R.veh.mass * 12);
-    d.grip = Math.max(0.35, d.grip - sev * 0.25);
-    d.toe = Math.max(-0.08, Math.min(0.08, d.toe + (ly >= 0 ? -1 : 1) * sev * 0.02));
-    if (sev > 0.9) d.flat = true;
-    if (sev > 2.0 && !d.detached) {
-      d.detached = true;
-      d.tethered = sev <= 3.2;
-      ev.push({ type: 'partBreak', part: 'wheelTether', cornerIdx: idx, s: c.s, d: c.d, imp: sev, c });
-      if (!c.out) retire(R, c, 'Detached wheel', rng, ev);
+  const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive, { carKind: R.carKind, openWheel: R.openWheel });
+  if (wRes.hit && wRes.imp > 0 && wRes.slots && wRes.slots.length) {
+    for (let si = 0; si < wRes.slots.length; si++) {
+      const sw = wRes.slots[si];
+      applySlotImpulseDamage(R, c, sw.slot, sw.jn, sw.jt, sw.px, sw.py, wRes.nx, wRes.ny, rng, ev, sw.cornerIdx);
     }
   }
   if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
@@ -723,7 +716,6 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   }
   if (Math.abs(c.omega) > 4.5 || c.recState === 'OUT_OF_CONTROL' || (Math.abs(c.beta) > 0.60 && c.v > 6)) c.spinT = Math.max(c.spinT, 0.5);
   if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
-    applyFrontImpactDamage(R, c, wRes.px, wRes.py, wRes.imp, ev);
     const imp = Math.min(1, wRes.imp / (R.veh.mass * 30));
     c.damage = Math.min(0.2, c.damage + imp * 0.08);
     // Big hits usually end the race; tougher cars (stock, GT) shrug off more of them.
@@ -793,57 +785,492 @@ function stepCar(R, c, pace, act, h, rng, ev) {
 
 // Decide where on the track to be: racing line, a passing lane, or making room.
 
-// Apply front-wing / nosecone aero damage when an impact strikes the front of a car.
-function applyFrontImpactDamage(R, c, px, py, impNorm, ev) {
-  if (!Number.isFinite(px) || !Number.isFinite(py) || impNorm < R.veh.mass * 1.8) return;
-  const dx = px - c.x, dy = py - c.y;
-  const lx = dx * Math.cos(c.theta) + dy * Math.sin(c.theta);
-  if (lx <= R.L * 0.12) return;
-  const frontScale = clamp((lx - R.L * 0.12) / (R.L * 0.38), 0.35, 1.0);
-  const gain = clamp((impNorm / (R.veh.mass * 10)) * 0.32 * frontScale / (R.dur || 1), 0.04, 0.36);
-  const prev = c.frontAeroLoss || 0;
-  c.frontAeroLoss = clamp(prev + gain, 0, 0.5);
-  const delta = c.frontAeroLoss - prev;
-  if (delta > 0.04) {
-    const part = c.frontAeroLoss > 0.28 ? 'frontWing' : 'endplate';
-    ev.push({ type: 'partBreak', part, cornerIdx: -1, s: c.s, d: c.d, px, py, imp: delta, c });
-    if (prev < 0.08 || delta > 0.10) {
+// Recompute car aero, drag, grip, steering bias, and mass loss directly from remaining slot integrity (1 - D).
+export function recomputeCarDamageFromSlots(R, c) {
+  let frontAero = 0;
+  let rearAero = 0;
+  let drag = 0;
+  let latGrip = 0;
+  let steerBias = 0;
+  let massLoss = 0;
+  const slotDmg = c.slotDmg || {};
+  for (const [slot, entry] of Object.entries(slotDmg)) {
+    if (!entry) continue;
+    const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+    if (!spec) continue;
+    const D = clamp(entry.D ?? (entry.detached || entry.intact === false ? 1 : 0), 0, 1);
+    if (D <= 0) continue;
+    frontAero += spec.frontAero * D;
+    rearAero += spec.rearAero * D;
+    drag += spec.drag * D;
+    latGrip += spec.latGrip * D;
+    steerBias += spec.steerBiasScale * D * (entry.biasSign || 0);
+    if (entry.detached || entry.intact === false || (spec.detachable && D >= 1)) {
+      massLoss += spec.mass || 0;
+    }
+  }
+  c.frontAeroLoss = clamp(frontAero + (c.underfloorAeroPen || 0), 0, 0.85);
+  c.rearAeroLoss = clamp(rearAero + (c.underfloorAeroPen || 0) * 0.6, 0, 0.85);
+  c.dragPen = clamp(drag + (c.underfloorDragPen || 0), 0, 0.6);
+  c.latGripPen = clamp(latGrip + (c.baseLatGripPen || 0), 0, 0.35);
+  c.steerBias = clamp(steerBias + (c.baseSteerBias || 0), -0.18, 0.18);
+  c.massDelta = -massLoss;
+}
+
+const DEBRIS_MAX = 48;
+
+function evictOldestDebris(R) {
+  const list = R.debris;
+  if (!list || list.length < DEBRIS_MAX) return;
+  const hw = R.G?.hw || 7.5;
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    const offLine = (!d.onLine || Math.abs(d.d) > hw * 0.9) ? 1000 : 0;
+    const lightBonus = d.debrisClass === 'light' ? 100 : 0;
+    const score = offLine + lightBonus + (d.age || 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  list.splice(bestIdx, 1);
+}
+
+export function spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, cornerIdx = -1) {
+  if (!R || !R.G) return null;
+  if (!R.debris) R.debris = [];
+  evictOldestDebris(R);
+  const G = R.G;
+  const shapes = CAR_SHAPES[R.carKind] || CAR_SHAPES.gt;
+  const sh = shapes.find(s => s.slot === slot && (cornerIdx < 0 || s.ci === cornerIdx)) || shapes.find(s => s.slot === slot);
+  const halfL = (R.L || 4.8) * 0.5, halfW = (R.W || 2.0) * 0.5;
+  const hl = Math.max(0.18, sh ? sh.hl * halfL : 0.35);
+  const hw = Math.max(0.16, sh ? sh.hw * halfW : 0.30);
+  const x0 = Number.isFinite(px) ? px : c.x;
+  const y0 = Number.isFinite(py) ? py : c.y;
+  const rx = x0 - c.x, ry = y0 - c.y;
+  const vpx = (c.vx || 0) - (c.omega || 0) * ry;
+  const vpy = (c.vy || 0) + (c.omega || 0) * rx;
+  const partMass = Math.max(1.5, spec?.mass || 10);
+  const nLen = Math.hypot(nx || 0, ny || 0);
+  const ux = nLen > 1e-4 ? nx / nLen : Math.cos(c.theta || 0);
+  const uy = nLen > 1e-4 ? ny / nLen : Math.sin(c.theta || 0);
+  const tx = -uy, ty = ux;
+  const impScale = 1 / Math.max(partMass * 12, (R.veh?.mass || 800) * 0.35);
+  const dvN = clamp(Math.abs(jn || 0) * impScale, 1.5, 14);
+  const dvT = clamp((jt || 0) * impScale * 0.6, -8, 8);
+  let vx = vpx * 0.72 + ux * dvN + tx * dvT;
+  let vy = vpy * 0.72 + uy * dvN + ty * dvT;
+  const sp = Math.hypot(vx, vy);
+  if (sp > 38) { vx *= 38 / sp; vy *= 38 / sp; }
+  const vz = clamp(1.2 + Math.abs(jn || 0) / Math.max(1, (R.veh?.mass || 800) * 2.5), 0.8, 5.5);
+  const proj = project(G, x0, y0, c.segIdx || 0);
+  const lineD = lineAt(G, proj.s);
+  const id = R.nextDebrisId = (R.nextDebrisId || 1) + 1;
+  const spinBase = ((id % 2 ? 1 : -1) * (2.5 + clamp(Math.abs(jt || jn || 0) / Math.max(1, R.veh?.mass || 800), 0, 8)));
+  const deb = {
+    id,
+    carKind: R.carKind,
+    slot,
+    variantId: c.parts?.[slot] || 'default',
+    debrisClass: spec?.debrisClass || 'heavy',
+    debrisKind: spec?.debrisKind || 'carbon',
+    shape: (sh?.shape === 'cylinder' || spec?.perCorner) ? 'cylinder' : 'obb',
+    c1: c.c1 || '#d03030',
+    c2: c.c2 || '#ffffff',
+    mass: partMass,
+    Iz: Math.max(0.25, partMass * (hl * hl + hw * hw) / 3),
+    hl,
+    hw,
+    radius: Math.hypot(hl, hw),
+    restitution: spec?.restitution ?? 0.20,
+    x: x0,
+    y: y0,
+    z: Math.max(0.12, (c.z || 0) + 0.15),
+    vx,
+    vy,
+    vz,
+    theta: c.theta || 0,
+    omega: spinBase,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    vrx: spinBase * 0.8,
+    vry: spinBase * 0.6,
+    vrz: -spinBase * 0.7,
+    s: proj.s,
+    d: proj.d,
+    segIdx: proj.segIdx,
+    settled: false,
+    shattered: false,
+    shatterPieces: spec?.shatterPieces ?? 0,
+    age: 0,
+    spawnCarId: c.id ?? -1,
+    spawnGrace: 0.25,
+    hitCool: 0.08,
+    sweeps: 0,
+    onLine: Math.abs(proj.d) < G.hw && Math.abs(proj.d - lineD) < Math.max(2.2, G.hw * 0.55),
+  };
+  R.debris.push(deb);
+  return deb;
+}
+
+// Deterministic impulse-driven modular damage: elastic below yieldImpulse, progressive plastic above, detach at D >= 1.
+export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, ev, cornerIdx = -1) {
+  if (!slot) return { dD: 0, D: 0, detached: false };
+  const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+  if (!spec) return { dD: 0, D: 0, detached: false };
+  if (!c.slotDmg) c.slotDmg = {};
+
+  const existing = c.slotDmg[slot];
+  if (existing && (existing.detached || existing.intact === false)) {
+    return { dD: 0, D: 1, detached: true };
+  }
+
+  const jEff = Math.abs(jn || 0) * spec.normalWeight + Math.abs(jt || 0) * spec.tangentWeight;
+  if (jEff <= spec.yieldImpulse) {
+    return { dD: 0, D: existing?.D || 0, detached: false };
+  }
+
+  const span = Math.max(1, spec.breakImpulse - spec.yieldImpulse);
+  const dD = Math.pow((jEff - spec.yieldImpulse) / span, spec.damageExp ?? 1.6);
+
+  const cosT = Math.cos(c.theta || 0), sinT = Math.sin(c.theta || 0);
+  const dx = Number.isFinite(px) ? px - c.x : 0;
+  const dy = Number.isFinite(py) ? py - c.y : 0;
+  const lx = dx * cosT + dy * sinT;
+  const ly = -dx * sinT + dy * cosT;
+  const biasSign = ly >= 0 ? -1 : 1;
+
+  if (spec.perCorner && c.cornerDmg) {
+    const ci = (cornerIdx >= 0 && cornerIdx <= 3) ? cornerIdx : ((lx >= 0 ? 0 : 2) + (ly >= 0 ? 0 : 1));
+    const cd = c.cornerDmg[ci];
+    if (cd && !cd.detached) {
+      cd.D = clamp((cd.D || 0) + dD, 0, 1);
+      cd.grip = Math.max(0.35, 1 - cd.D * 0.55);
+      cd.toe = clamp((cd.toe || 0) + biasSign * dD * 0.04, -0.08, 0.08);
+      if (cd.D >= 0.7) cd.flat = true;
+      if (R.telemetry && dD > 0.15) R.telemetry.damageEvents.bentSusp++;
+      if (cd.D >= 1) {
+        cd.detached = true;
+        cd.tethered = jEff <= spec.breakImpulse * 1.45;
+        if (R.telemetry) R.telemetry.damageEvents.detachedWheel++;
+        if (!cd.tethered) {
+          spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, ci);
+        }
+        ev.push({ type: 'partBreak', part: cd.tethered ? 'wheelTether' : 'wheel', slot, cornerIdx: ci, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), c });
+        if (!c.out && rng) retire(R, c, 'Detached wheel', rng, ev);
+      }
+    }
+    const entry = c.slotDmg[slot] || (c.slotDmg[slot] = { D: 0, intact: true, detached: false, biasSign });
+    entry.D = clamp((entry.D || 0) + dD * 0.5, 0, 0.95);
+    entry.biasSign = biasSign;
+    recomputeCarDamageFromSlots(R, c);
+    return { dD, D: entry.D, detached: false };
+  }
+
+  const entry = c.slotDmg[slot] || (c.slotDmg[slot] = { D: 0, intact: true, detached: false, biasSign });
+  const prevD = entry.D || 0;
+  entry.biasSign = biasSign;
+
+  if (spec.detachable === false) {
+    entry.D = clamp(prevD + dD, 0, 0.95);
+    entry.intact = true;
+    entry.detached = false;
+    c.damage = clamp((c.damage || 0) + dD * 0.08, 0, 0.25);
+    recomputeCarDamageFromSlots(R, c);
+    return { dD, D: entry.D, detached: false };
+  }
+
+  entry.D = clamp(prevD + dD, 0, 1);
+  if (entry.D >= 1) {
+    entry.D = 1;
+    entry.intact = false;
+    entry.detached = true;
+    spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, cornerIdx);
+    ev.push({ type: 'partBreak', part: slot, slot, cornerIdx, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), c });
+    if (spec.frontAero > 0.1 || spec.rearAero > 0.1) {
       if (R.telemetry) R.telemetry.damageEvents.aeroLoss++;
       ev.push({ type: 'aeroLoss', c, s: c.s, d: c.d, px, py });
     }
+  } else if (prevD < 0.5 && entry.D >= 0.5 && (spec.frontAero > 0.1 || spec.rearAero > 0.1)) {
+    if (R.telemetry) R.telemetry.damageEvents.aeroLoss++;
+    ev.push({ type: 'aeroLoss', c, s: c.s, d: c.d, px, py });
   }
+  recomputeCarDamageFromSlots(R, c);
+  return { dD, D: entry.D, detached: entry.detached };
 }
 
-// Track per-slot intact/detached state on aero & bumper slots and apply matching physics penalties.
-function applySlotImpactDamage(R, c, slot, px, py, impNorm, ev) {
-  if (!slot || !Number.isFinite(px) || !Number.isFinite(py)) return;
-  if (impNorm < R.veh.mass * 2.2) return;
-  if (!c.slotDmg) c.slotDmg = {};
-  if (c.slotDmg[slot]?.detached) return;
+function shatterDebris(R, deb, c, ev) {
+  const G = R.G;
+  const n = Math.max(1, Math.min(4, deb.shatterPieces || 2));
+  const baseAng = Math.atan2(c.vy || 0, c.vx || 1);
+  for (let i = 0; i < n; i++) {
+    evictOldestDebris(R);
+    const fan = ((i / Math.max(1, n - 1)) - 0.5) * 1.4;
+    const ang = baseAng + fan;
+    const sp = clamp((c.v || 15) * 0.45 + 4 + i * 1.5, 4, 24);
+    const id = R.nextDebrisId = (R.nextDebrisId || 1) + 1;
+    const hl = Math.max(0.14, deb.hl * 0.45);
+    const hw = Math.max(0.14, deb.hw * 0.45);
+    const proj = project(G, deb.x, deb.y, deb.segIdx || 0);
+    R.debris.push({
+      id,
+      carKind: deb.carKind,
+      slot: deb.slot,
+      variantId: deb.variantId,
+      debrisClass: 'light',
+      debrisKind: 'carbon',
+      shape: 'obb',
+      c1: deb.c1,
+      c2: deb.c2,
+      mass: Math.max(0.8, deb.mass / (n + 1)),
+      Iz: 0.15,
+      hl,
+      hw,
+      radius: Math.hypot(hl, hw),
+      restitution: 0.15,
+      x: deb.x + Math.cos(ang) * 0.25,
+      y: deb.y + Math.sin(ang) * 0.25,
+      z: 0.18,
+      vx: Math.cos(ang) * sp,
+      vy: Math.sin(ang) * sp,
+      vz: 1.6 + (i % 2) * 0.9,
+      theta: ang,
+      omega: (i % 2 ? 1 : -1) * 7,
+      rx: 0, ry: 0, rz: 0,
+      vrx: 6, vry: -5, vrz: 7,
+      s: proj.s,
+      d: proj.d,
+      segIdx: proj.segIdx,
+      settled: false,
+      shattered: true,
+      shatterPieces: 0,
+      age: 0,
+      spawnCarId: c.id ?? -1,
+      spawnGrace: 0.25,
+      hitCool: 0.12,
+      sweeps: 0,
+      onLine: Math.abs(proj.d) < G.hw && Math.abs(proj.d - lineAt(G, proj.s)) < Math.max(2.2, G.hw * 0.55),
+    });
+  }
+  ev.push({ type: 'debrisShatter', s: deb.s, d: deb.d, px: deb.x, py: deb.y, c1: deb.c1, count: n + 3 });
+}
 
-  const isAeroOrBumper = slot === 'splitter' || slot === 'frontBumper' || slot === 'rearWing' ||
-    slot === 'spoiler' || slot === 'diffuser' || slot === 'rearBumper' || slot === 'bumpers';
-  const sev = impNorm / (R.veh.mass * 6 * (R.dur || 1));
+export function stepDebris(R, act, h, rng, ev) {
+  const list = R.debris;
+  if (!list || list.length === 0) {
+    if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
+    return;
+  }
+  const G = R.G;
+  const halfL = R.L * 0.5, halfW = R.W * 0.5;
+  const baseMass = R.veh.mass, baseIz = R.veh.Iz;
 
-  if (isAeroOrBumper && impNorm >= R.veh.mass * 2.8 / (R.dur || 1)) {
-    c.slotDmg[slot] = { intact: false, detached: true };
-    if (slot === 'splitter' || slot === 'frontBumper') {
-      c.frontAeroLoss = clamp((c.frontAeroLoss || 0) + (slot === 'splitter' ? 0.35 : 0.12), 0, 0.65);
-      c.dragPen = clamp((c.dragPen || 0) + 0.08, 0, 0.5);
-    } else if (slot === 'rearWing' || slot === 'spoiler' || slot === 'diffuser') {
-      c.rearAeroLoss = clamp((c.rearAeroLoss || 0) + (slot === 'rearWing' ? 0.40 : slot === 'diffuser' ? 0.25 : 0.18), 0, 0.65);
-      c.dragPen = clamp((c.dragPen || 0) + 0.06, 0, 0.5);
-    } else if (slot === 'rearBumper') {
-      c.dragPen = clamp((c.dragPen || 0) + 0.07, 0, 0.5);
-    } else if (slot === 'bumpers') {
-      c.dragPen = clamp((c.dragPen || 0) + 0.06, 0, 0.5);
-      c.latGripPen = clamp((c.latGripPen || 0) + 0.05, 0, 0.25);
+  // 1. Free-body kinematics, ground friction, barrier bounce & settling
+  for (let i = list.length - 1; i >= 0; i--) {
+    const deb = list[i];
+    if (deb.spawnGrace > 0) deb.spawnGrace = Math.max(0, deb.spawnGrace - h);
+    if (deb.hitCool > 0) deb.hitCool = Math.max(0, deb.hitCool - h);
+    deb.age += h;
+
+    if (!deb.settled) {
+      deb.vz -= 9.81 * h;
+      deb.z += deb.vz * h;
+      if (deb.z <= 0) {
+        deb.z = 0;
+        if (deb.vz < -0.5) {
+          deb.vz = -deb.vz * (deb.debrisClass === 'heavy' ? 0.30 : 0.22);
+        } else {
+          deb.vz = 0;
+        }
+        const surf = surfaceAt(G, deb.s, deb.d, deb.segIdx, false);
+        const muG = deb.shape === 'cylinder' ? 0.25 : (surf === 'asphalt' || surf === 'kerb' ? 0.55 : 0.95);
+        const sp = Math.hypot(deb.vx, deb.vy);
+        if (sp > 1e-4) {
+          const drop = Math.min(sp, muG * 9.81 * h);
+          deb.vx -= (deb.vx / sp) * drop;
+          deb.vy -= (deb.vy / sp) * drop;
+        }
+        const damp = Math.exp(-3.5 * h);
+        deb.omega *= damp;
+        deb.vrx *= damp;
+        deb.vry *= damp;
+        deb.vrz *= damp;
+      }
+      deb.x += deb.vx * h;
+      deb.y += deb.vy * h;
+      deb.theta += deb.omega * h;
+      deb.rx += deb.vrx * h;
+      deb.ry += deb.vry * h;
+      deb.rz += deb.vrz * h;
+
+      const proj = project(G, deb.x, deb.y, deb.segIdx);
+      deb.segIdx = proj.segIdx;
+      deb.s = proj.s;
+      deb.d = proj.d;
+
+      // Barrier bounce
+      const wPos = (G.wallPos?.[deb.segIdx] ?? R.wall) - deb.radius * 0.5;
+      const wNeg = (G.wallNeg?.[deb.segIdx] ?? R.wall) - deb.radius * 0.5;
+      if (deb.d > wPos || deb.d < -wNeg) {
+        const sign = deb.d > wPos ? 1 : -1;
+        const pen = sign > 0 ? (deb.d - wPos) : (-wNeg - deb.d);
+        const wnx = -sign * G.nx[deb.segIdx], wny = -sign * G.ny[deb.segIdx];
+        deb.x += wnx * pen;
+        deb.y += wny * pen;
+        deb.d = sign > 0 ? wPos : -wNeg;
+        const vn = deb.vx * wnx + deb.vy * wny;
+        if (vn < 0) {
+          const tx = -wny, ty = wnx;
+          const vt = deb.vx * tx + deb.vy * ty;
+          deb.vx = -vn * 0.35 * wnx + vt * 0.75 * tx;
+          deb.vy = -vn * 0.35 * wny + vt * 0.75 * ty;
+          deb.omega += sign * clamp(Math.abs(vn) * 0.4, 0, 5);
+        }
+      }
+
+      if (deb.z <= 0.01 && Math.abs(deb.vz) < 0.25 && Math.hypot(deb.vx, deb.vy) < 0.30 && Math.abs(deb.omega) < 0.4) {
+        deb.settled = true;
+        deb.vx = deb.vy = deb.vz = deb.omega = deb.vrx = deb.vry = deb.vrz = 0;
+      }
     }
-    ev.push({ type: 'partBreak', part: slot, cornerIdx: -1, s: c.s, d: c.d, px, py, imp: clamp(sev, 0.1, 1), c });
-  } else if (slot === 'wheels') {
-    const sign = (c.steerBias || 0) >= 0 ? 1 : -1;
-    c.steerBias = clamp((c.steerBias || 0) + sign * 0.04, -0.14, 0.14);
-    c.latGripPen = clamp((c.latGripPen || 0) + 0.06, 0, 0.25);
+    deb.onLine = Math.abs(deb.d) < G.hw && Math.abs(deb.d - lineAt(G, deb.s)) < Math.max(2.2, G.hw * 0.55);
+
+    // 2. Hybrid car-to-debris interaction
+    let removed = false;
+    if (deb.z < 0.85 && deb.hitCool <= 0) {
+      for (let ci = 0; ci < act.length; ci++) {
+        const c = act[ci];
+        if (deb.spawnGrace > 0 && c.id === deb.spawnCarId) continue;
+        if (Math.abs((c.z || 0) - deb.z) > 0.85) continue;
+        const maxDist = halfL * 1.3 + deb.radius;
+        const dx = deb.x - c.x, dy = deb.y - c.y;
+        if (dx * dx + dy * dy > maxDist * maxDist) continue;
+
+        if (deb.debrisClass === 'heavy') {
+          const hit = collideCarWithDebris(c, deb, halfL, halfW, R.carKind, R.openWheel);
+          if (!hit) continue;
+          const mCar = Math.max(baseMass * 0.75, baseMass + (c.massDelta || 0));
+          const izCar = baseIz * (mCar / baseMass);
+          const rAx = hit.px - c.x, rAy = hit.py - c.y;
+          const rBx = hit.px - deb.x, rBy = hit.py - deb.y;
+          const rvx = (deb.vx - deb.omega * rBy) - (c.vx - c.omega * rAy);
+          const rvy = (deb.vy + deb.omega * rBx) - (c.vy + c.omega * rAx);
+          const vn = rvx * hit.nx + rvy * hit.ny;
+          const relV = Math.hypot(rvx, rvy);
+          const invMC = 1 / mCar, invMD = 1 / Math.max(1, deb.mass);
+          const rACrossN = rAx * hit.ny - rAy * hit.nx;
+          const rBCrossN = rBx * hit.ny - rBy * hit.nx;
+          const denomN = invMC + invMD + (rACrossN * rACrossN) / izCar + (rBCrossN * rBCrossN) / Math.max(0.2, deb.Iz);
+          const e = deb.restitution ?? 0.2;
+          const jn = vn < 0 ? -(1 + e) * vn / denomN : 0;
+          const tx = -hit.ny, ty = hit.nx;
+          const vt = rvx * tx + rvy * ty;
+          const rACrossT = rAx * ty - rAy * tx;
+          const rBCrossT = rBx * ty - rBy * tx;
+          const denomT = invMC + invMD + (rACrossT * rACrossT) / izCar + (rBCrossT * rBCrossT) / Math.max(0.2, deb.Iz);
+          const jt = clamp(-vt / denomT, -0.45 * jn, 0.45 * jn);
+
+          if (jn > 0) {
+            const jx = jn * hit.nx + jt * tx;
+            const jy = jn * hit.ny + jt * ty;
+            c.vx -= jx * invMC; c.vy -= jy * invMC;
+            c.omega -= (rAx * jy - rAy * jx) / izCar;
+            c.v = Math.hypot(c.vx, c.vy);
+            deb.vx += jx * invMD; deb.vy += jy * invMD;
+            deb.omega += (rBx * jy - rBy * jx) / Math.max(0.2, deb.Iz);
+            deb.x += hit.nx * hit.pen;
+            deb.y += hit.ny * hit.pen;
+            deb.vz = Math.max(deb.vz, clamp(jn / (deb.mass * 12), 0.6, 4.5));
+            deb.vrx = clamp(deb.omega * 0.9, -12, 12);
+            deb.vry = clamp(-deb.omega * 0.7, -12, 12);
+            deb.settled = false;
+            deb.hitCool = 0.08;
+            if (hit.slot) {
+              applySlotImpulseDamage(R, c, hit.slot, jn, jt, hit.px, hit.py, -hit.nx, -hit.ny, rng, ev, hit.cornerIdx);
+            }
+          }
+          if (!deb.shattered && deb.shatterPieces > 0 && (relV > 12 || jn > deb.mass * 14)) {
+            shatterDebris(R, deb, c, ev);
+            list.splice(i, 1);
+            removed = true;
+          } else {
+            ev.push({ type: 'debrisHit', c, deb, heavy: true, s: deb.s, d: deb.d, px: hit.px, py: hit.py, nx: hit.nx, ny: hit.ny, imp: jn });
+          }
+          break;
+        } else {
+          // Light carbon piece: OBB footprint overlap -> scatter, underfloor drag/aero penalty & deterministic puncture risk
+          const cosT = Math.cos(c.theta), sinT = Math.sin(c.theta);
+          const along = dx * cosT + dy * sinT;
+          const across = -dx * sinT + dy * cosT;
+          if (Math.abs(along) < halfL + deb.radius && Math.abs(across) < halfW + deb.radius) {
+            const side = across >= 0 ? 1 : -1;
+            const latSpd = 3.2 + c.v * 0.16;
+            const fwdSpd = c.v * 0.22;
+            deb.vx = -sinT * side * latSpd + cosT * fwdSpd;
+            deb.vy = cosT * side * latSpd + sinT * fwdSpd;
+            deb.vz = 1.2 + Math.min(2.5, c.v * 0.05);
+            deb.omega = side * 9;
+            deb.vrx = 8; deb.vry = -7; deb.vrz = 6;
+            deb.settled = false;
+            deb.sweeps = (deb.sweeps || 0) + 1;
+            deb.hitCool = 0.12;
+            c.underfloorDragPen = clamp((c.underfloorDragPen || 0) + 0.015, 0, 0.12);
+            c.underfloorAeroPen = clamp((c.underfloorAeroPen || 0) + 0.02, 0, 0.14);
+            c.debrisCutRisk = (c.debrisCutRisk || 0) + clamp(c.v / 55, 0.25, 1.0) * (deb.shattered ? 0.45 : 0.35);
+            if (c.debrisCutRisk >= 1.0 && c.v > 18 && !c.puncture) {
+              c.puncture = 1;
+              c.debrisCutRisk = 0;
+              const pCorner = (along >= 0 ? 0 : 2) + (across >= 0 ? 0 : 1);
+              if (c.cornerDmg?.[pCorner]) c.cornerDmg[pCorner].flat = true;
+              if (R.telemetry) R.telemetry.damageEvents.puncture++;
+              ev.push({ type: 'partBreak', part: 'rubber', cornerIdx: pCorner, s: c.s, d: c.d, px: deb.x, py: deb.y, imp: 0.4, c });
+            }
+            recomputeCarDamageFromSlots(R, c);
+            ev.push({ type: 'debrisHit', c, deb, heavy: false, s: deb.s, d: deb.d, px: deb.x, py: deb.y });
+            if (deb.sweeps >= 3 && Math.abs(deb.d) > G.hw * 0.95) {
+              list.splice(i, 1);
+              removed = true;
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (removed) continue;
+
+    // Retire old isolated off-line settled debris
+    if (deb.settled && !deb.onLine && deb.age > 45) {
+      list.splice(i, 1);
+    }
+  }
+
+  // 3. Local yellows & Safety Car cleanup threshold
+  const yellows = R.localYellows || (R.localYellows = []);
+  yellows.length = 0;
+  let heavyOnLine = 0, heavyOnTrack = 0;
+  for (let i = 0; i < list.length; i++) {
+    const deb = list[i];
+    if (deb.debrisClass === 'heavy' && deb.settled && Math.abs(deb.d) < G.hw * 0.92) {
+      heavyOnTrack++;
+      if (deb.onLine) heavyOnLine++;
+      yellows.push({ s: deb.s, d: deb.d, r: 35, debrisId: deb.id });
+    }
+  }
+  if (R.sc > 0) {
+    if ((R.scT || 0) > 6 && list.length > 0) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].settled) list.splice(i, 1);
+      }
+    }
+  } else if ((heavyOnLine >= 2 || heavyOnTrack >= 3) && !R.leaderDone && (R.scUsed || 0) < 2) {
+    const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
+    if (lead && R.laps - lead.p >= 1.5) {
+      deploySafetyCar(R, ev);
+    }
   }
 }
 
@@ -919,18 +1346,21 @@ function resolve(R, act, rng, ev) {
       if (Math.abs(x.omega) > 4.5 || x.recState === 'OUT_OF_CONTROL' || (Math.abs(x.beta) > 0.60 && x.v > 6)) x.spinT = Math.max(x.spinT, 0.5);
       if (Math.abs(y.omega) > 4.5 || y.recState === 'OUT_OF_CONTROL' || (Math.abs(y.beta) > 0.60 && y.v > 6)) y.spinT = Math.max(y.spinT, 0.5);
 
+      // Deterministic multi-point slot damage attribution across all contact points
+      const pts = res.points || [];
+      for (let pi = 0; pi < pts.length; pi++) {
+        const pt = pts[pi];
+        if (pt.jnAcc <= 0 && pt.jtAcc === 0) continue;
+        if (pt.slotA) applySlotImpulseDamage(R, x, pt.slotA, pt.jnAcc, pt.jtAcc, pt.x, pt.y, -pt.nx, -pt.ny, rng, ev, pt.cornerA);
+        if (pt.slotB) applySlotImpulseDamage(R, y, pt.slotB, pt.jnAcc, pt.jtAcc, pt.x, pt.y, pt.nx, pt.ny, rng, ev, pt.cornerB);
+      }
+
       const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy };
       if (res.contactKind === 'wheelRub') {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.wheelRubCount++;
           ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, ...cPt });
-          if (res.jn < mass * 2.8 && rng() < 0.35) {
-            const victim = rng() < 0.5 ? x : y;
-            victim.steerBias = clamp((victim.steerBias || 0) + (rng() < 0.5 ? 1 : -1) * (0.04 + rng() * 0.05), -0.14, 0.14);
-            victim.latGripPen = clamp((victim.latGripPen || 0) + 0.05 + rng() * 0.05, 0, 0.25);
-            if (T) T.damageEvents.bentSusp++;
-          }
         }
       } else if (res.contactKind === 'wheelInterlock' && res.launched) {
         if (x.interlockCool <= 0 && y.interlockCool <= 0) {
@@ -943,45 +1373,8 @@ function resolve(R, act, rng, ev) {
             x.cool = y.cool = 6;
             ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
           }
-          const victim = res.trailing || y;
-          if (res.jn >= mass * 4.5) {
-            if (rng() < 0.45 / R.dur) {
-              if (T) T.damageEvents.detachedWheel++;
-              let cIdx = res.victimCorner >= 0 && res.victimCorner <= 3 ? res.victimCorner : -1;
-              if (cIdx < 0 && Number.isFinite(res.px) && Number.isFinite(res.py)) {
-                const cosV = Math.cos(victim.theta), sinV = Math.sin(victim.theta);
-                const dxV = res.px - victim.x, dyV = res.py - victim.y;
-                const lxV = dxV * cosV + dyV * sinV, lyV = -dxV * sinV + dyV * cosV;
-                cIdx = (lxV >= 0 ? 0 : 2) + (lyV >= 0 ? 0 : 1);
-              }
-              if (cIdx < 0) cIdx = 0;
-              if (victim.cornerDmg && victim.cornerDmg[cIdx]) {
-                victim.cornerDmg[cIdx].detached = true;
-                victim.cornerDmg[cIdx].tethered = false;
-              }
-              ev.push({ type: 'partBreak', part: 'wheel', cornerIdx: cIdx, s: victim.s, d: victim.d, px: res.px, py: res.py, imp: res.jn / (mass * 6), c: victim });
-              retire(R, victim, 'Detached wheel', rng, ev);
-            } else {
-              victim.puncture = 1;
-              if (T) T.damageEvents.puncture++;
-            }
-          } else if (res.jn >= mass * 2.0) {
-            const prevFront = victim.frontAeroLoss || 0;
-            victim.frontAeroLoss = clamp(prevFront + 0.18 + rng() * 0.15, 0, 0.5);
-            if (victim.frontAeroLoss > prevFront + 0.05) {
-              ev.push({ type: 'partBreak', part: 'frontWing', cornerIdx: -1, s: victim.s, d: victim.d, px: res.px, py: res.py, imp: victim.frontAeroLoss - prevFront, c: victim });
-            }
-            if (T) T.damageEvents.aeroLoss++;
-            ev.push({ type: 'aeroLoss', c: victim, s: victim.s, d: victim.d, px: res.px, py: res.py });
-          }
         }
       } else if (res.jn < mass * 2.5) {
-        if (res.impNorm >= mass * 1.8) {
-          applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
-          applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
-          applySlotImpactDamage(R, x, res.slotA, res.px, res.py, res.impNorm, ev);
-          applySlotImpactDamage(R, y, res.slotB, res.px, res.py, res.impNorm, ev);
-        }
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.rubCount++;
@@ -993,10 +1386,6 @@ function resolve(R, act, rng, ev) {
         const dmg = sev * (tier === 'shunt' ? 0.07 : 0.04) / R.dur;
         x.damage = Math.min(0.14, x.damage + dmg * 0.7);
         y.damage = Math.min(0.14, y.damage + dmg);
-        applyFrontImpactDamage(R, x, res.px, res.py, res.impNorm, ev);
-        applyFrontImpactDamage(R, y, res.px, res.py, res.impNorm, ev);
-        applySlotImpactDamage(R, x, res.slotA, res.px, res.py, res.impNorm, ev);
-        applySlotImpactDamage(R, y, res.slotB, res.px, res.py, res.impNorm, ev);
         x.cool = y.cool = 6;
         ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
         if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
