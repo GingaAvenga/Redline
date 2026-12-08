@@ -209,6 +209,7 @@ const {
   buildDebrisGeometry,
   getDebrisGeometry,
   buildDebrisPartMesh,
+  mergeStaticMeshes,
 } = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
@@ -501,6 +502,35 @@ for (const [kind, expectedSlots, testSlot] of [
   }
   const mShard = buildDebrisPartMesh('gp', 'frontWing', 'default', 4.8, '#e3261b', '#ffffff', 'carbon', true);
   assert.ok(mShard && mShard.geometry, 'shattered debris must use shared shard geometry');
+}
+
+// 9. Verify mergeStaticMeshes batches matching materials, bakes transforms, and respects skip/numDecal/visibility
+{
+  const g = new Group();
+  const matA = new MeshStandardMaterial({ color: 0xff0000 });
+  const matB = new MeshStandardMaterial({ color: 0x00ff00 });
+  const m1 = new Mesh(new BoxGeometry(1, 1, 1), matA);
+  m1.position.set(2, 0, 0);
+  const sub = new Group();
+  sub.position.set(0, 3, 0);
+  const m2 = new Mesh(new BoxGeometry(1, 1, 1), matA);
+  m2.position.set(1, 0, 0);
+  sub.add(m2);
+  const mSkip = new Mesh(new BoxGeometry(1, 1, 1), matA);
+  mSkip.userData.numDecal = true;
+  const mHidden = new Mesh(new BoxGeometry(1, 1, 1), matA);
+  mHidden.visible = false;
+  const mOther = new Mesh(new BoxGeometry(1, 1, 1), matB);
+  g.add(m1, sub, mSkip, mHidden, mOther);
+
+  mergeStaticMeshes(g);
+  const visibleMeshes = [];
+  g.traverse(ch => { if (ch.geometry && ch.visible !== false) visibleMeshes.push(ch); });
+  assert.equal(visibleMeshes.length, 3, 'two matA meshes merge into 1, leaving merged matA + numDecal + matB');
+  const mergedA = visibleMeshes.find(m => m.material === matA && !m.userData.numDecal);
+  assert.ok(mergedA && mergedA.geometry.getAttribute('position').count === 16, 'merged BoxGeometries retain all 16 vertices');
+  const posArr = mergedA.geometry.getAttribute('position').array;
+  for (let i = 0; i < posArr.length; i++) assert.ok(Number.isFinite(posArr[i]), 'merged vertices must be finite');
 }
 
 console.log('cars3d-test: all assertions passed');

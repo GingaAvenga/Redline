@@ -247,8 +247,239 @@ export function getSharedAssets() {
     sidewallMats,
     unitStrutGeo,
     mats: sharedMats,
+    extraMats: new Map(),
   };
   return _shared;
+}
+
+function getPooledMat(key, factory) {
+  const map = getSharedAssets().extraMats;
+  let m = map.get(key);
+  if (!m) {
+    m = markShared(factory());
+    map.set(key, m);
+  }
+  return m;
+}
+
+/* ---------- Pure-Math Static Mesh Batcher (no THREE.Matrix4 dependency for mock compatibility) ---------- */
+function eulerToQuat(rx, ry, rz, order = 'XYZ') {
+  const c1 = Math.cos(rx * 0.5), s1 = Math.sin(rx * 0.5);
+  const c2 = Math.cos(ry * 0.5), s2 = Math.sin(ry * 0.5);
+  const c3 = Math.cos(rz * 0.5), s3 = Math.sin(rz * 0.5);
+  if (order === 'YXZ') {
+    return [
+      s1 * c2 * c3 + c1 * s2 * s3,
+      c1 * s2 * c3 - s1 * c2 * s3,
+      c1 * c2 * s3 - s1 * s2 * c3,
+      c1 * c2 * c3 + s1 * s2 * s3,
+    ];
+  }
+  return [
+    s1 * c2 * c3 + c1 * s2 * s3,
+    c1 * s2 * c3 - s1 * c2 * s3,
+    c1 * c2 * s3 + s1 * s2 * c3,
+    c1 * c2 * c3 - s1 * s2 * s3,
+  ];
+}
+
+function localMat4(obj) {
+  const q = obj.quaternion;
+  const r = obj.rotation;
+  let qx = q?.x || 0, qy = q?.y || 0, qz = q?.z || 0, qw = q?.w ?? 1;
+  const qIdent = Math.abs(qw - 1) < 1e-9 && Math.abs(qx) < 1e-9 && Math.abs(qy) < 1e-9 && Math.abs(qz) < 1e-9;
+  if (qIdent && r && (r.x || r.y || r.z)) {
+    [qx, qy, qz, qw] = eulerToQuat(r.x, r.y, r.z, r.order);
+  }
+  const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+  const xx = qx * x2, xy = qx * y2, xz = qx * z2;
+  const yy = qy * y2, yz = qy * z2, zz = qz * z2;
+  const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+  const sx = obj.scale?.x ?? 1, sy = obj.scale?.y ?? 1, sz = obj.scale?.z ?? 1;
+  const px = obj.position?.x || 0, py = obj.position?.y || 0, pz = obj.position?.z || 0;
+  return new Float64Array([
+    (1 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0,
+    (xy - wz) * sy, (1 - (xx + zz)) * sy, (yz + wx) * sy, 0,
+    (xz + wy) * sz, (yz - wx) * sz, (1 - (xx + yy)) * sz, 0,
+    px, py, pz, 1,
+  ]);
+}
+
+function mulMat4(a, b) {
+  const o = new Float64Array(16);
+  for (let c = 0; c < 4; c++) {
+    const c4 = c * 4;
+    const b0 = b[c4], b1 = b[c4 + 1], b2 = b[c4 + 2], b3 = b[c4 + 3];
+    o[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+    o[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+    o[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    o[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return o;
+}
+
+function mergeTransformedEntries(entries) {
+  let totalV = 0, totalI = 0;
+  let hasUv = true, hasCol = true;
+  for (let i = 0; i < entries.length; i++) {
+    const g = entries[i].mesh.geometry;
+    const p = g.attributes.position;
+    totalV += p.count;
+    totalI += g.index ? g.index.count : p.count;
+    if (!g.attributes.uv) hasUv = false;
+    if (!g.attributes.color) hasCol = false;
+  }
+  const pos = new Float32Array(totalV * 3);
+  const norm = new Float32Array(totalV * 3);
+  const uv = hasUv ? new Float32Array(totalV * 2) : null;
+  const col = hasCol ? new Float32Array(totalV * 3) : null;
+  const idx = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
+
+  let vOff = 0, iOff = 0;
+  for (let ei = 0; ei < entries.length; ei++) {
+    const { mesh, mat } = entries[ei];
+    const g = mesh.geometry;
+    const pAttr = g.attributes.position;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const nAttr = g.attributes.normal;
+    const pArr = pAttr.array;
+    const nArr = nAttr ? nAttr.array : null;
+    const vc = pAttr.count;
+
+    const m0 = mat[0], m1 = mat[1], m2 = mat[2];
+    const m4 = mat[4], m5 = mat[5], m6 = mat[6];
+    const m8 = mat[8], m9 = mat[9], m10 = mat[10];
+    const m12 = mat[12], m13 = mat[13], m14 = mat[14];
+    // Cofactor matrix of upper 3x3 handles non-uniform scale; flip sign on negative det.
+    const c00 = m5 * m10 - m9 * m6, c01 = -(m4 * m10 - m8 * m6), c02 = m4 * m9 - m8 * m5;
+    const det = m0 * c00 + m1 * c01 + m2 * c02;
+    const nSign = det < 0 ? -1 : 1;
+    const c10 = -(m1 * m10 - m9 * m2), c11 = m0 * m10 - m8 * m2, c12 = -(m0 * m9 - m8 * m1);
+    const c20 = m1 * m6 - m5 * m2, c21 = -(m0 * m6 - m4 * m2), c22 = m0 * m5 - m4 * m1;
+
+    for (let k = 0; k < vc; k++) {
+      const k3 = k * 3;
+      const x = pArr[k3], y = pArr[k3 + 1], z = pArr[k3 + 2];
+      const o3 = (vOff + k) * 3;
+      pos[o3]     = m0 * x + m4 * y + m8  * z + m12;
+      pos[o3 + 1] = m1 * x + m5 * y + m9  * z + m13;
+      pos[o3 + 2] = m2 * x + m6 * y + m10 * z + m14;
+      if (nArr) {
+        const nx = nArr[k3], ny = nArr[k3 + 1], nz = nArr[k3 + 2];
+        const tnx = (c00 * nx + c10 * ny + c20 * nz) * nSign;
+        const tny = (c01 * nx + c11 * ny + c21 * nz) * nSign;
+        const tnz = (c02 * nx + c12 * ny + c22 * nz) * nSign;
+        const nl = Math.hypot(tnx, tny, tnz) || 1;
+        norm[o3] = tnx / nl; norm[o3 + 1] = tny / nl; norm[o3 + 2] = tnz / nl;
+      } else {
+        norm[o3 + 1] = 1;
+      }
+    }
+    if (uv) uv.set(g.attributes.uv.array.subarray(0, vc * 2), vOff * 2);
+    if (col) col.set(g.attributes.color.array.subarray(0, vc * 3), vOff * 3);
+
+    const flipWinding = det < 0;
+    if (g.index) {
+      const src = g.index.array;
+      for (let k = 0; k < src.length; k += 3) {
+        idx[iOff + k] = src[k] + vOff;
+        if (flipWinding) {
+          idx[iOff + k + 1] = src[k + 2] + vOff;
+          idx[iOff + k + 2] = src[k + 1] + vOff;
+        } else {
+          idx[iOff + k + 1] = src[k + 1] + vOff;
+          idx[iOff + k + 2] = src[k + 2] + vOff;
+        }
+      }
+      iOff += src.length;
+    } else {
+      for (let k = 0; k < vc; k += 3) {
+        idx[iOff + k] = vOff + k;
+        if (flipWinding && k + 2 < vc) {
+          idx[iOff + k + 1] = vOff + k + 2;
+          idx[iOff + k + 2] = vOff + k + 1;
+        } else {
+          if (k + 1 < vc) idx[iOff + k + 1] = vOff + k + 1;
+          if (k + 2 < vc) idx[iOff + k + 2] = vOff + k + 2;
+        }
+      }
+      iOff += vc;
+    }
+    vOff += vc;
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  if (uv) out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  if (col) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
+
+export function mergeStaticMeshes(root, opts = {}) {
+  if (!root) return root;
+  const skip = opts.skip || null;
+  const skipFn = opts.skipFn || null;
+  const buckets = new Map();
+  const ident = new Float64Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+
+  function walk(obj, parentObj, parentMat) {
+    if (obj !== root) {
+      if (obj.visible === false) return;
+      if (skip && skip.has(obj)) return;
+      if (skipFn && skipFn(obj)) return;
+      if (obj.userData?.noMerge || obj.userData?.numDecal || obj.userData?.rainLight) return;
+    }
+    const mat = obj === root ? ident : mulMat4(parentMat, localMat4(obj));
+    if (obj !== root && obj.geometry && obj.material && !Array.isArray(obj.material)
+      && !obj.isInstancedMesh && !obj.isSprite && !obj.isLine) {
+      const pos = obj.geometry.attributes?.position;
+      if (pos && pos.count > 0) {
+        let byFlag = buckets.get(obj.material);
+        if (!byFlag) { byFlag = new Map(); buckets.set(obj.material, byFlag); }
+        const flagKey = `${obj.castShadow ? 1 : 0}|${obj.receiveShadow ? 1 : 0}|${obj.renderOrder || 0}`;
+        let list = byFlag.get(flagKey);
+        if (!list) { list = []; byFlag.set(flagKey, list); }
+        list.push({ mesh: obj, parent: parentObj, mat });
+      }
+    }
+    const ch = obj.children;
+    for (let i = 0; i < ch.length; i++) walk(ch[i], obj, mat);
+  }
+  walk(root, null, ident);
+
+  for (const [material, byFlag] of buckets) {
+    for (const list of byFlag.values()) {
+      if (list.length < 2) continue;
+      const mergedGeo = mergeTransformedEntries(list);
+      const first = list[0].mesh;
+      const merged = new THREE.Mesh(mergedGeo, material);
+      merged.castShadow = !!first.castShadow;
+      merged.receiveShadow = !!first.receiveShadow;
+      if (first.renderOrder) merged.renderOrder = first.renderOrder;
+      for (let i = 0; i < list.length; i++) {
+        const { mesh: m, parent } = list[i];
+        if (parent) parent.remove(m);
+        if (m.geometry && !m.geometry.userData?.shared) m.geometry.dispose();
+      }
+      root.add(merged);
+    }
+  }
+
+  // Prune empty anonymous helper Groups left after merging (never touch named/slot/userData groups)
+  const prune = obj => {
+    for (let i = obj.children.length - 1; i >= 0; i--) {
+      const c = obj.children[i];
+      prune(c);
+      if (c.isObject3D && !c.geometry && !c.isSprite && !c.isLine
+        && c.children.length === 0 && !c.name && Object.keys(c.userData || {}).length === 0) {
+        obj.remove(c);
+      }
+    }
+  };
+  prune(root);
+  return root;
 }
 
 export function makeNumberDecalMaterial(num, bgColor) {
@@ -634,8 +865,9 @@ export function addConformalGlass(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
   const smooth = opts.smooth ?? 3;
   const nu = opts.nu ?? 12;
   const nv = opts.nv ?? 10;
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: opts.color ?? 0x0b1018,
+  const col = opts.color ?? 0x0b1018;
+  const glassMat = getPooledMat(`glass_${col}`, () => new THREE.MeshPhysicalMaterial({
+    color: col,
     roughness: 0.05,
     metalness: 0.15,
     clearcoat: 1.0,
@@ -643,7 +875,7 @@ export function addConformalGlass(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
-  });
+  }));
   const mesh = new THREE.Mesh(
     buildSurfacePatch(stations, x0, x1, v0Fn, v1Fn, { smooth, nu, nv, offset: L * (opts.offsetFrac ?? 0.0022) }),
     glassMat
@@ -662,40 +894,46 @@ export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
   const v1Eval = typeof v1Fn === 'function' ? v1Fn : () => v1Fn;
 
   // 1. Opaque dark contoured optical housing flush on curved bodywork
-  const bucketMat = new THREE.MeshStandardMaterial({
+  const bucketMat = getPooledMat(`lBucket_${isTail ? 1 : 0}`, () => new THREE.MeshStandardMaterial({
     color: isTail ? 0x140609 : 0x090b10,
     roughness: 0.30,
     metalness: 0.42,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
-  });
+  }));
   group.add(new THREE.Mesh(
     buildSurfacePatch(stations, x0, x1, v0Eval, v1Eval, { smooth, nu, nv, offset: L * 0.0014 }),
     bucketMat
   ));
 
   // Helper to emit a sub-strip inside the contoured light housing (u in [0..1], f0..f1 in [0..1] across width)
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: isTail ? 0xff2222 : (opts.drlColor ?? 0xf4f9ff),
-    emissive: isTail ? 0xff1010 : (opts.drlEmissive ?? 0xdbeeff),
-    emissiveIntensity: opts.intensity ?? (isTail ? 2.4 : 2.8),
+  const ledCol = isTail ? 0xff2222 : (opts.drlColor ?? 0xf4f9ff);
+  const ledEm = isTail ? 0xff1010 : (opts.drlEmissive ?? 0xdbeeff);
+  const ledInt = opts.intensity ?? (isTail ? 2.4 : 2.8);
+  const ledMat = getPooledMat(`lLed_${ledCol}_${ledEm}_${ledInt}`, () => new THREE.MeshStandardMaterial({
+    color: ledCol,
+    emissive: ledEm,
+    emissiveIntensity: ledInt,
     roughness: 0.10,
     metalness: 0.08,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
-  });
-  const accentMat = opts.accentEmissive ? new THREE.MeshStandardMaterial({
-    color: opts.accentColor ?? 0xfff5d6,
-    emissive: opts.accentEmissive,
-    emissiveIntensity: (opts.intensity ?? 2.6) * 0.95,
+  }));
+  const accCol = opts.accentColor ?? 0xfff5d6;
+  const accEm = opts.accentEmissive;
+  const accInt = (opts.intensity ?? 2.6) * 0.95;
+  const accentMat = accEm ? getPooledMat(`lAcc_${accCol}_${accEm}_${accInt}`, () => new THREE.MeshStandardMaterial({
+    color: accCol,
+    emissive: accEm,
+    emissiveIntensity: accInt,
     roughness: 0.10,
     metalness: 0.08,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
-  }) : ledMat;
+  })) : ledMat;
 
   const xSpan = x1 - x0;
   const isRight = (v0Eval(0.5) + v1Eval(0.5)) >= 0;
@@ -765,8 +1003,9 @@ export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
   }
 
   // 3. Flush clearcoated translucent glass lens covering the contoured housing seamlessly
-  const lensMat = new THREE.MeshPhysicalMaterial({
-    color: isTail ? 0x5c060a : (opts.lensTint ?? 0xe8f5ff),
+  const lensCol = isTail ? 0x5c060a : (opts.lensTint ?? 0xe8f5ff);
+  const lensMat = getPooledMat(`lLens_${isTail ? 1 : 0}_${lensCol}`, () => new THREE.MeshPhysicalMaterial({
+    color: lensCol,
     roughness: 0.04,
     metalness: 0.10,
     clearcoat: 1.0,
@@ -774,7 +1013,7 @@ export function addConformalLight(group, stations, x0, x1, v0Fn, v1Fn, L, opts =
     transparent: true,
     opacity: isTail ? 0.40 : 0.28,
     depthWrite: false,
-  });
+  }));
   group.add(new THREE.Mesh(
     buildSurfacePatch(stations, x0, x1, v0Eval, v1Eval, { smooth, nu, nv, offset: L * 0.0038 }),
     lensMat
@@ -941,29 +1180,30 @@ export function addTaillightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, r
   if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
 
   // 1. Opaque dark smoked housing flush inside rear cutout
-  const bucketMat = new THREE.MeshStandardMaterial({
+  const bucketMat = getPooledMat('tlBucket', () => new THREE.MeshStandardMaterial({
     color: 0x10080a,
     roughness: 0.45,
     metalness: 0.30,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
-  });
+  }));
   addBox(cluster, d * 0.55, h * 0.96, w * 0.96, bucketMat, d * 0.12, 0, 0);
 
   // 2. Crisp recessed LED light-blade signature
-  const ledMat = new THREE.MeshStandardMaterial({
+  const tlInt = opts.intensity ?? 2.1;
+  const ledMat = getPooledMat(`tlLed_${tlInt}`, () => new THREE.MeshStandardMaterial({
     color: 0xff2626,
     emissive: 0xff1212,
-    emissiveIntensity: opts.intensity ?? 2.1,
+    emissiveIntensity: tlInt,
     roughness: 0.18,
     metalness: 0.1,
-  });
+  }));
   addBox(cluster, d * 0.22, h * 0.24, w * 0.86, ledMat, -d * 0.14, h * 0.14, 0);
   addBox(cluster, d * 0.22, h * 0.18, w * 0.72, ledMat, -d * 0.14, -h * 0.18, 0);
 
   // 3. Thin flush smoked ruby clearcoated glass lens cover
-  const lensMat = new THREE.MeshPhysicalMaterial({
+  const lensMat = getPooledMat('tlLens', () => new THREE.MeshPhysicalMaterial({
     color: 0x6b0808,
     roughness: 0.06,
     metalness: 0.10,
@@ -972,7 +1212,7 @@ export function addTaillightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, r
     transparent: true,
     opacity: 0.44,
     depthWrite: false,
-  });
+  }));
   const lens = new THREE.Mesh(new THREE.BoxGeometry(d * 0.26, h, w), lensMat);
   lens.position.set(-d * 0.24, 0, 0);
   cluster.add(lens);
@@ -1116,6 +1356,27 @@ function buildWheelAssembly(opts) {
     0
   );
   nut.castShadow = false;
+
+  // Merge static rim parts in-place while keeping spinGroup indices 0 (tire) and 3 (rimBarrel) invariant.
+  const mergeGroupInPlace = meshes => {
+    const valid = meshes.filter(m => m.geometry?.attributes?.position?.count > 0);
+    if (valid.length < 2) return;
+    const entries = valid.map(m => ({ mesh: m, mat: localMat4(m) }));
+    const mergedGeo = mergeTransformedEntries(entries);
+    const keep = valid[0];
+    if (keep.geometry && !keep.geometry.userData?.shared) keep.geometry.dispose();
+    keep.geometry = mergedGeo;
+    keep.position.set(0, 0, 0);
+    keep.rotation.set(0, 0, 0);
+    keep.scale.set(1, 1, 1);
+    for (let i = 1; i < valid.length; i++) {
+      spinGroup.remove(valid[i]);
+      if (valid[i].geometry && !valid[i].geometry.userData?.shared) valid[i].geometry.dispose();
+    }
+  };
+  mergeGroupInPlace([swOuter, swInner]);
+  mergeGroupInPlace([rimBarrel, innerDrum, innerLip]);
+  mergeGroupInPlace([lipMesh, hubMesh, ...spinGroup.children.filter(c => c.material === mats.rim && c !== lipMesh && c !== hubMesh)]);
 
   // 5. Stationary brake rotor + caliper + open-wheel brake duct (attached to uprightGroup, NOT spinGroup)
   const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, mats.rotor, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);

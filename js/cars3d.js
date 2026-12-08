@@ -1,7 +1,7 @@
 // Procedural 3D car builders: kart, open-wheel dispatch, stock/GT/prototype, safety car, and tow truck.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
-import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry } from './cars3d-geom.js';
+import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes } from './cars3d-geom.js';
 import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
@@ -10,7 +10,7 @@ import { registerStockParts } from './cars3d-stock.js';
 import { registerTruckParts } from './cars3d-truck.js';
 import { buildSafetyCarRig, buildTruckMesh } from './cars3d-service.js';
 
-export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh };
+export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh, mergeStaticMeshes };
 
 export const CLOSED_AERO_SLOTS = ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels'];
 export const OVAL_SLOTS = ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels'];
@@ -223,6 +223,12 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   const brakeLights = addBrakeLights(group, -L * 0.48, rR * 1.02, W * 0.24, L);
   const boostMesh = addBoostMesh(group, -L * 0.49, rR * 0.92, L, W);
 
+  mergeStaticMeshes(slots.chassis);
+  mergeStaticMeshes(slots.bumpers);
+  mergeStaticMeshes(group, {
+    skip: new Set([slots.chassis, slots.bumpers, slots.wheels, swPivot, brakeLights, boostMesh, ...tieRods.map(t => t.rod)]),
+  });
+
   const camAnchors = {
     tcam: new THREE.Object3D(),
     nose: new THREE.Object3D(),
@@ -346,6 +352,12 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
       if (!builder) return false;
       ctx.numMat = numMat;
       built = builder(ctx);
+      if (slotName !== 'wheels') {
+        const ud = built.userData || {};
+        if (ud.frontBumperPivot) mergeStaticMeshes(ud.frontBumperPivot);
+        const skip = new Set([ud.frontBumperPivot, ud.rainLightMesh].filter(Boolean));
+        mergeStaticMeshes(built, { skip });
+      }
       attachCrumpledStub(built, kind, slotName, L, W, mats);
     }
     while (anchor.children.length) anchor.remove(anchor.children[0]);

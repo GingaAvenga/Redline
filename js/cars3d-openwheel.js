@@ -1,7 +1,7 @@
 // Modular 9-slot 3D open-wheel car part registry, part builders, and articulated rig.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from './data.js';
-import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh } from './cars3d-geom.js';
+import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh, mergeStaticMeshes } from './cars3d-geom.js';
 
 export { PART_SPECS, registerPartSpec, getPartSpec };
 
@@ -448,12 +448,12 @@ function registerDefaultOpenWheelParts() {
       const g = new THREE.Group();
 
       // Dark recessed cockpit tub interior (sits cleanly above monocoque deck, zero z-fighting)
-      const well = new THREE.Mesh(new THREE.BoxGeometry(L * 0.165, L * 0.012, W * 0.140), mats.carbon);
+      const well = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.165, L * 0.012, W * 0.140), mats.carbon));
       well.position.set(L * 0.012, L * 0.116, 0);
       g.add(well);
 
       // Contoured headrest padding
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(L * 0.045, L * 0.018, W * 0.132), mat2);
+      const pad = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.045, L * 0.018, W * 0.132), mat2));
       pad.position.set(-L * 0.058, L * 0.130, 0);
       g.add(pad);
 
@@ -462,7 +462,7 @@ function registerDefaultOpenWheelParts() {
       torso.position.set(-L * 0.018, L * 0.122, 0);
       g.add(torso);
       for (const sgn of [-1, 1]) {
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.011, W * 0.026), mat1);
+        const arm = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.011, W * 0.026), mat1));
         arm.position.set(L * 0.036, L * 0.124, sgn * W * 0.044);
         arm.rotation.y = sgn * 0.22;
         g.add(arm);
@@ -597,23 +597,42 @@ function registerDefaultOpenWheelParts() {
         },
       ];
 
+      const useStrutInst = typeof THREE.InstancedMesh === 'function' && typeof THREE.Matrix4 === 'function';
+      const strutObjs = [];
+      const mkStrutNode = rMajor => {
+        if (!useStrutInst) return makeStrut(mats.carbon, rMajor);
+        const o = new THREE.Object3D();
+        o.scale.set(rMajor, 1, rMajor);
+        return o;
+      };
       const cornerLinks = corners.map(c => {
         const links = {
-          topF: makeStrut(mats.carbon, strutR),
-          topR: makeStrut(mats.carbon, strutR),
-          botF: makeStrut(mats.carbon, strutR),
-          botR: makeStrut(mats.carbon, strutR),
-          push: makeStrut(mats.carbon, strutR * 0.9),
-          tie: c.isFront ? makeStrut(mats.carbon, strutR * 0.8) : null,
+          topF: mkStrutNode(strutR),
+          topR: mkStrutNode(strutR),
+          botF: mkStrutNode(strutR),
+          botR: mkStrutNode(strutR),
+          push: mkStrutNode(strutR * 0.9),
+          tie: c.isFront ? mkStrutNode(strutR * 0.8) : null,
           cfg: c,
           outTop: new THREE.Vector3(),
           outBot: new THREE.Vector3(),
           outTie: new THREE.Vector3(),
         };
-        g.add(links.topF, links.topR, links.botF, links.botR, links.push);
-        if (links.tie) g.add(links.tie);
+        if (useStrutInst) {
+          strutObjs.push(links.topF, links.topR, links.botF, links.botR, links.push);
+          if (links.tie) strutObjs.push(links.tie);
+        } else {
+          g.add(links.topF, links.topR, links.botF, links.botR, links.push);
+          if (links.tie) g.add(links.tie);
+        }
         return links;
       });
+      if (useStrutInst && strutObjs.length) {
+        const strutInst = setShadow(new THREE.InstancedMesh(getSharedAssets().unitStrutGeo, mats.carbon, strutObjs.length));
+        g.add(strutInst);
+        g.userData.strutInst = strutInst;
+        g.userData.strutObjs = strutObjs;
+      }
 
       g.userData.cornerLinks = cornerLinks;
       return g;
@@ -701,8 +720,11 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     brokenWingStub: null,
     steeringWheelPivot: null,
     cornerLinks: null,
+    strutInst: null,
+    strutObjs: null,
     rainLightMesh: null,
   };
+  const zeroStrutMat = typeof THREE.Matrix4 === 'function' ? new THREE.Matrix4().makeScale(0, 0, 0) : null;
 
   function syncRigRefs() {
     const flSlot = slots.floor?.children[0];
@@ -726,6 +748,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
     const susSlot = slots.suspension.children[0];
     refs.cornerLinks = susSlot?.userData?.cornerLinks || null;
+    refs.strutInst = susSlot?.userData?.strutInst || null;
+    refs.strutObjs = susSlot?.userData?.strutObjs || null;
   }
 
   function disposeNonShared(obj) {
@@ -760,6 +784,16 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
       child = variantOrObj;
     }
     if (child) {
+      if (typeof variantOrObj === 'string' && slotName !== 'wheels' && slotName !== 'suspension') {
+        const ud = child.userData || {};
+        if (ud.frontWingPivot) {
+          const fwSkip = new Set([ud.frontMainplane, ...(ud.frontFlaps || []), ...(ud.frontEndplates || [])].filter(Boolean));
+          mergeStaticMeshes(ud.frontWingPivot, { skip: fwSkip });
+        } else {
+          const skip = new Set([ud.drsFlapPivot, ud.steeringWheelPivot, ud.frontWingPivot, ud.brokenWingStub, ud.rainLightMesh].filter(Boolean));
+          mergeStaticMeshes(child, { skip });
+        }
+      }
       if (typeof variantOrObj === 'string') attachCrumpledStub(child, kind, slotName, L, W, assets.mats);
       anchor.add(child);
     }
@@ -940,6 +974,18 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
           if (links.tie) aimStrut(links.tie, c.inTie, links.outTie);
         }
       }
+    }
+    if (refs.strutInst && refs.strutObjs) {
+      for (let si = 0; si < refs.strutObjs.length; si++) {
+        const so = refs.strutObjs[si];
+        if (so.visible) {
+          so.updateMatrix();
+          refs.strutInst.setMatrixAt(si, so.matrix);
+        } else {
+          refs.strutInst.setMatrixAt(si, zeroStrutMat);
+        }
+      }
+      refs.strutInst.instanceMatrix.needsUpdate = true;
     }
 
     // 3. DRS / Active Aero rear flap

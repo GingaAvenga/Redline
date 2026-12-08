@@ -460,11 +460,12 @@ export function makeView(cv) {
     for (const entry of carMeshes.values()) {
       scene.remove(entry.mesh);
       disposeObject(entry.mesh);
-      if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
+      if (entry.shadow) scene.remove(entry.shadow);
+      if (entry.shadowFadeMat) entry.shadowFadeMat.dispose();
     }
     carMeshes.clear();
     if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; scUpdateRig = null; }
-    if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
+    if (scShadow) { scene.remove(scShadow); scShadow = null; }
     for (const tm of truckMeshes) {
       scene.remove(tm.mesh); disposeObject(tm.mesh);
       if (tm.cable) { scene.remove(tm.cable); tm.cable.geometry.dispose(); tm.cable.material.dispose(); }
@@ -771,7 +772,7 @@ export function makeView(cv) {
         if (!entry) {
           const built = buildCarMesh(kind, carL, c.c1, c.c2, { num: c.num });
           const mesh = built.group || built;
-          const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          const sh = new THREE.Mesh(shadowGeo, shadowMat);
           // Contact shadow sits slightly above asphalt (never buried underneath!)
           sh.userData.shared = true;
           const shadowBaseScale = Math.max(0.18, carL * 0.96);
@@ -784,6 +785,7 @@ export function makeView(cv) {
           entry = {
             mesh,
             shadow: sh,
+            shadowFadeMat: null,
             shadowBaseScale,
             shadowWidthRatio,
             mat1: built.mat1,
@@ -844,7 +846,13 @@ export function makeView(cv) {
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
-          entry.shadow.material.opacity = airFade;
+          if (airFade < 0.999) {
+            if (!entry.shadowFadeMat) entry.shadowFadeMat = shadowMat.clone();
+            entry.shadowFadeMat.opacity = airFade;
+            entry.shadow.material = entry.shadowFadeMat;
+          } else if (entry.shadow.material !== shadowMat) {
+            entry.shadow.material = shadowMat;
+          }
         }
 
         // Live rig animation (steering, wheel spin, suspension, DRS/AA flap, wing damage)
@@ -967,7 +975,7 @@ export function makeView(cv) {
           scUpdateRig = sb.updateRig || null;
           scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
-          scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          scShadow = new THREE.Mesh(shadowGeo, shadowMat);
           scShadow.userData.shared = true;
           scShadowBaseScale = Math.max(0.18, carL * 1.05 * 0.92);
           scShadow.scale.setScalar(scShadowBaseScale);
