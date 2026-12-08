@@ -199,7 +199,9 @@ function buildPitLane(ctx) {
     pitMesh.renderOrder = 9;
     group.add(pitMesh);
     if (!ctx.isStreet) {
-      const pitSkirts = buildMiterSkirtGeos(pitCtr, pitHalfW, 0.48 * scale, k => pitY[k] - 0.0008, 10 * scale);
+      const originW = toWorld(0, 0);
+      const isPitEdgeClear = (wx, wz) => ctx.clearance.trackClearance((wx - originW.x) / scale, (wz - originW.z) / scale) > 0.25;
+      const pitSkirts = buildMiterSkirtGeos(pitCtr, pitHalfW, 0.48 * scale, k => pitY[k] - 0.0008, 10 * scale, isPitEdgeClear);
       if (pitSkirts.length) {
         const sm = new THREE.Mesh(mergeGeos(pitSkirts), createTransitionSkirtMaterial(asphaltMap, asphaltBump, 0xe4e8ee, scale));
         sm.receiveShadow = true;
@@ -654,8 +656,11 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
         const extra = kExtra[j];
         const dIn = G.hw + extra;
         const dOut = dIn + skirtW;
+        const mxOut = vTrack.cx[j] + vTrack.nx[j] * side * dOut;
+        const myOut = vTrack.cy[j] + vTrack.ny[j] * side * dOut;
+        if (clearance.pitClearance(mxOut, myOut) <= 0.15 || clearance.otherTrackClearance(mxOut, myOut, nj) <= 0.15) break;
         const pIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dIn, vTrack.cy[j] + vTrack.ny[j] * side * dIn);
-        const pOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dOut, vTrack.cy[j] + vTrack.ny[j] * side * dOut);
+        const pOut = toWorld(mxOut, myOut);
         if (side > 0) { skL.push(pIn); skR.push(pOut); } else { skL.push(pOut); skR.push(pIn); }
         skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0012);
 
@@ -682,7 +687,7 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
         const sg = buildSkirtRibbonGeo(skL, skR, k => skY[k], k => skY[k], side > 0 ? 1 : 0, side > 0 ? 0 : 1, closed, 10 * scale);
         if (sg) trackSkirtGeos.push(sg);
       }
-      i = j;
+      i = j > i ? j : i + 1;
     }
 
     // 2. Near-track grass verge ribbon extending 12-15cm underneath asphalt/runoff skirts with tapered stray border tufts

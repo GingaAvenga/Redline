@@ -111,13 +111,15 @@ export function buildOsmScenery(ctx) {
           2.5,
           2.0
         );
+        const originW = toWorld(0, 0);
+        const isServiceEdgeClear = (wx, wz) => clearance.asphaltClearance((wx - originW.x) / scale, (wz - originW.z) / scale) > 0.25;
         for (const run of runs) {
           const smooth = roundPolylineCorners(run, 6.5, 4);
           const wPts = smooth.map(([x, y]) => toWorld(x, y));
           const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.035, 12 * scale, true);
           if (g) serviceRoadGeos.push(g);
           if (!isStreet) {
-            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0345, 12 * scale);
+            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0345, 12 * scale, isServiceEdgeClear);
             for (const sg of sk) serviceRoadSkirtGeos.push(sg);
           }
         }

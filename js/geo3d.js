@@ -443,7 +443,8 @@ export function buildMiterRibbonGeo(pts, halfW, yFn, tileWorld = 1, roundCaps = 
 }
 
 // Paired left/right ragged transition skirts hugging a mitered road ribbon (pit lane, service roads).
-export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1) {
+// Optional isEdgeClearFn(x, z) clips each side independently so skirts never render across overlapping asphalt.
+export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1, isEdgeClearFn = null) {
   if (!pts || pts.length < 2 || skirtW <= 0) return [];
   const clean = [pts[0]];
   const cleanIdx = [0];
@@ -493,12 +494,29 @@ export function buildMiterSkirtGeos(pts, halfW, skirtW, yFn, tileWorld = 1) {
     rOut[i] = { x: clean[i].x + nx * offOut, z: clean[i].z + nz * offOut };
   }
 
-  const yClean = k => yFn(cleanIdx[k]);
   const out = [];
-  const gL = buildSkirtRibbonGeo(lOut, lIn, yClean, yClean, 0, 1, false, tileWorld);
-  const gR = buildSkirtRibbonGeo(rIn, rOut, yClean, yClean, 1, 0, false, tileWorld);
-  if (gL) out.push(gL);
-  if (gR) out.push(gR);
+  const emitSide = (leftArr, rightArr, leftAlpha, rightAlpha) => {
+    const clearAt = idx => !isEdgeClearFn || (
+      isEdgeClearFn(leftArr[idx].x, leftArr[idx].z) &&
+      isEdgeClearFn(rightArr[idx].x, rightArr[idx].z)
+    );
+    let i = 0;
+    while (i < n) {
+      if (!clearAt(i)) { i++; continue; }
+      let j = i;
+      while (j < n && clearAt(j)) j++;
+      if (j - i >= 2) {
+        const lSub = leftArr.slice(i, j);
+        const rSub = rightArr.slice(i, j);
+        const ySub = k => yFn(cleanIdx[i + k]);
+        const g = buildSkirtRibbonGeo(lSub, rSub, ySub, ySub, leftAlpha, rightAlpha, false, tileWorld);
+        if (g) out.push(g);
+      }
+      i = j;
+    }
+  };
+  emitSide(lOut, lIn, 0, 1);
+  emitSide(rIn, rOut, 1, 0);
   return out;
 }
 
