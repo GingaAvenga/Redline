@@ -368,6 +368,10 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   }
   assert.ok(renderSrc.includes('evalWheelFx('), 'renderer must gate tire FX through evalWheelFx');
   assert.ok(renderSrc.includes('1 - Math.exp(-rate * dt)'), 'renderer must scale FX emission probability by dt');
+  const fxSrc = fs.readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8');
+  assert.ok(fxSrc.includes('new THREE.InstancedMesh(geo, mat, maxCount)'), 'render-fx must use pooled InstancedMesh');
+  assert.ok(fxSrc.includes('aInstAlpha') && fxSrc.includes('diffuseColor.a *= vInstAlpha;'), 'render-fx must use per-instance alpha attribute');
+  assert.ok(!fxSrc.includes('new THREE.SpriteMaterial('), 'render-fx must not allocate per-particle SpriteMaterials');
   const scenerySrc = fs.readFileSync(new URL('../js/scenery3d.js', import.meta.url), 'utf8');
   assert.ok(!scenerySrc.includes('0x23272e'), 'dark charcoal board color must be removed');
   assert.ok(scenerySrc.includes('planBarrierBoards('), 'buildChaseScenery must use planBarrierBoards');

@@ -5,10 +5,81 @@ import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  let parts = [], debris = [], marks = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
+  const MAX_SKIDS = 900, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
+  let parts = [], sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
+
+  const _dummy = new THREE.Object3D();
+  const _col = new THREE.Color();
+  const _mat4 = new THREE.Matrix4();
+
+  function patchInstAlphaMat(mat, key, billboard = false) {
+    mat.customProgramCacheKey = () => key;
+    mat.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute float aInstAlpha;
+          varying float vInstAlpha;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vInstAlpha = aInstAlpha;`
+        );
+      if (billboard) {
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <project_vertex>',
+          `vec4 mvPosition = vec4(0.0, 0.0, 0.0, 1.0);
+          #ifdef USE_INSTANCING
+            mvPosition = modelViewMatrix * instanceMatrix * mvPosition;
+            float gSz = length(vec3(instanceMatrix[0].xyz));
+          #else
+            mvPosition = modelViewMatrix * mvPosition;
+            float gSz = 1.0;
+          #endif
+          mvPosition.xy += transformed.xy * gSz;
+          gl_Position = projectionMatrix * mvPosition;`
+        );
+      }
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying float vInstAlpha;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          diffuseColor.a *= vInstAlpha;`
+        );
+    };
+    return mat;
+  }
+
+  function makeInstPool(baseGeo, mat, maxCount, opts = {}) {
+    const geo = baseGeo.clone();
+    const alphas = new Float32Array(maxCount);
+    let alphaAttr = null;
+    if (opts.hasAlpha) {
+      alphaAttr = new THREE.InstancedBufferAttribute(alphas, 1);
+      geo.setAttribute('aInstAlpha', alphaAttr);
+    }
+    const inst = new THREE.InstancedMesh(geo, mat, maxCount);
+    inst.count = 0;
+    inst.frustumCulled = false;
+    if (opts.renderOrder !== undefined) inst.renderOrder = opts.renderOrder;
+    if (opts.castShadow) inst.castShadow = true;
+    if (opts.hasColor) {
+      _col.setHex(0xffffff);
+      inst.setColorAt(0, _col);
+    }
+    fxGroup.add(inst);
+    return { inst, alphas, alphaAttr };
+  }
 
   const skidGeo = new THREE.PlaneGeometry(1, 0.34);
   skidGeo.rotateX(-Math.PI / 2);
@@ -28,6 +99,7 @@ export function createFxSystem(scene, view) {
   };
   const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
   const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
+  const glowGeo = new THREE.PlaneGeometry(1.8, 1.8);
   const sparkGlowTex = (() => {
     if (typeof document === 'undefined') return null;
     const c = document.createElement('canvas');
@@ -50,6 +122,43 @@ export function createFxSystem(scene, view) {
     color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
+
+  const skidPool = makeInstPool(skidGeo, skidMat, MAX_SKIDS, { renderOrder: 16 });
+  const scorchPool = makeInstPool(scorchGeo, scorchMat, MAX_SCORCH, { renderOrder: 16 });
+  let skidHead = 0, skidCount = 0, scorchHead = 0, scorchCount = 0;
+
+  const smokeMat = patchInstAlphaMat(new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.NormalBlending, depthWrite: false,
+  }), 'redline-fx-smoke-v1');
+  const sparkMat = patchInstAlphaMat(new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false,
+  }), 'redline-fx-spark-v1');
+  const sparkGlowMat = sparkGlowTex ? patchInstAlphaMat(new THREE.MeshBasicMaterial({
+    map: sparkGlowTex, color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false,
+  }), 'redline-fx-glow-v1', true) : null;
+  const ringMat = patchInstAlphaMat(new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 1.0, side: THREE.DoubleSide, depthWrite: false,
+  }), 'redline-fx-ring-v1');
+
+  const smokePool = makeInstPool(smokeGeo, smokeMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
+  const sparkPool = makeInstPool(sparkGeo, sparkMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
+  const sparkGlowPool = sparkGlowMat ? makeInstPool(glowGeo, sparkGlowMat, MAX_PARTS, { hasAlpha: true, hasColor: true }) : null;
+  const ringPool = makeInstPool(ringGeo, ringMat, MAX_RINGS, { hasAlpha: true, hasColor: true });
+
+  const debrisMatRubber = patchInstAlphaMat(new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.9, metalness: 0.2, transparent: true, opacity: 1,
+  }), 'redline-fx-debris-v1');
+  const debrisMatCarbon = patchInstAlphaMat(new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.45, metalness: 0.35, transparent: true, opacity: 1,
+  }), 'redline-fx-debris-v1');
+  const debrisMatBody = patchInstAlphaMat(new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.45, metalness: 0.2, transparent: true, opacity: 1,
+  }), 'redline-fx-debris-v1');
+  const debrisPools = {};
+  for (const dk of Object.keys(debrisGeos)) {
+    const mat = dk === 'rubber' ? debrisMatRubber : (dk === 'carbon' || dk === 'wishbone') ? debrisMatCarbon : debrisMatBody;
+    debrisPools[dk] = makeInstPool(debrisGeos[dk] || debrisGeo, mat, MAX_DEBRIS, { hasAlpha: true, hasColor: true, castShadow: true });
+  }
   const spillGeo = new THREE.PlaneGeometry(2, 2);
   spillGeo.rotateX(-Math.PI / 2);
   const makeSpillTex = isGravel => {
@@ -144,15 +253,18 @@ export function createFxSystem(scene, view) {
   }
 
   function clearFxGroup() {
-    for (const m of marks) fxGroup.remove(m.mesh);
-    for (const d of debris) { fxGroup.remove(d.mesh); d.mesh.material.dispose(); }
-    for (const p of parts) { fxGroup.remove(p.mesh); p.mesh.material.dispose(); if (p.glow) p.glow.material.dispose(); }
-    for (const r of rings) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); }
+    skidHead = 0; skidCount = 0; skidPool.inst.count = 0;
+    scorchHead = 0; scorchCount = 0; scorchPool.inst.count = 0;
+    smokePool.inst.count = 0;
+    sparkPool.inst.count = 0;
+    if (sparkGlowPool) sparkGlowPool.inst.count = 0;
+    ringPool.inst.count = 0;
+    for (const dk in debrisPools) debrisPools[dk].inst.count = 0;
     for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); rec.mesh.material.dispose(); rec.tex.dispose(); }
     for (const obj of trackDebrisMeshes.values()) { fxGroup.remove(obj); disposeDebrisMesh(obj); }
     spillMeshes.clear();
     trackDebrisMeshes.clear();
-    marks = []; debris = []; parts = []; rings = [];
+    debris = []; parts = []; sparks = []; rings = [];
   }
 
   function resetFx() {
@@ -162,108 +274,94 @@ export function createFxSystem(scene, view) {
 
   function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke') {
     const scale = view.getScale();
-    if (parts.length >= 260) {
-      const old = parts.shift();
-      fxGroup.remove(old.mesh);
-      old.mesh.material.dispose();
-      if (old.glow) old.glow.material.dispose();
-    }
     const isSpark = kind === 'spark';
     const isFire = kind === 'fire';
-    const mat = new THREE.MeshBasicMaterial({
-      color: isSpark ? new THREE.Color(col).multiplyScalar(1.6) : col,
-      transparent: true,
-      opacity: isSpark ? 0.98 : isFire ? 0.85 : 0.44,
-      blending: isSpark ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(isSpark ? sparkGeo : smokeGeo, mat);
-    let glow = null;
-    if (isSpark && sparkGlowTex) {
-      const gMat = new THREE.SpriteMaterial({
-        map: sparkGlowTex,
-        color: col,
-        transparent: true,
-        opacity: 0.45,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      glow = new THREE.Sprite(gMat);
-      glow.scale.set(1.8, 1.8, 1);
-      mesh.add(glow);
-    }
     const w = toWorld(wx, wy, s, 0);
     const sz = Math.max(0.025, rMeters * scale * (isSpark ? 0.6 : 1.9));
-    mesh.position.set(w.x, w.y + sz * 0.5, w.z);
-    mesh.scale.setScalar(sz);
-    if (isSpark) mesh.lookAt(w.x + vx * scale, w.y + 0.18, w.z + vy * scale);
-    fxGroup.add(mesh);
+    if (isSpark) {
+      if (sparks.length >= MAX_PARTS) sparks.shift();
+      _dummy.position.set(w.x, w.y + sz * 0.5, w.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.setScalar(sz);
+      _dummy.lookAt(w.x + vx * scale, w.y + 0.18, w.z + vy * scale);
+      _dummy.updateMatrix();
+      _col.set(col);
+      sparks.push({
+        x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y + 0.05,
+        vx: vx * scale, vy: 1.5, vz: vy * scale,
+        rx: _dummy.rotation.x, ry: _dummy.rotation.y, rz: _dummy.rotation.z,
+        s: sz, t: 0, life,
+        r: _col.r * 1.6, g: _col.g * 1.6, b: _col.b * 1.6,
+        gr: _col.r, gg: _col.g, gb: _col.b,
+      });
+      return;
+    }
+    if (parts.length >= MAX_PARTS) parts.shift();
+    _col.set(col);
     parts.push({
-      mesh, glow, groundY: w.y + 0.05,
-      vx: vx * scale, vy: isFire ? 2.8 : isSpark ? 1.5 : 1.15, vz: vy * scale,
+      x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y + 0.05,
+      vx: vx * scale, vy: isFire ? 2.8 : 1.15, vz: vy * scale,
       s: sz, t: 0, life, kind,
+      r: _col.r, g: _col.g, b: _col.b,
     });
   }
 
   function addMark(m) {
     const G = view.getG(), scale = view.getScale();
-    if (marks.length >= 900) {
-      const old = marks.shift();
-      fxGroup.remove(old.mesh);
-    }
     const hasXY = Number.isFinite(m.wx) && Number.isFinite(m.wy);
     const q = hasXY ? { x: m.wx, y: m.wy, a: m.a } : pose(G, m.s, m.d);
     const w = toWorld(q.x, q.y, m.s || 0, m.d || 0);
-    let mesh;
     if (m.kind === 'skid') {
       const ang = m.a ?? q.a;
       const sx = Math.max(0.14, m.len * scale * 1.9);
-      mesh = new THREE.Mesh(skidGeo, skidMat);
-      mesh.rotation.y = -ang;
-      mesh.scale.set(sx, 1, Math.max(0.07, m.w * scale * 1.4));
+      const sz = Math.max(0.07, m.w * scale * 1.4);
       // Trail behind the contact patch so marks never protrude ahead of the tire
-      mesh.position.set(w.x - Math.cos(ang) * sx * 0.5, w.y + 0.003, w.z - Math.sin(ang) * sx * 0.5);
-      mesh.renderOrder = 16;
+      _dummy.position.set(w.x - Math.cos(ang) * sx * 0.5, w.y + 0.003, w.z - Math.sin(ang) * sx * 0.5);
+      _dummy.rotation.set(0, -ang, 0);
+      _dummy.scale.set(sx, 1, sz);
+      _dummy.updateMatrix();
+      skidPool.inst.setMatrixAt(skidHead, _dummy.matrix);
+      skidPool.inst.instanceMatrix.needsUpdate = true;
+      skidHead = (skidHead + 1) % MAX_SKIDS;
+      if (skidCount < MAX_SKIDS) skidCount++;
+      skidPool.inst.count = skidCount;
     } else {
-      mesh = new THREE.Mesh(scorchGeo, scorchMat);
-      mesh.scale.setScalar(Math.max(0.22, m.r * scale));
-      mesh.position.set(w.x, w.y + 0.0032, w.z);
-      mesh.renderOrder = 16;
+      const sc = Math.max(0.22, m.r * scale);
+      _dummy.position.set(w.x, w.y + 0.0032, w.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(sc, sc, sc);
+      _dummy.updateMatrix();
+      scorchPool.inst.setMatrixAt(scorchHead, _dummy.matrix);
+      scorchPool.inst.instanceMatrix.needsUpdate = true;
+      scorchHead = (scorchHead + 1) % MAX_SCORCH;
+      if (scorchCount < MAX_SCORCH) scorchCount++;
+      scorchPool.inst.count = scorchCount;
     }
-    fxGroup.add(mesh);
-    marks.push({ mesh });
   }
 
   function spawnRing(wx, wy, s, maxR, col, life) {
     const scale = view.getScale();
-    const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false });
-    const mesh = new THREE.Mesh(ringGeo, mat);
+    if (rings.length >= MAX_RINGS) rings.shift();
     const w = toWorld(wx, wy, s, 0);
-    mesh.position.set(w.x, w.y + 0.08, w.z);
-    fxGroup.add(mesh);
-    rings.push({ mesh, maxR: Math.max(0.35, maxR * scale), t: 0, life });
+    _col.set(col);
+    rings.push({ x: w.x, y: w.y + 0.08, z: w.z, maxR: Math.max(0.35, maxR * scale), t: 0, life, r: _col.r, g: _col.g, b: _col.b });
   }
 
   function spawnDebris(wx, wy, s, vx, vz, kind, col, carW) {
     const scale = view.getScale();
-    if (debris.length >= 140) {
-      const old = debris.shift();
-      fxGroup.remove(old.mesh);
-      old.mesh.material.dispose();
-    }
-    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: kind === 'rubber' ? 0.9 : 0.45, metalness: kind === 'carbon' || kind === 'wishbone' ? 0.35 : 0.2, transparent: true, opacity: 1 });
-    const mesh = new THREE.Mesh(debrisGeos[kind] || debrisGeo, mat);
+    if (debris.length >= MAX_DEBRIS) debris.shift();
     const w = toWorld(wx, wy, s, 0);
     const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'wheel' ? 0.16 : 0.14));
-    mesh.scale.setScalar(sz);
-    mesh.position.set(w.x, w.y + 0.16, w.z);
-    mesh.castShadow = true;
-    fxGroup.add(mesh);
+    const dk = debrisPools[kind] ? kind : 'carbon';
+    _col.set(col);
     debris.push({
-      mesh, groundY: w.y + sz * 0.25,
+      kind: dk,
+      x: w.x, y: w.y + 0.16, z: w.z, groundY: w.y + sz * 0.25,
+      rotX: 0, rotY: 0, rotZ: 0, sz,
       vx: vx * scale, vy: 1.8 + Math.random() * 2.8, vz: vz * scale,
       rx: (Math.random() - 0.5) * 14, ry: (Math.random() - 0.5) * 14, rz: (Math.random() - 0.5) * 14,
       t: 0, moving: true, sweeps: 0, fade: 1,
+      r: _col.r, g: _col.g, b: _col.b,
     });
   }
 
@@ -596,37 +694,37 @@ export function createFxSystem(scene, view) {
         }
       }
 
-      // Update 3D FX particles, debris, and shockwave rings
+      // Update 3D FX particles, debris, and shockwave rings (instanced pools)
       const halfDebLenBase = R.L * 0.58 * scale;
       const halfDebWid = carW * 0.72 * scale;
+      const debCounts = {};
+      for (const dk in debrisPools) debCounts[dk] = 0;
+
       for (let i = debris.length - 1; i >= 0; i--) {
         const d = debris[i];
         if (d.moving || d.t < 0.85) {
           d.vy -= 12 * dt;
-          d.mesh.position.x += d.vx * dt;
-          d.mesh.position.y = Math.max(d.groundY, d.mesh.position.y + d.vy * dt);
-          d.mesh.position.z += d.vz * dt;
-          if (d.mesh.position.y <= d.groundY) {
+          d.x += d.vx * dt;
+          d.y = Math.max(d.groundY, d.y + d.vy * dt);
+          d.z += d.vz * dt;
+          if (d.y <= d.groundY) {
             d.vy *= -0.28; d.vx *= 0.68; d.vz *= 0.68;
             if (Math.hypot(d.vx, d.vz) < 0.08 * scale && Math.abs(d.vy) < 0.25) {
               d.moving = false; d.vx = d.vy = d.vz = 0;
             }
           }
-          d.mesh.rotation.x += d.rx * dt;
-          d.mesh.rotation.y += d.ry * dt;
-          d.mesh.rotation.z += d.rz * dt;
+          d.rotX += d.rx * dt;
+          d.rotY += d.ry * dt;
+          d.rotZ += d.rz * dt;
         }
         if (d.sweeps >= 4) {
           d.fade -= dt * 1.4;
           if (d.fade <= 0) {
-            fxGroup.remove(d.mesh);
-            d.mesh.material.dispose();
             debris.splice(i, 1);
             continue;
           }
-          d.mesh.material.opacity = d.fade;
         } else if (!d.moving && d.t >= 0.35 && sweepCars.length) {
-          const px = d.mesh.position.x, pz = d.mesh.position.z;
+          const px = d.x, pz = d.z;
           for (let ci = 0; ci < sweepCars.length; ci++) {
             const sw = sweepCars[ci];
             if (sw.v < 3) continue;
@@ -652,35 +750,119 @@ export function createFxSystem(scene, view) {
           }
         }
         d.t += dt;
+        const pool = debrisPools[d.kind];
+        const idx = debCounts[d.kind]++;
+        _dummy.position.set(d.x, d.y, d.z);
+        _dummy.rotation.set(d.rotX, d.rotY, d.rotZ);
+        _dummy.scale.setScalar(d.sz);
+        _dummy.updateMatrix();
+        pool.inst.setMatrixAt(idx, _dummy.matrix);
+        _col.r = d.r; _col.g = d.g; _col.b = d.b;
+        pool.inst.setColorAt(idx, _col);
+        pool.alphas[idx] = d.fade;
       }
+      for (const dk in debrisPools) {
+        const pool = debrisPools[dk];
+        const cnt = debCounts[dk];
+        pool.inst.count = cnt;
+        if (cnt > 0) {
+          pool.inst.instanceMatrix.needsUpdate = true;
+          if (pool.inst.instanceColor) pool.inst.instanceColor.needsUpdate = true;
+          pool.alphaAttr.needsUpdate = true;
+        }
+      }
+
+      let ringCount = 0;
       for (let i = rings.length - 1; i >= 0; i--) {
         const r = rings[i]; r.t += dt;
-        if (r.t >= r.life) { fxGroup.remove(r.mesh); r.mesh.material.dispose(); rings.splice(i, 1); continue; }
+        if (r.t >= r.life) { rings.splice(i, 1); continue; }
         const p = r.t / r.life;
-        r.mesh.scale.setScalar(Math.max(0.05, r.maxR * p));
-        r.mesh.material.opacity = (1 - p) * 0.82;
+        const sc = Math.max(0.05, r.maxR * p);
+        _dummy.position.set(r.x, r.y, r.z);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.setScalar(sc);
+        _dummy.updateMatrix();
+        ringPool.inst.setMatrixAt(ringCount, _dummy.matrix);
+        _col.r = r.r; _col.g = r.g; _col.b = r.b;
+        ringPool.inst.setColorAt(ringCount, _col);
+        ringPool.alphas[ringCount] = (1 - p) * 0.82;
+        ringCount++;
       }
+      ringPool.inst.count = ringCount;
+      if (ringCount > 0) {
+        ringPool.inst.instanceMatrix.needsUpdate = true;
+        if (ringPool.inst.instanceColor) ringPool.inst.instanceColor.needsUpdate = true;
+        ringPool.alphaAttr.needsUpdate = true;
+      }
+
+      let smokeCount = 0;
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i]; p.t += dt;
-        if (p.t >= p.life) {
-          fxGroup.remove(p.mesh);
-          p.mesh.material.dispose();
-          if (p.glow) p.glow.material.dispose();
-          parts.splice(i, 1);
-          continue;
-        }
-        if (p.kind === 'spark') p.vy -= 10 * dt;
-        p.mesh.position.x += p.vx * dt;
-        p.mesh.position.y += p.vy * dt;
-        p.mesh.position.z += p.vz * dt;
-        if (p.kind === 'spark' && p.mesh.position.y < p.groundY) {
-          p.mesh.position.y = p.groundY;
+        if (p.t >= p.life) { parts.splice(i, 1); continue; }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        const fade = 1 - p.t / p.life;
+        const sc = p.kind === 'smoke' ? p.s * (1 + p.t * 1.45) : p.s;
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.setScalar(sc);
+        _dummy.updateMatrix();
+        smokePool.inst.setMatrixAt(smokeCount, _dummy.matrix);
+        _col.r = p.r; _col.g = p.g; _col.b = p.b;
+        smokePool.inst.setColorAt(smokeCount, _col);
+        smokePool.alphas[smokeCount] = fade * (p.kind === 'fire' ? 0.85 : 0.44);
+        smokeCount++;
+      }
+      smokePool.inst.count = smokeCount;
+      if (smokeCount > 0) {
+        smokePool.inst.instanceMatrix.needsUpdate = true;
+        if (smokePool.inst.instanceColor) smokePool.inst.instanceColor.needsUpdate = true;
+        smokePool.alphaAttr.needsUpdate = true;
+      }
+
+      let sparkCount = 0;
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const p = sparks[i]; p.t += dt;
+        if (p.t >= p.life) { sparks.splice(i, 1); continue; }
+        p.vy -= 10 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        if (p.y < p.groundY) {
+          p.y = p.groundY;
           p.vy *= -0.35;
         }
         const fade = 1 - p.t / p.life;
-        p.mesh.material.opacity = fade * (p.kind === 'spark' ? 0.98 : p.kind === 'fire' ? 0.85 : 0.44);
-        if (p.glow) p.glow.material.opacity = fade * 0.78;
-        if (p.kind === 'smoke') p.mesh.scale.setScalar(p.s * (1 + p.t * 1.45));
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.rotation.set(p.rx, p.ry, p.rz);
+        _dummy.scale.setScalar(p.s);
+        _dummy.updateMatrix();
+        sparkPool.inst.setMatrixAt(sparkCount, _dummy.matrix);
+        _col.r = p.r; _col.g = p.g; _col.b = p.b;
+        sparkPool.inst.setColorAt(sparkCount, _col);
+        sparkPool.alphas[sparkCount] = fade * 0.98;
+        if (sparkGlowPool) {
+          _mat4.makeScale(p.s, p.s, p.s);
+          _mat4.elements[12] = p.x; _mat4.elements[13] = p.y; _mat4.elements[14] = p.z;
+          sparkGlowPool.inst.setMatrixAt(sparkCount, _mat4);
+          _col.r = p.gr; _col.g = p.gg; _col.b = p.gb;
+          sparkGlowPool.inst.setColorAt(sparkCount, _col);
+          sparkGlowPool.alphas[sparkCount] = fade * 0.78;
+        }
+        sparkCount++;
+      }
+      sparkPool.inst.count = sparkCount;
+      if (sparkGlowPool) sparkGlowPool.inst.count = sparkCount;
+      if (sparkCount > 0) {
+        sparkPool.inst.instanceMatrix.needsUpdate = true;
+        if (sparkPool.inst.instanceColor) sparkPool.inst.instanceColor.needsUpdate = true;
+        sparkPool.alphaAttr.needsUpdate = true;
+        if (sparkGlowPool) {
+          sparkGlowPool.inst.instanceMatrix.needsUpdate = true;
+          if (sparkGlowPool.inst.instanceColor) sparkGlowPool.inst.instanceColor.needsUpdate = true;
+          sparkGlowPool.alphaAttr.needsUpdate = true;
+        }
       }
   }
 
