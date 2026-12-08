@@ -9,6 +9,7 @@ import {
   createDrivetrain,
   stepDrivetrain,
   buildAcousticWorld,
+  computeVirtualMic,
   solveCarAcoustics,
 } from '../js/acoustics.js';
 import { computeBankMix, createAudioEngine } from '../js/audio.js';
@@ -95,6 +96,33 @@ assert.ok(bristol.stats.avgConcrete > 0.3, `Bristol concrete bowl (${bristol.sta
   assert.ok(Number.isFinite(rf.hitX) && Number.isFinite(rf.hitY) && Number.isFinite(rf.gain));
 }
 
+// Procedural close barriers on kart/road tracks + elevated 3D iso camera reflections + barrier concrete reverb
+{
+  const sg = worlds.southgarda;
+  const sgBarriers = sg.walls.filter(w => w.kind === 'barrier');
+  assert.ok(sgBarriers.length > 50, `South Garda must synthesize trackside barrier walls (got ${sgBarriers.length})`);
+  assert.ok(sg.stats.avgConcrete > 0.1, `Close trackside barriers must contribute to concrete reverb (${sg.stats.avgConcrete.toFixed(2)})`);
+
+  // Elevated 3D iso mic over a close barrier must still produce 3D reflections with bounceDist > directDist
+  const barTrack = { id: 'close_bar', type: 'road', env: [{ kind: 'barrier', line: [[-60, 12], [60, 12]] }] };
+  const barWorld = buildAcousticWorld(barTrack, null);
+  assert.ok(barWorld.stats.avgConcrete > 0.02, 'Barrier-only world must register concrete reverb');
+  const car = { x: 0, y: 0, z: 0, s: 0, d: 0 };
+  const isoMic = computeVirtualMic({ mode: 'iso', zoom: 2.5, targetX: 0, targetY: 0, targetZ: 0, camX: 10, camY: -50, camZ: 90 });
+  const acIso = solveCarAcoustics(barWorld, car, isoMic, { maxReflections: 2 });
+  assert.ok(acIso.reflections.length >= 1, `Elevated 3D iso mic (z=${isoMic.z.toFixed(1)}m) must reflect off close barrier`);
+  assert.ok(acIso.reflections[0].delaySec > acIso.delaySec, '3D iso reflection delay must exceed direct delay');
+}
+
+// Rear-facing exhaust directivity: receding tailpipe blooms louder and brighter than approaching nose
+{
+  const mic = { x: 0, y: 0, z: 2.0 };
+  const approaching = solveCarAcoustics(null, { x: -30, y: 0, z: 0, theta: 0 }, mic, { maxReflections: 0 });
+  const receding = solveCarAcoustics(null, { x: 30, y: 0, z: 0, theta: 0 }, mic, { maxReflections: 0 });
+  assert.ok(receding.gain > approaching.gain, 'Receding exhaust must be louder than approaching nose');
+  assert.ok(receding.directLpfHz > approaching.directLpfHz, 'Receding exhaust must be brighter than approaching nose');
+}
+
 // Virtual drivetrain test across all 13 tiers
 for (const tier of TIERS) {
   const vmax = tier.vmax / 3.6;
@@ -138,6 +166,9 @@ for (const tier of TIERS) {
   assert.ok(mid[2].onGain === 0 && mid[0].offGain === 0, 'only adjacent zones active at midpoint under WOT');
   const cut = computeBankMix(zones, 3500, 1, { shiftCutT: 0.04, limiter: 0 });
   assert.ok(cut[0].onGain < mid[0].onGain * 0.3, 'shift cut ducks bank gain');
+  const limOn = computeBankMix(zones, 8000, 1, { shiftCutT: 0, limiter: 1 }, 0.01);
+  const limOff = computeBankMix(zones, 8000, 1, { shiftCutT: 0, limiter: 1 }, 0.06);
+  assert.ok(limOn[2].onGain < limOff[2].onGain * 0.5, 'time-based limiter stutter must alternate cut/open');
 
   const eng = createAudioEngine();
   assert.equal(eng.loadEngineBank('gt3', null), false, 'rejects null bank');
@@ -229,12 +260,20 @@ for (const tier of TIERS) {
     createOscillator: () => { oscs++; return node(); },
     createBufferSource: () => { bufs++; return node(); },
   };
+  const revHits = { concrete: 0, forest: 0, open: 0 };
+  const revBus = k => ({ conv: { connect() {}, _k: k } });
+  const nodeWithTrack = () => {
+    const n = node();
+    n.connect = dest => { if (dest?._k) revHits[dest._k]++; };
+    return n;
+  };
+  const mockCtx2 = { ...mockCtx, createGain: () => nodeWithTrack() };
   const sfx = createEventSfx(() => ({
     enabled: true,
-    ctx: mockCtx,
+    ctx: mockCtx2,
     masterGain: node(),
     noiseBuf: {},
-    revBuses: null,
+    revBuses: { concrete: revBus('concrete'), forest: revBus('forest'), open: revBus('open') },
     world: worlds.monza,
     mic: { x: 0, y: 0, z: 5, fx: 1, fy: 0, fz: 0, rx: 0, ry: 1, rz: 0, ux: 0, uy: 0, uz: 1 },
   }));
@@ -246,6 +285,7 @@ for (const tier of TIERS) {
   ], { cars: [carA, carB] });
   assert.equal(panners, 2, 'contact and interlock events with a/b car refs must both spawn spatial SFX');
   assert.ok(oscs >= 1 && bufs >= 2, 'contact clack/thud and interlock snap sources must be created');
+  assert.ok(revHits.forest > 0 || revHits.open > 0, 'event SFX must route to non-concrete venue reverb buses too');
 }
 
 // Retired / towed car drivetrain must stay off (running=0, rpm->0) even when towed at > 1.5 m/s

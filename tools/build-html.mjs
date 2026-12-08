@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import * as osmData from '../js/osm-data.js';
 
 const modId = s => s.replace(/-/g, '_');
@@ -54,17 +54,15 @@ function bundleAudioBanks() {
 
   const b64 = gzipSync(Buffer.concat(chunks), { level: 9 }).toString('base64');
   const slimManifest = { version: rawManifest.version || 1, sampleRate: rawManifest.sampleRate || 24000, families: slimFamilies };
-  return `globalThis.__REDLINE_ENGINE_BANKS__ = (() => {\n  const manifest = ${JSON.stringify(slimManifest)};\n  const index = ${JSON.stringify(index)};\n  let bufP = null;\n  const loadBuf = () => (bufP ||= (async () => {\n    const s = atob('${b64}'), u = new Uint8Array(s.length);\n    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);\n    return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();\n  })());\n  return {\n    manifest,\n    async getWavBuffer(rel) {\n      const e = index[rel];\n      if (!e) return null;\n      return (await loadBuf()).slice(e[0], e[0] + e[1]);\n    },\n  };\n})();`;
+  return `globalThis.__REDLINE_ENGINE_BANKS__ = (() => {\n  const manifest = ${JSON.stringify(slimManifest)};\n  const index = ${JSON.stringify(index)};\n  let bufP = null;\n  const loadBuf = () => (bufP ||= __gz('${b64}').arrayBuffer());\n  return {\n    manifest,\n    async getWavBuffer(rel) {\n      const e = index[rel];\n      if (!e) return null;\n      return (await loadBuf()).slice(e[0], e[0] + e[1]);\n    },\n  };\n})();`;
 }
 
 function bundleModule(name) {
   if (name === 'osm-data') {
-    // Gzip static OSM data to keep standalone HTML well under 2 MiB (requires DecompressionStream).
-    const b64 = gzipSync(JSON.stringify(osmData), { level: 9 }).toString('base64');
     return {
       name,
       importedRefs: [],
-      code: `__m.osm_data = await (async () => {\n  const s = atob('${b64}'), u = new Uint8Array(s.length);\n  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);\n  return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text());\n})();`,
+      code: `__m.osm_data = ${JSON.stringify(osmData)};`,
     };
   }
   let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
@@ -114,17 +112,16 @@ function bundleModule(name) {
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const audioChunk = bundleAudioBanks();
 const bundledMods = MODULES.map(bundleModule);
-const body = [
+const jsBody = [
   '(async () => {',
   "'use strict';",
   'const __m = {};',
-  ...(audioChunk ? [audioChunk] : []),
   ...bundledMods.map(m => m.code),
   '})();',
 ].join('\n');
 
-new Function('THREE', body);
-const preMain = `${body.split('__m.main =')[0]}return __m;\n})();`;
+new Function('THREE', jsBody);
+const preMain = `${jsBody.split('__m.main =')[0]}return __m;\n})();`;
 const loaded = await new Function('THREE', `return ${preMain}`)({});
 assert.deepStrictEqual(loaded.osm_data.OSM_TRACKS, osmData.OSM_TRACKS);
 // Verify every import in every bundled module resolves to an exported symbol
@@ -137,7 +134,17 @@ for (const m of bundledMods) {
   }
 }
 
-const bundled = `<script type="module">\nimport * as THREE from 'three';\n${body}\n</script>`;
+const jsB64 = gzipSync(jsBody, { level: 9 }).toString('base64');
+assert.equal(gunzipSync(Buffer.from(jsB64, 'base64')).toString('utf8'), jsBody);
+const gzHelper = `const __gz = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))); };`;
+const bundled = [
+  '<script type="module">',
+  "import * as THREE from 'three';",
+  gzHelper,
+  ...(audioChunk ? [audioChunk] : []),
+  `new Function('THREE', await __gz('${jsB64}').text())(THREE);`,
+  '</script>',
+].join('\n');
 const out = html.replace('<script type="module" src="js/main.js"></script>', () => bundled);
 writeFileSync(new URL('../redline-standalone.html', import.meta.url), out, 'utf8');
 const bytes = Buffer.byteLength(out, 'utf8');

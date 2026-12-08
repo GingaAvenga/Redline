@@ -287,31 +287,76 @@ export function buildAcousticWorld(track, G) {
     }
   }
 
-  // Synthesize stadium bowl & outer retaining walls for ovals and street canyons so
-  // circuits like Bristol / Daytona / Monaco have continuous trackside acoustic walls.
-  if (G && G.N > 8 && (isOval || isStreet)) {
-    const step = Math.max(1, Math.floor(G.N / 90));
-    const outerRing = [];
-    for (let i = 0; i < G.N; i += step) {
-      const off = isOval
-        ? ((G.pitSide || 1) > 0 ? -(G.hw + 8) : (G.hw + 8))
-        : (G.hw + 6);
-      const q = pose(G, i * G.ds, off);
-      outerRing.push([q.x, q.y]);
-    }
-    if (outerRing.length >= 6) {
-      addRingWalls(walls, outerRing, true, isOval ? 12 : 3.4, isOval ? 0.88 : 0.82, isOval ? 'stadium' : 'barrier', padBounds, idRef);
-    }
-    if (isOval) {
-      // Opposite-side retaining wall / grandstands on ovals
-      const oppRing = [];
-      for (let i = 0; i < G.N; i += step) {
-        const off = (G.pitSide || 1) > 0 ? (G.hw + 14) : -(G.hw + 14);
-        const q = pose(G, i * G.ds, off);
-        oppRing.push([q.x, q.y]);
+  // Synthesize procedural trackside barriers & stadium walls matching models3d.js
+  // (G.wallPos / G.wallNeg), so road, kart, street, and oval circuits all have acoustic walls.
+  if (G && G.N > 8) {
+    const step = Math.max(1, Math.round(12 / Math.max(1, G.ds || 5)));
+    const inPitCorridor = (sPos, side, margin) => {
+      if (!G.pit || side !== G.pit.side) return false;
+      const sr = ((((sPos + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+      return sr >= G.pit.entryStartS - margin && sr <= G.pit.exitEndS + margin;
+    };
+    const minTrackClear2 = Math.pow((G.hw || 6) * 0.92, 2);
+    const overlapsOtherAsphalt = (px, py, selfIdx) => {
+      const skip = Math.max(4, Math.ceil(((G.hw || 6) * 3.5) / Math.max(1, G.ds || 5)));
+      const kStep = Math.max(1, Math.floor(G.N / 160));
+      for (let k = 0; k < G.N; k += kStep) {
+        let di = Math.abs(k - selfIdx);
+        if (di > G.N * 0.5) di = G.N - di;
+        if (di <= skip) continue;
+        const dx = px - G.cx[k], dy = py - G.cy[k];
+        if (dx * dx + dy * dy < minTrackClear2) return true;
       }
-      if (oppRing.length >= 6) {
-        addRingWalls(walls, oppRing, true, 10, 0.84, 'grandstand', padBounds, idRef);
+      return false;
+    };
+    const addTrackSideAcousticWalls = (side, condFn, closed, height, reflect, kind, extraOff = 0) => {
+      const distArr = side > 0 ? G.wallPos : G.wallNeg;
+      const fallbackD = (G.hw || 6) + (isOval ? 8 : isStreet ? 2 : 6);
+      if (closed) {
+        const ring = [];
+        for (let i = 0; i < G.N; i += step) {
+          const d = (distArr ? distArr[i] : fallbackD) + extraOff;
+          const q = pose(G, i * G.ds, side * d);
+          if (!isOval && overlapsOtherAsphalt(q.x, q.y, i)) continue;
+          ring.push([q.x, q.y]);
+        }
+        if (ring.length >= 6) addRingWalls(walls, ring, true, height, reflect, kind, padBounds, idRef);
+        return;
+      }
+      let segPts = [];
+      const flush = () => {
+        if (segPts.length >= 2) addRingWalls(walls, segPts, false, height, reflect, kind, padBounds, idRef);
+        segPts = [];
+      };
+      for (let i = 0; i < G.N; i += step) {
+        if (!condFn(i)) { flush(); continue; }
+        const d = (distArr ? distArr[i] : fallbackD) + extraOff;
+        const q = pose(G, i * G.ds, side * d);
+        if (overlapsOtherAsphalt(q.x, q.y, i)) { flush(); continue; }
+        segPts.push([q.x, q.y]);
+      }
+      flush();
+    };
+
+    if (isOval) {
+      const outerSide = (G.pitSide || 1) > 0 ? -1 : 1;
+      addTrackSideAcousticWalls(outerSide, () => true, true, 12, 0.88, 'stadium', 4);
+      addTrackSideAcousticWalls(-outerSide, () => true, true, 10, 0.84, 'grandstand', 8);
+    } else if (isStreet) {
+      const outerSide = -(G.pitSide || 1);
+      addTrackSideAcousticWalls(outerSide, () => true, true, 3.2, 0.84, 'barrier');
+      addTrackSideAcousticWalls(G.pitSide || 1, i => !inPitCorridor(i * G.ds, G.pitSide || 1, 6), false, 3.2, 0.84, 'barrier');
+    } else {
+      for (const side of [-1, 1]) {
+        const bit = side > 0 ? 1 : 2;
+        addTrackSideAcousticWalls(
+          side,
+          i => !(G.wallFromOsm && (G.wallFromOsm[i] & bit)) && !inPitCorridor(i * G.ds, side, 10),
+          false,
+          2.4,
+          0.78,
+          'barrier',
+        );
       }
     }
   }
@@ -354,14 +399,20 @@ export function buildAcousticWorld(track, G) {
       const ang = (ri / nRays) * Math.PI * 2;
       const tx = q.x + Math.cos(ang) * maxRange;
       const ty = q.y + Math.sin(ang) * maxRange;
-      const hit = traceRayFirstHit(world, q.x, q.y, tx, ty, maxRange, 4.0);
-      const d = hit ? hit.dist : maxRange;
+      const hits = traceRayEnclosure(world, q.x, q.y, tx, ty, maxRange);
+      const d = hits.tall ? hits.tall.dist : (hits.barrier ? hits.barrier.dist : maxRange);
       distSum += d;
-      if (hit) {
+      let rayWall = 0;
+      if (hits.tall) {
         // Closer & taller walls produce stronger concrete/stadium enclosure
-        const hWeight = clamp(hit.wall.height / 10, 0.35, 1.3);
-        wallScore += (1 - d / maxRange) * hWeight * hit.wall.reflect;
+        const hWeight = clamp(hits.tall.wall.height / 10, 0.35, 1.3);
+        rayWall += (1 - hits.tall.dist / maxRange) * hWeight * hits.tall.wall.reflect;
       }
+      if (hits.barrier && hits.barrier.dist < 48) {
+        // Low trackside barriers add local concrete slapback without masking tall structures behind them
+        rayWall += (1 - hits.barrier.dist / 48) * 0.28 * hits.barrier.wall.reflect;
+      }
+      wallScore += Math.min(1.25, rayWall);
       const fM = sampleForestRay(world, q.x, q.y, tx, ty);
       forestScore += clamp(fM / 75, 0, 1);
     }
@@ -451,21 +502,24 @@ const _forestCandidates = [];
 const _seenWalls = new WeakMap();
 const _seenForests = new WeakMap();
 
-function traceRayFirstHit(world, ax, ay, bx, by, maxDist, minHeight = 0) {
+function traceRayEnclosure(world, ax, ay, bx, by, maxDist) {
   gatherGridCells(world.wallGrid, ax, ay, bx, by, world.wallCell, _wallCandidates, _seenWalls);
-  let bestT = 2;
-  let bestWall = null;
+  let bestTallT = 2, bestTall = null;
+  let bestBarT = 2, bestBar = null;
   for (let i = 0; i < _wallCandidates.length; i++) {
     const w = _wallCandidates[i];
-    if (w.height < minHeight) continue;
     const t = segIntersectParam(ax, ay, bx, by, w.x1, w.y1, w.x2, w.y2);
-    if (t > 0 && t < bestT) {
-      bestT = t;
-      bestWall = w;
+    if (t <= 0) continue;
+    if (w.height >= 4.0) {
+      if (t < bestTallT) { bestTallT = t; bestTall = w; }
+    } else if (w.height >= 1.5) {
+      if (t < bestBarT) { bestBarT = t; bestBar = w; }
     }
   }
-  if (!bestWall) return null;
-  return { dist: bestT * maxDist, wall: bestWall };
+  return {
+    tall: bestTall ? { dist: bestTallT * maxDist, wall: bestTall } : null,
+    barrier: bestBar ? { dist: bestBarT * maxDist, wall: bestBar } : null,
+  };
 }
 
 function countOccludedWalls(world, ax, ay, az, bx, by, bz) {
@@ -532,24 +586,28 @@ function findReflections(world, carX, carY, carZ, micX, micY, micZ, directDist, 
 
     const hitX = w.x1 + w.dx * u;
     const hitY = w.y1 + w.dy * u;
-    const d1 = Math.hypot(hitX - carX, hitY - carY);
-    if (d1 > 110) continue;
-    const d2 = Math.hypot(micX - hitX, micY - hitY);
+    const d1xy = Math.hypot(hitX - carX, hitY - carY);
+    if (d1xy > 110) continue;
+    const d2xy = Math.hypot(micX - hitX, micY - hitY);
+    const hitZ = Math.min(w.height * 0.72, carZ + (micZ - carZ) * (d1xy / Math.max(1e-4, d1xy + d2xy)));
+    // Use 3D bounce length so elevated 3D/2D iso cameras compare apples-to-apples with 3D directDist
+    const d1 = Math.hypot(hitX - carX, hitY - carY, hitZ - carZ);
+    const d2 = Math.hypot(micX - hitX, micY - hitY, micZ - hitZ);
     const bounceDist = d1 + d2;
-    if (bounceDist <= directDist + 1.5) continue;
+    if (bounceDist <= directDist + 1.0) continue;
 
-    const hitZ = Math.min(w.height * 0.6, carZ + (micZ - carZ) * (d1 / bounceDist));
     const dirX = hitX - micX, dirY = hitY - micY;
     const dirLen = Math.max(1e-4, Math.hypot(dirX, dirY));
-    const gain = (w.reflect * 0.42) / (1 + Math.pow(bounceDist / 24, 1.3));
-    const score = w.reflect / (1 + bounceDist / 24);
+    const gain = (w.reflect * 0.56) / (1 + Math.pow(bounceDist / 26, 1.3));
+    const baseLpf = (w.kind === 'barrier' || w.kind === 'stadium') ? 8600 : 7200;
+    const score = w.reflect / (1 + bounceDist / 26);
     candidates.push({
       wallId: w.id,
       hitX, hitY, hitZ,
       bounceDist,
       delaySec: Math.min(2.5, bounceDist / SPEED_OF_SOUND),
       gain,
-      lpfHz: clamp(7800 * Math.exp(-bounceDist / 260), 700, 7800),
+      lpfHz: clamp(baseLpf * Math.exp(-bounceDist / 270), 750, baseLpf),
       kind: w.kind,
       azX: dirX / dirLen,
       azY: dirY / dirLen,
@@ -635,11 +693,24 @@ export function solveCarAcoustics(world, car, mic, opts = {}) {
   const occludedWalls = world ? countOccludedWalls(world, carX, carY, carZ, micX, micY, micZ) : 0;
   const forestMeters = world ? sampleForestRay(world, carX, carY, micX, micY) : 0;
 
+  // Rear-facing exhaust directivity: cars bloom brighter and punchier as they pass and expose their tailpipes
+  let exhaustGainMul = 1;
+  let exhaustLpfMul = 1;
+  if (Number.isFinite(car?.theta)) {
+    const toMicX = micX - carX, toMicY = micY - carY;
+    const hDist = Math.hypot(toMicX, toMicY);
+    if (hDist > 1.0) {
+      const rearDot = -(Math.cos(car.theta) * toMicX + Math.sin(car.theta) * toMicY) / hDist;
+      exhaustGainMul = 1 + rearDot * 0.11;
+      exhaustLpfMul = 1 + rearDot * 0.16;
+    }
+  }
+
   const airLpf = clamp(16000 * Math.exp(-dist / 340), 650, 16000);
   const occPow = Math.min(2.5, occludedWalls);
-  const directLpfHz = clamp(airLpf * Math.pow(0.32, occPow) * Math.exp(-forestMeters / 90), 480, 16000);
+  const directLpfHz = clamp(airLpf * exhaustLpfMul * Math.pow(0.32, occPow) * Math.exp(-forestMeters / 90), 480, 16000);
   const baseGain = 1 / (1 + Math.pow(dist / 22, 1.35));
-  const gain = clamp(baseGain * Math.pow(0.54, occPow) * Math.exp(-forestMeters / 280), 0, 1);
+  const gain = clamp(baseGain * exhaustGainMul * Math.pow(0.54, occPow) * Math.exp(-forestMeters / 280), 0, 1);
 
   const maxRefl = opts.maxReflections ?? 2;
   const reflections = world && dist < 260 && maxRefl > 0
