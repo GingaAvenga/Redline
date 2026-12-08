@@ -4,7 +4,7 @@ import { LIV } from './data.js';
 import { pose } from './geometry.js';
 import { themeFor, buildEnvCache } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
-import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand } from './track3d-math.js';
+import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
 import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildWallRibbonGeo, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
@@ -668,21 +668,24 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
       }
 
       // Probe outward to choose safe verge width without overlapping gravel, water, buildings, or opposite track segments
-      const maxOut = Math.min(dBorder + 20, Math.max(wallDist + 10, dBorder + 12));
-      let dOut = dBorder + skW + 1.0;
+      const sk = G.signedK?.[nodeI] ?? 0;
+      let rInsideLim = Infinity;
+      if (side * sk > 1e-4) rInsideLim = Math.max(dBorder + skW + 0.8, (1 / Math.abs(sk)) * 0.85);
+      const maxOut = Math.min(rInsideLim, dBorder + 20, Math.max(wallDist + 10, dBorder + 12));
+      let dOut = Math.min(maxOut, dBorder + skW + 1.0);
       for (const stepD of [dBorder + skW + 2.5, dBorder + skW + 6.0, dBorder + skW + 11.0, maxOut]) {
         if (stepD <= dOut) continue;
         const px = cx + nx * side * stepD, py = cy + ny * side * stepD;
         if (isGrassBlocked(px, py, nodeI)) break;
-        dOut = stepD;
+        dOut = Math.min(maxOut, stepD);
       }
 
       // 5 columns: underlap beneath skirt (14cm+ under outer edge) -> stray border tufts -> verge -> ground blend -> outer fade
       const d0 = dBorder + 0.08;
-      const d1 = dBorder + skW - 0.14;
-      const d2 = dBorder + skW + 0.40;
-      const d3 = Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55);
-      const d4 = Math.max(d3 + 0.5, dOut);
+      const d1 = Math.min(dOut - 0.3, Math.max(d0 + 0.05, dBorder + skW - 0.14));
+      const d2 = Math.min(dOut - 0.2, Math.max(d1 + 0.05, dBorder + skW + 0.40));
+      const d3 = Math.min(dOut - 0.1, Math.max(d2 + 0.05, Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55)));
+      const d4 = Math.max(d3 + 0.1, dOut);
       const ds = [d0, d1, d2, d3, d4];
       const yGround = Math.min(yBorder - 0.003, 0.015 + elev);
       const ysRaw = [yBorder - 0.0035, yBorder - 0.0032, yBorder - 0.0025, yGround, Math.min(yGround, 0.012 + elev)];
@@ -740,6 +743,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance } = ctx;
   const VN = vTrack.N, sub = vTrack.sub;
   const trackWallGeos = [];
+  const barrierRuns = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale), wallThick = Math.max(0.035, 0.36 * scale);
   const wallHalfThickM = 0.5 * wallThick / scale;
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
@@ -750,6 +754,16 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
     const cn = vTrack.cn[vi] || 0;
     if (isOval) return side === -G.pitSide ? (0.35 + 0.65 * Math.min(1, cn * 1.5)) : 0.18;
     return side === outsideSide ? (0.28 + 0.72 * Math.min(1, cn * 1.4)) : (0.18 + 0.22 * cn);
+  };
+
+  const pushWallRun = (pts, ys, colB, stripeLen, closed, side) => {
+    if (pts.length < 2) return;
+    const unf = unfoldOffsetPolyline(pts, ys, closed);
+    const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(wallThick * 2.5, 1.4 * scale));
+    if (sm.pts.length < 2) return;
+    const g = buildWallRibbonGeo(sm.pts, k => sm.ys[k], wallH, wallThick, barrierColW, colB, stripeLen, closed, scale);
+    if (g) trackWallGeos.push(g);
+    barrierRuns.push({ pts: sm.pts, ys: sm.ys, closed, side });
   };
 
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
@@ -764,8 +778,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
         pts.push({ x: w.x, z: w.z, m: wallScuffAt(vi, side) });
         ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
-      const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, null, 0, true, scale);
-      if (g) trackWallGeos.push(g);
+      pushWallRun(pts, ys, null, 0, true, side);
       return;
     }
     let i = 0;
@@ -776,10 +789,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       while (j < N && condFn(j)) j++;
       const endK = Math.min(VN - 1, j * sub - 1);
       const flush = () => {
-        if (pts.length >= 2) {
-          const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false, scale);
-          if (g) trackWallGeos.push(g);
-        }
+        pushWallRun(pts, ys, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false, side);
         pts = []; ys = [];
       };
       for (let k = i * sub; k <= endK; k++) {
@@ -819,6 +829,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
     const wallMat = enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, isOval ? 1.45 : 1.15);
     group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), wallMat), true, true));
   }
+  return barrierRuns;
 }
 
 function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
@@ -1042,10 +1053,10 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const pitStalls = buildPitLane(ctx);
   const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel);
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
-  buildSafetyBarriers(ctx, osmBarrierGeos);
+  const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
-  buildChaseScenery(ctx, osmBuildingsBox);
+  buildChaseScenery(ctx, osmBuildingsBox, barrierRuns);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
 
   function setPitTeams(cars) {

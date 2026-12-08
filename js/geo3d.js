@@ -1,7 +1,7 @@
 // 3D geometry builders: BufferGeometry merging, polygon triangulation, buildings, ribbons, kerbs, and tree crowns.
 import * as THREE from 'three';
 import { hash2 } from './render-env.js';
-import { unfoldOffsetPolyline } from './track3d-math.js';
+import { unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
 
 export function overlapsBuildings(boxes, mx, my, padM) {
   for (const b of boxes) {
@@ -448,7 +448,8 @@ export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB =
   const rawYs = new Array(pts.length);
   for (let i = 0; i < pts.length; i++) rawYs[i] = yBaseFn(i);
   const unf = unfoldOffsetPolyline(pts, rawYs, closed);
-  const p = unf.pts, yArr = unf.ys;
+  const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(halfThick * 2.5, 1.4 * scale));
+  const p = sm.pts, yArr = sm.ys;
   const n = p.length;
   if (n < 2) return null;
 
@@ -489,13 +490,15 @@ export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB =
   }
 
   const segs = segCount;
-  // 3 visible quads per segment (top, left side, right side) = 12 verts, 18 indices per seg
-  const pos = new Float32Array(segs * 12 * 3);
-  const norm = new Float32Array(segs * 12 * 3);
-  const uv = new Float32Array(segs * 12 * 2);
-  const col = new Float32Array(segs * 12 * 3);
-  const scuff = new Float32Array(segs * 12);
-  const idx = new Uint32Array(segs * 18);
+  const extraQuads = closed ? 0 : 2;
+  const totalQuads = segs * 3 + extraQuads;
+  // 3 visible quads per segment (top, left side, right side) + 2 end caps when open
+  const pos = new Float32Array(totalQuads * 4 * 3);
+  const norm = new Float32Array(totalQuads * 4 * 3);
+  const uv = new Float32Array(totalQuads * 4 * 2);
+  const col = new Float32Array(totalQuads * 4 * 3);
+  const scuff = new Float32Array(totalQuads * 4);
+  const idx = new Uint32Array(totalQuads * 6);
   const invScale = 1 / Math.max(1e-4, scale || 1);
 
   let runDist = 0;
@@ -538,12 +541,84 @@ export function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB =
     pushQuad([l1.x, y1, l1.z], [l0.x, y0, l0.z], [l0.x, t0, l0.z], [l1.x, t1, l1.z], [[u1, 0], [u0, 0], [u0, 1], [u1, 1]], [s1, s0, s0, s1], -onx, 0, -onz, c);
   }
 
+  if (!closed) {
+    const capW = (halfThick * 2) * invScale;
+    const tx0 = (p[1].x - p[0].x), tz0 = (p[1].z - p[0].z);
+    const tl0 = Math.hypot(tx0, tz0) || 1;
+    const s0 = p[0].m !== undefined ? p[0].m : (scuffFn ? scuffFn(p[0].x, p[0].z) : 0.30);
+    pushQuad(
+      [left[0].x, yArr[0], left[0].z], [right[0].x, yArr[0], right[0].z],
+      [right[0].x, yArr[0] + height, right[0].z], [left[0].x, yArr[0] + height, left[0].z],
+      [[0, 0], [capW, 0], [capW, 1], [0, 1]], [s0, s0, s0, s0],
+      -tx0 / tl0, 0, -tz0 / tl0, colA
+    );
+    const last = n - 1;
+    const tx1 = (p[last].x - p[last - 1].x), tz1 = (p[last].z - p[last - 1].z);
+    const tl1 = Math.hypot(tx1, tz1) || 1;
+    const sN = p[last].m !== undefined ? p[last].m : (scuffFn ? scuffFn(p[last].x, p[last].z) : 0.30);
+    const cLast = (colB && stripeLen > 0 && Math.floor(Math.max(0, runDist - 1e-4) / stripeLen) % 2 === 1) ? colB : colA;
+    pushQuad(
+      [right[last].x, yArr[last], right[last].z], [left[last].x, yArr[last], left[last].z],
+      [left[last].x, yArr[last] + height, left[last].z], [right[last].x, yArr[last] + height, right[last].z],
+      [[0, 0], [capW, 0], [capW, 1], [0, 1]], [sN, sN, sN, sN],
+      tx1 / tl1, 0, tz1 / tl1, cLast
+    );
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aScuff', new THREE.BufferAttribute(scuff, 1));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
+}
+
+// Continuous vertical catchfence ribbon along a barrier polyline.
+export function buildFenceRibbonGeo(pts, yBaseArr, yOff, height, closed = false) {
+  if (!pts || pts.length < 2) return null;
+  const n = pts.length;
+  const segCount = closed ? n : n - 1;
+  const pos = new Float32Array(segCount * 4 * 3);
+  const norm = new Float32Array(segCount * 4 * 3);
+  const uv = new Float32Array(segCount * 4 * 2);
+  const idx = new Uint32Array(segCount * 6);
+  let runDist = 0;
+  let vi = 0, ii = 0;
+
+  for (let i = 0; i < segCount; i++) {
+    const j = (i + 1) % n;
+    const p0 = pts[i], p1 = pts[j];
+    const dx = p1.x - p0.x, dz = p1.z - p0.z;
+    const segL = Math.hypot(dx, dz) || 1e-5;
+    const nx = -dz / segL, nz = dx / segL;
+    const y0b = yBaseArr[i] + yOff, y1b = yBaseArr[j] + yOff;
+    const y0t = y0b + height, y1t = y1b + height;
+    const u0 = runDist, u1 = runDist + segL;
+    runDist = u1;
+
+    const base = vi;
+    const verts = [
+      [p0.x, y0b, p0.z, u0, 0],
+      [p1.x, y1b, p1.z, u1, 0],
+      [p1.x, y1t, p1.z, u1, 1],
+      [p0.x, y0t, p0.z, u0, 1],
+    ];
+    for (let k = 0; k < 4; k++) {
+      pos[vi * 3] = verts[k][0]; pos[vi * 3 + 1] = verts[k][1]; pos[vi * 3 + 2] = verts[k][2];
+      norm[vi * 3] = nx; norm[vi * 3 + 1] = 0; norm[vi * 3 + 2] = nz;
+      uv[vi * 2] = verts[k][3]; uv[vi * 2 + 1] = verts[k][4];
+      vi++;
+    }
+    idx[ii++] = base; idx[ii++] = base + 1; idx[ii++] = base + 2;
+    idx[ii++] = base; idx[ii++] = base + 2; idx[ii++] = base + 3;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   return geo;
 }
@@ -590,17 +665,26 @@ export function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut,
   }
 
   const totalW = widthIn + widthOut;
-  const dFracs = [-widthIn, -widthIn + totalW * 0.28, -widthIn + totalW * 0.82, widthOut];
+  const cumLen = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    cumLen[i] = cumLen[i - 1] + Math.hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z);
+  }
+  const totalLen = cumLen[n - 1];
+  const taperLen = Math.min(totalLen * 0.30, Math.max(totalW * 2.8, (stripeLen || 1) * 1.4));
   const prof = new Array(n);
   for (let i = 0; i < n; i++) {
-    const taper = Math.min(1, Math.min(i, n - 1 - i) / 2.2);
-    const hHere = kerbH * (0.15 + 0.85 * taper);
+    const dEnd = Math.min(cumLen[i], totalLen - cumLen[i]);
+    const tLin = taperLen > 1e-4 ? Math.min(1, dEnd / taperLen) : 1;
+    const taper = tLin * tLin * (3 - 2 * tLin);
+    const wHere = totalW * (0.04 + 0.96 * taper);
+    const hHere = kerbH * taper;
     const rib = (i % 2 === 0) ? 1.0 : 0.86;
     const y0 = yArr[i];
-    const ys = [y0 + 0.0005, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.003];
+    const ys = [y0 + 0.0005, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.003 * taper];
+    const dRow = [-widthIn, -widthIn + wHere * 0.28, -widthIn + wHere * 0.82, -widthIn + wHere];
     const row = new Array(4);
     for (let k = 0; k < 4; k++) {
-      const d = dFracs[k] * miters[i];
+      const d = dRow[k] * miters[i];
       row[k] = [p[i].x + dirs[i].nx * d, ys[k], p[i].z + dirs[i].nz * d];
     }
     prof[i] = row;

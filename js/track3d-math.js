@@ -276,7 +276,7 @@ function segIntersect2D(a, b, c, d) {
 }
 
 // Trim local bowtie self-intersections and 180-degree spikes from offset polylines (walls, kerbs, road edges).
-export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 28) {
+export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 64) {
   if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
   let p = pts.map(q => (q.m !== undefined ? { x: q.x, z: q.z, m: q.m } : { x: q.x, z: q.z }));
   let y = ys ? [...ys] : null;
@@ -358,6 +358,66 @@ export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow =
     if (!changed) break;
   }
   return { pts: p, ys: y };
+}
+
+// Smooth sharp V-tips and acute corners along an unfolded polyline with a compact 3-point quadratic Bezier fillet.
+export function smoothAcuteCorners(pts, ys = null, closed = false, maxFillet = 1.4) {
+  if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
+  const n = pts.length;
+  const outPts = [];
+  const outYs = ys ? [] : null;
+  const pushPt = (pt, yVal) => {
+    outPts.push(pt);
+    if (outYs) outYs.push(yVal);
+  };
+  const makePt = (x, z, m) => (m !== undefined ? { x, z, m } : { x, z });
+
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) {
+      pushPt(pts[i], ys ? ys[i] : 0);
+      continue;
+    }
+    const a = pts[(i - 1 + n) % n];
+    const b = pts[i];
+    const c = pts[(i + 1) % n];
+    const v1x = b.x - a.x, v1z = b.z - a.z, l1 = Math.hypot(v1x, v1z);
+    const v2x = c.x - b.x, v2z = c.z - b.z, l2 = Math.hypot(v2x, v2z);
+    if (l1 < 1e-4 || l2 < 1e-4) {
+      pushPt(b, ys ? ys[i] : 0);
+      continue;
+    }
+    const d1x = v1x / l1, d1z = v1z / l1;
+    const d2x = v2x / l2, d2z = v2z / l2;
+    const cosA = d1x * d2x + d1z * d2z;
+    if (cosA >= 0.25) {
+      pushPt(b, ys ? ys[i] : 0);
+      continue;
+    }
+    const r = Math.min(maxFillet, 0.35 * l1, 0.35 * l2);
+    const p1x = b.x - d1x * r, p1z = b.z - d1z * r;
+    const p2x = b.x + d2x * r, p2z = b.z + d2z * r;
+    const f1 = r / l1, f2 = r / l2;
+    const yA = ys ? ys[(i - 1 + n) % n] : 0;
+    const yB = ys ? ys[i] : 0;
+    const yC = ys ? ys[(i + 1) % n] : 0;
+    const y1 = yB + (yA - yB) * f1;
+    const y2 = yB + (yC - yB) * f2;
+    const hasM = b.m !== undefined;
+    const mA = hasM ? (pts[(i - 1 + n) % n].m ?? b.m) : undefined;
+    const mC = hasM ? (pts[(i + 1) % n].m ?? b.m) : undefined;
+    const m1 = hasM ? b.m + (mA - b.m) * f1 : undefined;
+    const m2 = hasM ? b.m + (mC - b.m) * f2 : undefined;
+
+    for (let k = 0; k <= 2; k++) {
+      const t = k * 0.5, u = 1 - t;
+      const x = u * u * p1x + 2 * u * t * b.x + t * t * p2x;
+      const z = u * u * p1z + 2 * u * t * b.z + t * t * p2z;
+      const yVal = u * u * y1 + 2 * u * t * yB + t * t * y2;
+      const mVal = hasM ? (u * u * m1 + 2 * u * t * b.m + t * t * m2) : undefined;
+      pushPt(makePt(x, z, mVal), yVal);
+    }
+  }
+  return { pts: outPts, ys: outYs };
 }
 
 export function buildVisualTrackSamples(G, targetDs = 2.0) {

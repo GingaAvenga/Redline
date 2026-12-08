@@ -320,7 +320,8 @@ export function geo(t) {
 
   // pit lane geometry
   const halfSpan = Math.min(hw * 14, L * 0.18);
-  const blendLen = Math.min(hw * 8, L * 0.10);
+  const exitBlendLen = Math.min(hw * 8, L * 0.10);
+  const entryBlendLen = Math.min(L * 0.08, Math.max(hw * 8, Math.min(130, L * 0.025)));
   const laneD = pitSide * hw * 2.35;
   const halfW = hw * 0.62;
   const fastD = laneD - pitSide * halfW * 0.34;
@@ -331,16 +332,16 @@ export function geo(t) {
   for (let slot = 0; slot < 10; slot++) stalls.push(-boxSpan + (slot / 9) * (boxSpan * 2));
   const pit = {
     halfSpan,
-    blendLen,
+    blendLen: entryBlendLen,
     side: pitSide,
     laneD,
     fastD,
     boxD,
     halfW,
-    entryStartS: -(halfSpan + blendLen),
+    entryStartS: -(halfSpan + entryBlendLen),
     limitStartS: -halfSpan,
     limitEndS: halfSpan,
-    exitEndS: halfSpan + blendLen,
+    exitEndS: halfSpan + exitBlendLen,
     stalls,
   };
 

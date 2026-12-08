@@ -5,7 +5,7 @@ import { hash2 } from './render-env.js';
 import { clipPolylineByClearance, roundPolylineCorners } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildWallRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
+import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
 import { GRASS_SHELL_HEIGHT_M, addGrassShellMeshes, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
 
 export function buildOsmScenery(ctx) {
@@ -296,7 +296,7 @@ export function buildTrees(ctx, treeList, osmBuildingsBox) {
 }
 
 /* ---------- Monaco Port Hercule Quays, Pontoons & Luxury Superyachts ---------- */
-export function buildChaseScenery(ctx, osmBuildingsBox) {
+export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
   const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, isCamForeground } = ctx;
   const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
 
@@ -350,41 +350,76 @@ export function buildChaseScenery(ctx, osmBuildingsBox) {
     group.add(hillMesh);
   }
 
-  // 2. Catch-fencing posts + top rail above barriers
+  // 2. Continuous catch-fencing ribbons, posts, and non-overlapping sponsor boards along unfolded barriers
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
-  const wallThick = Math.max(0.035, 0.36 * scale);
-  const wallHalfThickM = 0.5 * wallThick / scale;
   const fenceH = Math.max(0.22, (isOval ? 2.4 : 2.1) * scale);
-  const fencePosts = [], fenceRails = [], boards = [], tireStacks = [];
-  const stepFence = Math.max(1, Math.floor(8 / Math.max(1, G.ds)));
-  const sides = isOval ? [-G.pitSide] : [-1, 1];
-  for (const side of sides) {
-    for (let i = 0; i < N; i += stepFence) {
-      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
-      if (isStreet && side === G.pitSide && profile.inPitCorridor(i * G.ds, G.pitSide, 6)) continue;
-      const vi = (i * vTrack.sub) % vTrack.N;
-      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
-      const dM = side * (dWall + wallHalfThickM);
-      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
-      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
-      if (clearance.asphaltClearance(wx, wy) <= 0.4 || clearance.pitClearance(wx, wy) <= 1.6) continue;
-      if (isCamForeground(wx, wy)) continue;
-      const w = toWorld(wx, wy);
-      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
-      const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]);
-      fencePosts.push({ x: w.x, y: yBase + wallH, z: w.z, yaw });
-      fenceRails.push({ x: w.x, y: yBase + wallH + fenceH * 0.55, z: w.z, yaw });
-
-      // Trackside sponsor / marshal boards every 3rd fence post on straights/approaches
-      if ((i / stepFence) % 3 === 0 && !isOval) {
-        const dBoard = side * (dWall + wallHalfThickM + 1.1);
-        const bx = vTrack.cx[vi] + vTrack.nx[vi] * dBoard;
-        const by = vTrack.cy[vi] + vTrack.ny[vi] * dBoard;
-        if (clearance.asphaltClearance(bx, by) > 1.5 && clearance.pitClearance(bx, by) > 2.2 && !overlapsBuilding(bx, by, 2) && !isCamForeground(bx, by)) {
-          const bw = toWorld(bx, by);
-          boards.push({ x: bw.x, y: yBase, z: bw.z, yaw, ci: (i + (side > 0 ? 1 : 0)) % 4 });
-        }
+  const fencePosts = [], fenceGeos = [], boards = [], tireStacks = [];
+  const postStepW = Math.max(0.5, 8.0 * scale);
+  const originW = toWorld(0, 0);
+  const toMeter = (wx, wz) => ({ x: (wx - originW.x) / scale, y: (wz - originW.z) / scale });
+  const isBoardClearOfBarriers = (bxW, bzW, runIdx, vertIdx) => {
+    const minD2 = (2.6 * scale) * (2.6 * scale);
+    for (let r = 0; r < barrierRuns.length; r++) {
+      const rPts = barrierRuns[r].pts;
+      for (let k = 0; k < rPts.length; k++) {
+        if (r === runIdx && Math.abs(k - vertIdx) <= 4) continue;
+        const dx = rPts[k].x - bxW, dz = rPts[k].z - bzW;
+        if (dx * dx + dz * dz < minD2) return false;
       }
+    }
+    return true;
+  };
+
+  for (let rIdx = 0; rIdx < barrierRuns.length; rIdx++) {
+    const run = barrierRuns[rIdx];
+    const pts = run.pts, ys = run.ys;
+    if (!pts || pts.length < 2) continue;
+    const fg = buildFenceRibbonGeo(pts, ys, wallH, fenceH * 0.78, run.closed);
+    if (fg) fenceGeos.push(fg);
+
+    const n = pts.length;
+    const segCount = run.closed ? n : n - 1;
+    let nextPostDist = 0;
+    let runDist = 0;
+    let postIdx = 0;
+    for (let i = 0; i < segCount; i++) {
+      const j = (i + 1) % n;
+      const p0 = pts[i], p1 = pts[j];
+      const dx = p1.x - p0.x, dz = p1.z - p0.z;
+      const segL = Math.hypot(dx, dz);
+      if (segL < 1e-5) continue;
+      const tx = dx / segL, tz = dz / segL;
+      const yaw = Math.atan2(-tx, tz);
+      while (nextPostDist <= runDist + segL + 1e-6) {
+        const f = Math.max(0, Math.min(1, (nextPostDist - runDist) / segL));
+        const px = p0.x + dx * f, pz = p0.z + dz * f;
+        const py = ys[i] + (ys[j] - ys[i]) * f;
+        fencePosts.push({ x: px, y: py + wallH, z: pz, yaw });
+        if ((postIdx % 3) === 0 && !isOval) {
+          const prevPt = pts[(i - 1 + n) % n], nextPt = pts[(j + 1) % n];
+          const pvx = p0.x - prevPt.x, pvz = p0.z - prevPt.z;
+          const nvx = nextPt.x - p1.x, nvz = nextPt.z - p1.z;
+          const pl = Math.hypot(pvx, pvz) || 1, nl = Math.hypot(nvx, nvz) || 1;
+          const dot = (pvx * tx + pvz * tz) / pl;
+          const dot2 = (tx * nvx + tz * nvz) / nl;
+          if (dot > 0.96 && dot2 > 0.96) {
+            const nxW = -tz * run.side, nzW = tx * run.side;
+            const bxW = px + nxW * (1.15 * scale), bzW = pz + nzW * (1.15 * scale);
+            const bm = toMeter(bxW, bzW);
+            if (
+              clearance.asphaltClearance(bm.x, bm.y) > 1.5 &&
+              clearance.pitClearance(bm.x, bm.y) > 2.2 &&
+              !overlapsBuilding(bm.x, bm.y, 2) &&
+              isBoardClearOfBarriers(bxW, bzW, rIdx, i)
+            ) {
+              boards.push({ x: bxW, y: py, z: bzW, yaw, ci: (postIdx + (run.side > 0 ? 1 : 0)) % 4 });
+            }
+          }
+        }
+        postIdx++;
+        nextPostDist += postStepW;
+      }
+      runDist += segL;
     }
   }
 
@@ -438,16 +473,19 @@ export function buildChaseScenery(ctx, osmBuildingsBox) {
     }
     group.add(postInst);
 
-    const railLen = Math.max(0.5, 8.2 * scale);
-    const railGeo = new THREE.BoxGeometry(0.02 * scale, fenceH * 0.72, railLen);
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x6f7985, roughness: 0.65, metalness: 0.45, transparent: true, opacity: 0.34, depthWrite: false });
-    const railInst = new THREE.InstancedMesh(railGeo, railMat, fenceRails.length);
-    for (let i = 0; i < fenceRails.length; i++) {
-      const p = fenceRails[i];
-      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
-      railInst.setMatrixAt(i, dummy.matrix);
+    if (fenceGeos.length) {
+      const mergedFence = mergeGeos(fenceGeos);
+      if (mergedFence) {
+        const fenceMat = new THREE.MeshStandardMaterial({
+          color: 0x6f7985, roughness: 0.65, metalness: 0.45,
+          transparent: true, opacity: 0.34, depthWrite: false, side: THREE.DoubleSide,
+        });
+        const fenceMesh = new THREE.Mesh(mergedFence, fenceMat);
+        fenceMesh.userData.catchFence = true;
+        ctx.markOccluder(fenceMesh);
+        group.add(fenceMesh);
+      }
     }
-    group.add(railInst);
   }
 
   if (boards.length) {

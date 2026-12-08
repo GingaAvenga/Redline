@@ -2,8 +2,8 @@
 // asphalt/runoff wear, modular concrete barriers, ridged kerbs, and faceted distant hills.
 import * as THREE from 'three';
 
-export const GRASS_SHELL_LAYERS = 7; // 7 stacked shell layers above base layer (8 meshes total)
-export const GRASS_SHELL_HEIGHT_M = 0.12; // ~12cm real turf height (within 0.08-0.14 range)
+export const GRASS_SHELL_LAYERS = 11; // 11 stacked shell layers above base layer (12 meshes total)
+export const GRASS_SHELL_HEIGHT_M = 0.22; // ~22cm tall shaggy turf
 
 // Shared fast 2D world-space hash, value noise, and 2-octave fBm (zero texture memory, zero UV tiling).
 export const WORLD_NOISE_GLSL = /* glsl */ `
@@ -67,7 +67,6 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
     shader.uniforms.uGrassCam = sharedUniforms.uGrassCam;
     shader.uniforms.uShellHeight = { value: shellHeight };
     shader.uniforms.uShellTotalH = { value: shellTotalH };
-    shader.uniforms.uDensityBias = { value: 0.90 };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -94,13 +93,13 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         float gDistM = uGrassCam.z > 0.5
           ? max(uGrassCam.w, length(grassWp0.xz - uGrassCam.xy) * uInvScale)
           : distance(cameraPosition, grassWp0) * uInvScale;
-        float gDistFade = 1.0 - smoothstep(50.0, 70.0, gDistM);
+        float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
         float gMacroV = rlFbm2(grassMeter0 * 0.14);
-        float gHeightVar = mix(0.78, 1.22, gMacroV);
+        float gHeightVar = mix(0.72, 1.28, gMacroV);
         ${isBase ? '' : `
         float gLift = uShellHeight * uShellTotalH * gHeightVar * gEdge * gDistFade;
         transformed.y += gLift;
-        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * 0.02 * uScale * gEdge * gDistFade;
+        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gEdge * gDistFade;
         transformed.x += gSway;
         transformed.z += gSway * 0.6;
         `}
@@ -115,7 +114,6 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         `#include <common>
         uniform float uInvScale;
         uniform float uShellHeight;
-        uniform float uDensityBias;
         varying vec3 vGrassWorldPos;
         varying float vGrassDistFade;
         varying float vGrassEdgeTaper;
@@ -125,14 +123,21 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         '#include <clipping_planes_fragment>',
         `vec2 gMeter = vGrassWorldPos.xz * uInvScale;
         float gMacro = rlFbm2(gMeter * 0.14);
+        float gClump = rlFbm2(gMeter * 0.85 + vec2(5.2, 11.8));
         ${isBase ? '' : `
         if (vGrassDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;
-        // High-frequency ~3cm blade scale noise with layered sub-tuft grain
-        vec2 gBladeUv = gMeter / 0.032;
-        float gBlade = rlNoise2(gBladeUv) * 0.62 + rlNoise2(gBladeUv * 2.17 + vec2(11.3, 27.9)) * 0.38;
-        float gLocalHeight = clamp(mix(0.78, 1.20, gMacro) * vGrassEdgeTaper * vGrassDistFade, 0.01, 1.25);
-        float gThresh = (uShellHeight * uDensityBias) / gLocalHeight;
-        if (gBlade < gThresh) discard;
+        // Domain-warped, two-angle rotated organic tuft noise (no axis-aligned grid lines)
+        vec2 gWarp = vec2(
+          rlNoise2(gMeter * 0.90 + vec2(3.1, 7.4)),
+          rlNoise2(gMeter * 0.90 + vec2(19.7, 11.2))
+        ) - 0.5;
+        vec2 gPos = gMeter + gWarp * 0.18 - gWarp * (0.05 * uShellHeight * uShellHeight);
+        vec2 gRot1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos / 0.072);
+        vec2 gRot2 = mat2(0.4848, -0.8746, 0.8746, 0.4848) * (gPos / 0.041) + vec2(13.7, 29.3);
+        float gTuft = smoothstep(0.16, 0.90, rlNoise2(gRot1) * 0.62 + rlNoise2(gRot2) * 0.38);
+        float gLocalHeight = clamp(mix(0.68, 1.28, gMacro * 0.60 + gClump * 0.40) * vGrassEdgeTaper * vGrassDistFade, 0.01, 1.32);
+        float gThresh = (pow(uShellHeight, 0.80) * 0.92) / gLocalHeight;
+        if (gTuft < gThresh) discard;
         `}
         #include <clipping_planes_fragment>`
       )
@@ -144,9 +149,13 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 gCool = vec3(0.84, 0.94, 0.86);
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
-          ? 'mix(0.92, mix(0.55, 1.0, uShellHeight), vGrassDistFade * vGrassEdgeTaper)'
-          : 'mix(0.55, 1.0, uShellHeight)'};
-        diffuseColor.rgb *= gAo;`
+          ? 'mix(0.92, 0.40, vGrassDistFade * vGrassEdgeTaper)'
+          : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
+        diffuseColor.rgb *= gAo;
+        ${isBase ? '' : `
+        vec3 gTipTint = mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25));
+        diffuseColor.rgb *= gTipTint * mix(0.92, 1.08, gClump);
+        `}`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -178,7 +187,7 @@ export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, sh
     const shellMesh = new THREE.Mesh(geometry, shellMat);
     shellMesh.receiveShadow = true;
     shellMesh.castShadow = false;
-    shellMesh.renderOrder = baseRenderOrder + (GRASS_SHELL_LAYERS - i) * 0.04;
+    shellMesh.renderOrder = baseRenderOrder + (GRASS_SHELL_LAYERS - i) * 0.025;
     shellMesh.userData.grassLayer = i;
     group.add(shellMesh);
     meshes.push(shellMesh);
@@ -193,7 +202,7 @@ export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, sh
   const baseMesh = new THREE.Mesh(geometry, baseMat);
   baseMesh.receiveShadow = true;
   baseMesh.castShadow = false;
-  baseMesh.renderOrder = baseRenderOrder + GRASS_SHELL_LAYERS * 0.04 + 0.02;
+  baseMesh.renderOrder = baseRenderOrder + GRASS_SHELL_LAYERS * 0.025 + 0.015;
   baseMesh.userData.grassLayer = 0;
   group.add(baseMesh);
   meshes.push(baseMesh);

@@ -322,7 +322,7 @@ function compileMaterialHook(mat, label) {
 
 installMockDocument();
 const THREE_MOCK = createThreeMock();
-const { models3d, shaders3d } = loadTrackModules(THREE_MOCK);
+const { models3d, shaders3d, geo3d } = loadTrackModules(THREE_MOCK);
 
 // Test across all 18 real circuits (road, street, oval, kart, and Suzuka bridge)
 const TEST_IDS = Object.keys(TRACKS);
@@ -348,6 +348,7 @@ for (const id of TEST_IDS) {
   let asphaltMesh = null;
   let barrierMeshes = [];
   let kerbMeshes = [];
+  let fenceMeshes = [];
 
   for (const m of meshes) {
     // Verify finite positions on every generated geometry
@@ -376,6 +377,7 @@ for (const id of TEST_IDS) {
     if (key === 'redline-asphalt-v1') asphaltMesh = m;
     if (key === 'redline-barrier-v1') barrierMeshes.push(m);
     if (key === 'redline-kerb-v1') kerbMeshes.push(m);
+    if (m.userData.catchFence) fenceMeshes.push(m);
 
     // Compile every shader hook & verify required attributes exist on the geometry
     if (typeof mat.onBeforeCompile === 'function') {
@@ -398,9 +400,9 @@ for (const id of TEST_IDS) {
     }
   }
 
-  // 1. Grass shell invariants: 7 shells above base = 8 layers per grass mesh, and NEVER on hills/gravel/asphalt
-  assert.ok(shaders3d.GRASS_SHELL_LAYERS >= 6 && shaders3d.GRASS_SHELL_LAYERS <= 8, 'shell count must be 6-8');
-  assert.ok(shaders3d.GRASS_SHELL_HEIGHT_M >= 0.08 && shaders3d.GRASS_SHELL_HEIGHT_M <= 0.14, 'shell height must be 0.08-0.14');
+  // 1. Grass shell invariants: 11 shells above base = 12 layers per grass mesh, and NEVER on hills/gravel/asphalt
+  assert.ok(shaders3d.GRASS_SHELL_LAYERS >= 8 && shaders3d.GRASS_SHELL_LAYERS <= 14, 'shell count must be 8-14');
+  assert.ok(shaders3d.GRASS_SHELL_HEIGHT_M >= 0.16 && shaders3d.GRASS_SHELL_HEIGHT_M <= 0.28, 'shell height must be 0.16-0.28');
   assert.ok(grassLayerCounts.size > 0, `${id}: expected at least one shell-textured grass surface`);
   for (const [, count] of grassLayerCounts) {
     assert.equal(count, shaders3d.GRASS_SHELL_LAYERS + 1, `${id}: each grass mesh must have base + ${shaders3d.GRASS_SHELL_LAYERS} shells`);
@@ -411,9 +413,9 @@ for (const id of TEST_IDS) {
   assert.ok(shellMeshes.length > 0, `${id}: expected upper grass shell meshes`);
   const sampleShellShader = compileMaterialHook(shellMeshes[0].material, `${id}:grass-shell`);
   assert.ok(sampleShellShader.uniforms.uShellHeight.value > 0 && sampleShellShader.uniforms.uShellHeight.value <= 1.0);
-  assert.ok(sampleShellShader.fragmentShader.includes('if (gBlade < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
-  assert.ok(sampleShellShader.fragmentShader.includes('mix(0.55, 1.0, uShellHeight)'), 'upper shell must apply fake AO darkening');
-  assert.ok(sampleShellShader.vertexShader.includes('smoothstep(50.0, 70.0, gDistM)'), 'upper shell must fade/collapse beyond 50-70m');
+  assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
+  assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
+  assert.ok(sampleShellShader.vertexShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m');
   assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
 
   // Verify trackObj.update updates uTime and uGrassCam in both ground and iso modes
@@ -475,6 +477,9 @@ for (const id of TEST_IDS) {
     assert.ok(bShader.fragmentShader.includes('mix(0.85, 0.95, wBlotch)'), 'barrier roughness must vary 0.85-0.95 with blotchy noise');
   }
 
+  // 4b. Continuous catchfence ribbon mesh
+  assert.equal(fenceMeshes.length, 1, `${id}: expected a single continuous catchfence mesh`);
+
   // 5. Red & white curbs (non-oval tracks)
   if (T.type !== 'oval') {
     assert.ok(kerbMeshes.length > 0, `${id}: expected enhanced kerb mesh`);
@@ -499,6 +504,22 @@ for (const id of TEST_IDS) {
   assert.ok(hShader.fragmentShader.includes('mix(0.92, 0.99,'), 'hills must apply low-frequency matte roughness variation');
 
   sceneObj.dispose();
+}
+
+// Verify kerb end width and height taper smoothly at both ends
+{
+  const kPts = Array.from({ length: 16 }, (_, i) => ({ x: i * 1.5, z: 0 }));
+  const cA = new THREE_MOCK.Color(0xd93832), cB = new THREE_MOCK.Color(0xf4f5f7);
+  const kGeo = geo3d.buildKerbRibbonGeo(kPts, () => 0, 1, 0.08, 0.2, 1.0, cA, cB, 2.0);
+  const pos = kGeo.getAttribute('position').array;
+  const widthAtSeg = segIdx => {
+    const base = segIdx * 12;
+    const inX = pos[base * 3], inZ = pos[base * 3 + 2];
+    const outX = pos[(base + 9) * 3], outZ = pos[(base + 9) * 3 + 2];
+    return Math.hypot(outX - inX, outZ - inZ);
+  };
+  assert.ok(widthAtSeg(0) < widthAtSeg(7) * 0.5, 'kerb start width must taper down smoothly');
+  assert.ok(widthAtSeg(14) < widthAtSeg(7) * 0.85, 'kerb end width must taper down smoothly');
 }
 
 console.log(`shaders3d-test: all assertions passed across ${TEST_IDS.length} circuits`);
