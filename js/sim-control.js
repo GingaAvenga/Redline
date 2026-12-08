@@ -86,7 +86,7 @@ export function pitLane(R, c, h, rng, ev) {
   const G = R.G;
   // Physical pit lane state machine
   const sRel = sRelOf(G, c.s);
-  if (R.pits && c.pitState === 'none' && !c.pitReq && sRel >= G.pit.entryStartS - 160 && sRel < G.pit.entryStartS) {
+  if (R.pits && c.pitState === 'none' && !c.pitReq && sRel >= G.pit.entryStartS - 240 && sRel < G.pit.entryStartS) {
     if (evalPitWant(R, c)) {
       c.twoStop = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : (R.laps - Math.floor(c.p)) < R.laps * .4 && rng() < .5));
       c.pitReq = true;

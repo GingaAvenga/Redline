@@ -2,6 +2,7 @@
 // speed-of-sound propagation delay, 2.5D ray occlusion, 1st-order wall reflections, and venue reverb zoning.
 // Zero DOM / zero Web Audio dependencies so it runs in Node tests and the standalone bundler.
 import { pose } from './geometry.js';
+import { inPoly as inPolyRings } from './render-env.js';
 
 export const SPEED_OF_SOUND = 343;
 
@@ -164,25 +165,9 @@ function addPolyToGrid(grid, poly, cellSize) {
   }
 }
 
-function inRing(x, y, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], yi = ring[i][1];
-    const xj = ring[j][0], yj = ring[j][1];
-    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
 function inPoly(x, y, poly) {
   if (x < poly.bbox.minX || x > poly.bbox.maxX || y < poly.bbox.minY || y > poly.bbox.maxY) return false;
-  if (!inRing(x, y, poly.outer)) return false;
-  if (poly.holes) {
-    for (let i = 0; i < poly.holes.length; i++) {
-      if (inRing(x, y, poly.holes[i])) return false;
-    }
-  }
-  return true;
+  return inPolyRings(x, y, poly.outer, poly.holes);
 }
 
 function bboxOfRing(ring) {

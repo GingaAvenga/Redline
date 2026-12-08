@@ -64,7 +64,8 @@ if (DEV) {
   if (qTier && TIER[qTier]) { if (!S.unlocked.includes(qTier)) S.unlocked.push(qTier); S.tier = qTier; }
 }
 S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
+let debugSession = false;
+const save = () => { if (debugSession) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
 
 /* ---------- derived ---------- */
 const tier = () => TIER[S.tier];
@@ -767,6 +768,7 @@ function updateTelHud() {
   const speedRaw = Number(qp.get('speed'));
   const speedParam = Number.isFinite(speedRaw) && speedRaw > 0 ? Math.max(1, Math.min(10, speedRaw)) : undefined;
   if (qp.get('autostart') === '1') {
+    debugSession = true;
     const tId = tierParam && TIER[tierParam] ? tierParam : S.tier;
     const trId = trackParam && TRACKS[trackParam] ? trackParam : undefined;
     window.__redlineDebug.startTestRace(tId, trId, { telemetry: telemetryEnabled(), speed: speedParam });

@@ -276,9 +276,9 @@ function segIntersect2D(a, b, c, d) {
 }
 
 // Trim local bowtie self-intersections and 180-degree spikes from offset polylines (walls, kerbs, road edges).
-export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 28) {
+export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow = 64) {
   if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
-  let p = pts.map(q => ({ x: q.x, z: q.z }));
+  let p = pts.map(q => (q.m !== undefined ? { x: q.x, z: q.z, m: q.m } : { x: q.x, z: q.z }));
   let y = ys ? [...ys] : null;
 
   for (let pass = 0; pass < 4; pass++) {
@@ -299,15 +299,17 @@ export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow =
         const hit = segIntersect2D(p[i], p[iNext], p[j], p[jNext]);
         if (!hit) continue;
         const yHit = y ? y[i] + (y[iNext] - y[i]) * hit.t : 0;
+        const mHit = (p[i].m !== undefined && p[iNext].m !== undefined) ? p[i].m + (p[iNext].m - p[i].m) * hit.t : undefined;
+        const hitPt = mHit !== undefined ? { x: hit.x, z: hit.z, m: mHit } : { x: hit.x, z: hit.z };
         const np = [], ny = y ? [] : null;
         if (!closed || i < j) {
           for (let k = 0; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
-          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          np.push(hitPt); if (ny) ny.push(yHit);
           for (let k = j + 1; k < n; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
         } else {
           // Wrap-around loop [i+1 .. n-1, 0 .. j] trimmed; keep [jNext .. i] + hit
           for (let k = jNext; k <= i; k++) { np.push(p[k]); if (ny) ny.push(y[k]); }
-          np.push({ x: hit.x, z: hit.z }); if (ny) ny.push(yHit);
+          np.push(hitPt); if (ny) ny.push(yHit);
         }
         p = np; y = ny;
         changed = true; trimmed = true;
@@ -356,6 +358,66 @@ export function unfoldOffsetPolyline(pts, ys = null, closed = false, maxWindow =
     if (!changed) break;
   }
   return { pts: p, ys: y };
+}
+
+// Smooth sharp V-tips and acute corners along an unfolded polyline with a compact 3-point quadratic Bezier fillet.
+export function smoothAcuteCorners(pts, ys = null, closed = false, maxFillet = 1.4) {
+  if (!pts || pts.length < 3) return { pts: pts ? [...pts] : [], ys: ys ? [...ys] : null };
+  const n = pts.length;
+  const outPts = [];
+  const outYs = ys ? [] : null;
+  const pushPt = (pt, yVal) => {
+    outPts.push(pt);
+    if (outYs) outYs.push(yVal);
+  };
+  const makePt = (x, z, m) => (m !== undefined ? { x, z, m } : { x, z });
+
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) {
+      pushPt(pts[i], ys ? ys[i] : 0);
+      continue;
+    }
+    const a = pts[(i - 1 + n) % n];
+    const b = pts[i];
+    const c = pts[(i + 1) % n];
+    const v1x = b.x - a.x, v1z = b.z - a.z, l1 = Math.hypot(v1x, v1z);
+    const v2x = c.x - b.x, v2z = c.z - b.z, l2 = Math.hypot(v2x, v2z);
+    if (l1 < 1e-4 || l2 < 1e-4) {
+      pushPt(b, ys ? ys[i] : 0);
+      continue;
+    }
+    const d1x = v1x / l1, d1z = v1z / l1;
+    const d2x = v2x / l2, d2z = v2z / l2;
+    const cosA = d1x * d2x + d1z * d2z;
+    if (cosA >= 0.25) {
+      pushPt(b, ys ? ys[i] : 0);
+      continue;
+    }
+    const r = Math.min(maxFillet, 0.35 * l1, 0.35 * l2);
+    const p1x = b.x - d1x * r, p1z = b.z - d1z * r;
+    const p2x = b.x + d2x * r, p2z = b.z + d2z * r;
+    const f1 = r / l1, f2 = r / l2;
+    const yA = ys ? ys[(i - 1 + n) % n] : 0;
+    const yB = ys ? ys[i] : 0;
+    const yC = ys ? ys[(i + 1) % n] : 0;
+    const y1 = yB + (yA - yB) * f1;
+    const y2 = yB + (yC - yB) * f2;
+    const hasM = b.m !== undefined;
+    const mA = hasM ? (pts[(i - 1 + n) % n].m ?? b.m) : undefined;
+    const mC = hasM ? (pts[(i + 1) % n].m ?? b.m) : undefined;
+    const m1 = hasM ? b.m + (mA - b.m) * f1 : undefined;
+    const m2 = hasM ? b.m + (mC - b.m) * f2 : undefined;
+
+    for (let k = 0; k <= 2; k++) {
+      const t = k * 0.5, u = 1 - t;
+      const x = u * u * p1x + 2 * u * t * b.x + t * t * p2x;
+      const z = u * u * p1z + 2 * u * t * b.z + t * t * p2z;
+      const yVal = u * u * y1 + 2 * u * t * yB + t * t * y2;
+      const mVal = hasM ? (u * u * m1 + 2 * u * t * b.m + t * t * m2) : undefined;
+      pushPt(makePt(x, z, mVal), yVal);
+    }
+  }
+  return { pts: outPts, ys: outYs };
 }
 
 export function buildVisualTrackSamples(G, targetDs = 2.0) {
@@ -439,7 +501,7 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-export const SHADOW_TIERS = [10, 18, 36, 72, 136];
+const SHADOW_TIERS = [10, 18, 36, 72, 136];
 
 export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048, targetY = 0) {
   const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;
@@ -549,4 +611,152 @@ export function evalWheelFx(fz, mass, locked, spinning, slipP, prevSlipT, dt) {
     return { slipT, mark: slipP > pMarkThresh, smokeRate: 10 + 24 * slipInt, smokeScale: 0.12 + 0.08 * slipInt, smokeAlpha: 0.45 + 0.15 * slipInt, color: 0xebedf0 };
   }
   return { slipT, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
+}
+
+export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, isOval, isStreet, overlapsBuilding }) {
+  if (isOval) return [];
+  const VN = vTrack.N;
+  const wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
+  const bW = Math.max(0.35, 3.6 * scale);
+  const bT = Math.max(0.03, 0.14 * scale);
+  const boardHalfThickM = 0.5 * bT / scale;
+  const panelStepM = bW / scale;
+  const gapM = 22;
+  const pitPad = isStreet ? 6 : 10;
+
+  const brakeBoards = [];
+  if (isStreet && art?.brakeZones) {
+    for (const bz of art.brakeZones) {
+      for (const b of bz.boards || []) brakeBoards.push({ s: b.s, side: b.side });
+    }
+  }
+
+  const out = [];
+  for (const side of [-1, 1]) {
+    const fx = new Float64Array(VN);
+    const fy = new Float64Array(VN);
+    const dWalls = new Float64Array(VN);
+    for (let vi = 0; vi < VN; vi++) {
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      dWalls[vi] = dWall;
+      fx[vi] = vTrack.cx[vi] + vTrack.nx[vi] * side * dWall;
+      fy[vi] = vTrack.cy[vi] + vTrack.ny[vi] * side * dWall;
+    }
+
+    const cumArc = new Float64Array(VN + 1);
+    for (let vi = 0; vi < VN; vi++) {
+      const vj = (vi + 1) % VN;
+      cumArc[vi + 1] = cumArc[vi] + Math.hypot(fx[vj] - fx[vi], fy[vj] - fy[vi]);
+    }
+    const totalArc = cumArc[VN];
+    if (totalArc < panelStepM * 2) continue;
+
+    const sampleWallAt = (arc) => {
+      const a = ((arc % totalArc) + totalArc) % totalArc;
+      let lo = 0, hi = VN - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (cumArc[mid] <= a) lo = mid;
+        else hi = mid - 1;
+      }
+      const k = lo;
+      const kNext = (k + 1) % VN;
+      const segLen = cumArc[k + 1] - cumArc[k];
+      const t = segLen > 1e-6 ? (a - cumArc[k]) / segLen : 0;
+
+      const dWall = dWalls[k] + (dWalls[kNext] - dWalls[k]) * t;
+      const cx = vTrack.cx[k] + (vTrack.cx[kNext] - vTrack.cx[k]) * t;
+      const cy = vTrack.cy[k] + (vTrack.cy[kNext] - vTrack.cy[k]) * t;
+      let nx = vTrack.nx[k] + (vTrack.nx[kNext] - vTrack.nx[k]) * t;
+      let ny = vTrack.ny[k] + (vTrack.ny[kNext] - vTrack.ny[k]) * t;
+      const nl = Math.hypot(nx, ny) || 1;
+      nx /= nl;
+      ny /= nl;
+      const cn = (vTrack.cn[k] || 0) + ((vTrack.cn[kNext] || 0) - (vTrack.cn[k] || 0)) * t;
+      const sNext = k === VN - 1 ? G.L : vTrack.s[kNext];
+      const s = vTrack.s[k] + (sNext - vTrack.s[k]) * t;
+      const sNorm = ((s % G.L) + G.L) % G.L;
+      const i = Math.floor(sNorm / G.ds) % G.N;
+
+      const dWallMid = side * (dWall + wallHalfThickM);
+      const dFace = side * dWall;
+      const dBoard = side * (dWall - boardHalfThickM - 0.02);
+      return {
+        wx: cx + nx * dWallMid,
+        wy: cy + ny * dWallMid,
+        fx: cx + nx * dFace,
+        fy: cy + ny * dFace,
+        bx: cx + nx * dBoard,
+        by: cy + ny * dBoard,
+        cn,
+        s: sNorm,
+        i,
+        yBase: profile.surfaceYAt(sNorm, side * G.hw),
+      };
+    };
+
+    const sampleValidPanel = (arc) => {
+      const p = sampleWallAt(arc);
+      const pPrev = sampleWallAt(arc - panelStepM * 0.5);
+      const pNext = sampleWallAt(arc + panelStepM * 0.5);
+      const tx = pNext.fx - pPrev.fx;
+      const ty = pNext.fy - pPrev.fy;
+      if (Math.hypot(tx, ty) < panelStepM * 0.5) return null;
+      if (Math.max(p.cn, G.cn[p.i] || 0) >= 0.30) return null;
+      if (profile.inPitCorridor(p.s, side, pitPad)) return null;
+      if (!isStreet && G.wallFromOsm && (G.wallFromOsm[p.i] & (side > 0 ? 1 : 2))) return null;
+      if (clearance.pitClearance(p.wx, p.wy) <= 1.4 || clearance.asphaltClearance(p.wx, p.wy) <= 0.25) return null;
+      if (
+        clearance.asphaltClearance(p.bx, p.by) <= 0.5 ||
+        clearance.otherTrackClearance(p.bx, p.by, p.i) <= 1.5 ||
+        clearance.pitClearance(p.bx, p.by) <= 2.0 ||
+        overlapsBuilding(p.bx, p.by, 1.5)
+      ) return null;
+      if (isStreet) {
+        const minBrakeGap = panelStepM * 0.5 + 2.2;
+        for (const bb of brakeBoards) {
+          if (bb.side !== side) continue;
+          let ds = Math.abs(p.s - bb.s);
+          if (ds > G.L * 0.5) ds = G.L - ds;
+          if (ds < minBrakeGap) return null;
+        }
+      }
+      return {
+        mx: p.bx,
+        my: p.by,
+        yBase: p.yBase,
+        yaw: Math.atan2(tx, ty),
+        side,
+        s: p.s,
+        i: p.i,
+      };
+    };
+
+    let a = 0;
+    let runIdx = 0;
+    let firstRunStartA = -1;
+    while (a < totalArc) {
+      const maxPanels = (runIdx % 2 === 0) ? 4 : 3;
+      const cand = [];
+      for (let k = 0; k < maxPanels; k++) {
+        const centerA = a + k * panelStepM;
+        if (centerA >= totalArc) break;
+        if (firstRunStartA >= 0 && centerA + panelStepM * 0.5 > firstRunStartA + totalArc - gapM) break;
+        const panel = sampleValidPanel(centerA);
+        if (!panel) break;
+        cand.push(panel);
+      }
+      if (cand.length >= 2) {
+        const ci = runIdx % 3;
+        for (const p of cand) out.push({ ...p, ci, runIdx });
+        if (firstRunStartA < 0) firstRunStartA = a;
+        runIdx++;
+        a += cand.length * panelStepM + gapM;
+      } else {
+        a += cand.length === 1 ? panelStepM : 2.0;
+      }
+    }
+  }
+  return out;
 }

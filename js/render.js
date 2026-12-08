@@ -1092,7 +1092,6 @@ export function makeView(cv) {
     if (R?.L) lastCarL = R.L;
     fxSys.tickShakeFlash(dt, calm);
 
-    if (trackObj && trackObj.update) trackObj.update(fxT);
     // Sync 3D gantry start lights with HUD start lights when counting down
     if (trackObj && trackObj.setStartLights && ovLights) {
       const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
@@ -1109,6 +1108,7 @@ export function makeView(cv) {
 
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    if (trackObj && trackObj.update) trackObj.update(fxT, { mode: camMode, targetX, targetZ, halfH });
     syncVehicles(R, kind, carL, useDotAssist, dt);
     fxSys.update(R, dt);
 

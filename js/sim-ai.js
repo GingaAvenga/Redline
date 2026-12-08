@@ -339,8 +339,17 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   }
   if (c.pitReq && c.pitState === 'none') {
     const sRel = sRelOf(G, c.s);
-    if (sRel >= G.pit.entryStartS - 160 && sRel < G.pit.entryStartS) {
-      const pitEntryV = (R.carKind === 'kart' ? 16.7 : 22.2) * 1.15;
+    const approachWin = Math.max(160, c.v * 3.5);
+    if (sRel >= G.pit.entryStartS - approachWin && sRel < G.pit.entryStartS) {
+      const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
+      const entryLen = Math.max(0, G.pit.limitStartS - G.pit.entryStartS);
+      const aEntryPlan = Math.min((R.veh.maxBrakeG || 1.8) * 9.81 * 0.52, 11.0);
+      const chuteCapV = Math.sqrt(pitLimit * pitLimit + 2 * aEntryPlan * Math.max(0, entryLen - 16));
+      const latShift = Math.abs((G.pit.fastD ?? G.pit.laneD) - G.pit.side * G.hw * 0.72);
+      const blendEff = Math.max(10, entryLen * 0.84);
+      const kEntry = 0.5 * latShift * (Math.PI / blendEff) * (Math.PI / blendEff);
+      const vLatMax = Math.sqrt(0.45 * (R.veh.mu0 || 1.5) * muPlan * 9.81 / Math.max(1e-4, kEntry));
+      const pitEntryV = Math.max(pitLimit * 1.15, Math.min(pitLimit * 2.15, chuteCapV, vLatMax));
       const distEntry = G.pit.entryStartS - sRel;
       const aPit = Math.max(3, Math.min(aMech, (R.veh.mu0 || 1.5) * muPlan * 9.81 * 0.80) * brkMargin);
       vd = Math.min(vd, Math.sqrt(pitEntryV * pitEntryV + 2 * aPit * 0.75 * Math.max(0, distEntry)));
@@ -575,7 +584,8 @@ export function steerControl(R, c) {
       const edgeD = G.pit.side * G.hw * 0.72;
       const blendEnd = G.pit.limitStartS - Math.min(10, G.pit.blendLen * 0.16);
       const u = clamp((sRelLook - G.pit.entryStartS) / Math.max(1, blendEnd - G.pit.entryStartS), 0, 1);
-      const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const uEff = Math.pow(u, 0.78);
+      const b = 0.5 - 0.5 * Math.cos(Math.PI * uEff);
       pitTgtD = edgeD + (laneTgtD - edgeD) * b;
     } else if (c.pitState === 'lane') {
       pitTgtD = laneTgtD;
@@ -703,7 +713,7 @@ export function recover(R, c, act, vd, rng, ev) {
 
 
 // Unified spatial awareness: gaze lookahead, left/right mirrors, blind spots, and wall/kerb margins.
-export function perceive(R, c, act, lim) {
+function perceive(R, c, act, lim) {
   const G = R.G;
   const cnNow = G.cn[c.segIdx];
   const skill = c.drv?.skill ?? 0.6;
@@ -1026,7 +1036,8 @@ export function think(R, c, act, rng, lim) {
 
   if (c.pitReq && c.pitState === 'none') {
     const sRel = sRelOf(G, c.s);
-    if (sRel >= G.pit.entryStartS - 160 && sRel < G.pit.entryStartS) {
+    const approachWin = Math.max(160, c.v * 3.5);
+    if (sRel >= G.pit.entryStartS - approachWin && sRel < G.pit.entryStartS) {
       wantD = G.pit.side * G.hw * (R.oval ? 0.90 : 0.72);
     }
   }

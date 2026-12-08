@@ -320,7 +320,8 @@ export function geo(t) {
 
   // pit lane geometry
   const halfSpan = Math.min(hw * 14, L * 0.18);
-  const blendLen = Math.min(hw * 8, L * 0.10);
+  const exitBlendLen = Math.min(hw * 8, L * 0.10);
+  const entryBlendLen = Math.min(L * 0.08, Math.max(hw * 8, Math.min(130, L * 0.025)));
   const laneD = pitSide * hw * 2.35;
   const halfW = hw * 0.62;
   const fastD = laneD - pitSide * halfW * 0.34;
@@ -331,16 +332,16 @@ export function geo(t) {
   for (let slot = 0; slot < 10; slot++) stalls.push(-boxSpan + (slot / 9) * (boxSpan * 2));
   const pit = {
     halfSpan,
-    blendLen,
+    blendLen: entryBlendLen,
     side: pitSide,
     laneD,
     fastD,
     boxD,
     halfW,
-    entryStartS: -(halfSpan + blendLen),
+    entryStartS: -(halfSpan + entryBlendLen),
     limitStartS: -halfSpan,
     limitEndS: halfSpan,
-    exitEndS: halfSpan + blendLen,
+    exitEndS: halfSpan + exitBlendLen,
     stalls,
   };
 
@@ -468,6 +469,55 @@ export function geo(t) {
       }
     }
   }
+  const cleanKerbs = (kArr, side) => {
+    const maxGapSeg = Math.floor(12 / ds);
+    const minLenSeg = Math.ceil(10 / ds);
+    let firstOn = -1, firstOff = -1;
+    for (let i = 0; i < N; i++) {
+      if (kArr[i] && firstOn < 0) firstOn = i;
+      if (!kArr[i] && firstOff < 0) firstOff = i;
+    }
+    if (firstOn < 0 || firstOff < 0) return;
+
+    // Pass 1: bridge small gaps up to 12m unless blocked by pit corridor
+    let p = 0;
+    while (p < N) {
+      if (kArr[(firstOn + p) % N]) { p++; continue; }
+      let q = p;
+      while (q < N && !kArr[(firstOn + q) % N]) q++;
+      if (q - p <= maxGapSeg) {
+        let blocked = false;
+        for (let k = p; k < q; k++) {
+          if (inPitCorridor(((firstOn + k) % N) * ds, side)) { blocked = true; break; }
+        }
+        if (!blocked) {
+          const prevK = kArr[(firstOn + p - 1 + N) % N];
+          const nextK = kArr[(firstOn + q) % N];
+          const fillK = (prevK === 1 && nextK === 1) ? 1 : (prevK || nextK || 2);
+          for (let k = p; k < q; k++) kArr[(firstOn + k) % N] = fillK;
+        }
+      }
+      p = q;
+    }
+
+    // Pass 2: drop short kerb stubs under 10m
+    firstOff = -1;
+    for (let i = 0; i < N; i++) if (!kArr[i]) { firstOff = i; break; }
+    if (firstOff < 0) return;
+    p = 0;
+    while (p < N) {
+      if (!kArr[(firstOff + p) % N]) { p++; continue; }
+      let q = p;
+      while (q < N && kArr[(firstOff + q) % N]) q++;
+      if (q - p < minLenSeg) {
+        for (let k = p; k < q; k++) kArr[(firstOff + k) % N] = 0;
+      }
+      p = q;
+    }
+  };
+  cleanKerbs(kerbL, -1);
+  cleanKerbs(kerbR, 1);
+
   const computeEndTaper = (kArr, endArr) => {
     const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
     for (let i = 0; i < N; i++) {

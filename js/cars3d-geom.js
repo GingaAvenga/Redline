@@ -309,7 +309,7 @@ function catmullRom(p0, p1, p2, p3, t) {
   );
 }
 
-export function subdivideStations(stations, steps) {
+function subdivideStations(stations, steps) {
   const n = stations.length;
   if (n < 3 || steps <= 1) return stations;
   const K = stations[0].pts.length;
@@ -934,81 +934,6 @@ export function aimStrut(mesh, pA, pB) {
   mesh.scale.y = len;
 }
 
-export function addPillar(group, x0, y0, z0, x1, y1, z1, radius, mat, embed = 0.06) {
-  const m = makeStrut(mat, radius);
-  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
-  const pA = new THREE.Vector3(x0 - dx * embed, y0 - dy * embed, z0 - dz * embed);
-  const pB = new THREE.Vector3(x1 + dx * embed, y1 + dy * embed, z1 + dz * embed);
-  aimStrut(m, pA, pB);
-  group.add(m);
-  return m;
-}
-
-export function addSmoothArch(group, points, radius, mat, tubularSegs = 24) {
-  const vecs = points.map(p => new THREE.Vector3(p[0], p[1], p[2]));
-  const curve = new THREE.CatmullRomCurve3(vecs);
-  const geo = new THREE.TubeGeometry(curve, tubularSegs, radius, 10, false);
-  const mesh = setShadow(new THREE.Mesh(geo, mat));
-  group.add(mesh);
-  return mesh;
-}
-
-export function addHeadlightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
-  const drlColor = opts.drlColor ?? 0xf4f9ff;
-  const drlEmissive = opts.drlEmissive ?? 0xdbeeff;
-  const lensTint = opts.lensTint ?? 0xeaf6ff;
-  const d = Math.min(len, h * 0.9);
-
-  const cluster = new THREE.Group();
-  cluster.position.set(x, y, z);
-  if (rx || ry || rz) cluster.rotation.set(rx, ry, rz);
-
-  // 1. Opaque dark recessed reflector bucket (sits flush inside body cutout, occludes body behind it)
-  const bucketMat = new THREE.MeshStandardMaterial({
-    color: 0x0b0d11,
-    roughness: 0.45,
-    metalness: 0.35,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
-  });
-  addBox(cluster, d * 0.55, h * 0.96, w * 0.96, bucketMat, -d * 0.12, 0, 0);
-
-  // 2. Inner twin projector optics + crisp LED DRL signature strip recessed inside the bucket
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: drlColor,
-    emissive: drlEmissive,
-    emissiveIntensity: opts.intensity ?? 2.3,
-    roughness: 0.12,
-    metalness: 0.1,
-  });
-  addBox(cluster, d * 0.22, h * 0.20, w * 0.84, ledMat, d * 0.14, -h * 0.22, 0);
-  for (const s of [-0.23, 0.21]) {
-    const proj = new THREE.Mesh(new THREE.CylinderGeometry(h * 0.20, h * 0.22, d * 0.20, 10), ledMat);
-    proj.rotation.z = Math.PI / 2;
-    proj.position.set(d * 0.12, h * 0.12, w * s);
-    cluster.add(proj);
-  }
-
-  // 3. Ultra-thin flush clearcoated polycarbonate glass lens capping the recess
-  const lensMat = new THREE.MeshPhysicalMaterial({
-    color: lensTint,
-    roughness: 0.05,
-    metalness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    transparent: true,
-    opacity: 0.32,
-    depthWrite: false,
-  });
-  const lens = new THREE.Mesh(new THREE.BoxGeometry(d * 0.26, h, w), lensMat);
-  lens.position.set(d * 0.24, 0, 0);
-  cluster.add(lens);
-
-  group.add(cluster);
-  return cluster;
-}
-
 export function addTaillightCluster(group, x, y, z, len, h, w, rx = 0, ry = 0, rz = 0, opts = {}) {
   const d = Math.min(len, h * 0.85);
   const cluster = new THREE.Group();
@@ -1246,41 +1171,6 @@ export function addStandardWheels(group, xF, xR, zOff, rF, rR, wF, wR, opts = {}
     if (c.isFront) frontWheels.push(wa.uprightGroup);
   }
   return { wheels, frontWheels };
-}
-
-export function addWheelArches(group, xF, xR, zOuter, rF, rR, archThick, archMat, linerMat) {
-  const corners = [
-    { x: xF, r: rF, sgn:  1 },
-    { x: xF, r: rF, sgn: -1 },
-    { x: xR, r: rR, sgn:  1 },
-    { x: xR, r: rR, sgn: -1 },
-  ];
-  for (const c of corners) {
-    // Dark recessed wheel-well cavity inboard of the tire
-    const wellGeo = new THREE.CylinderGeometry(c.r * 1.09, c.r * 1.09, archThick * 1.15, 14);
-    wellGeo.rotateX(Math.PI / 2);
-    const well = new THREE.Mesh(wellGeo, linerMat);
-    well.position.set(c.x, c.r * 0.98, c.sgn * (zOuter - archThick * 0.92));
-    group.add(well);
-
-    // Subtle low-profile fender arch lip hugging the tire (never pokes above hood line)
-    const rIn = c.r * 1.05;
-    const rOut = c.r * 1.16;
-    const segs = 8;
-    const pts = [];
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI;
-      pts.push([Math.cos(a) * rOut, Math.sin(a) * rOut]);
-    }
-    for (let i = segs; i >= 0; i--) {
-      const a = (i / segs) * Math.PI;
-      pts.push([Math.cos(a) * rIn, Math.sin(a) * rIn]);
-    }
-    const archGeo = buildExtrudedPlateGeo(pts, archThick * 0.26, 0);
-    const arch = setShadow(new THREE.Mesh(archGeo, archMat));
-    arch.position.set(c.x, c.r * 0.96, c.sgn * (zOuter - archThick * 0.14));
-    group.add(arch);
-  }
 }
 
 /* ---------- Brake Lights & Boost Plume ---------- */

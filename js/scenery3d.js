@@ -2,17 +2,18 @@
 import * as THREE from 'three';
 import { pose, pitOffsetAt } from './geometry.js';
 import { hash2 } from './render-env.js';
-import { clipPolylineByClearance, roundPolylineCorners } from './track3d-math.js';
+import { clipPolylineByClearance, roundPolylineCorners, planBarrierBoards } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildWallRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
+import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
+import { enhanceBaseGrassMaterial, createTransitionSkirtMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceHillMaterial } from './shaders3d.js';
 
 export function buildOsmScenery(ctx) {
   const { G, toWorld, scale, group, theme, envCache, isStreet, isOval, isMed, isCoastal, clearance, isCamForeground, getGravelMat, grassBump, asphaltBump } = ctx;
   const polyBuckets = { farmland: [], grass: [], forest: [], gravel: [], asphalt_paddock: [], water: [] };
-  const serviceRoadGeos = [], osmBarrierGeos = [];
+  const serviceRoadGeos = [], serviceRoadSkirtGeos = [], osmBarrierGeos = [];
   const bldgWallGeos = [], bldgRoofGeos = [], gsTierGeos = [], gsRoofGeos = [];
-  const spectatorList = [], treeList = [], osmBuildingsBox = [];
+  const spectatorList = [], treeList = [], osmBuildingsBox = [], osmExcludePolys = [];
   let hasOsmGrandstands = false;
 
   const wallColorBase = new THREE.Color(theme.building);
@@ -47,12 +48,15 @@ export function buildOsmScenery(ctx) {
       } else if (kind === 'water') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 40);
         if (g) polyBuckets.water.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'gravel') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.030, 14);
         if (g) polyBuckets.gravel.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'asphalt_paddock') {
         const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.040, 24);
         if (g) polyBuckets.asphalt_paddock.push(g);
+        osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'building') {
         if (!clearance.isPolyClear(f.outer, 1.3)) continue;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
@@ -107,11 +111,17 @@ export function buildOsmScenery(ctx) {
           2.5,
           2.0
         );
+        const originW = toWorld(0, 0);
+        const isServiceEdgeClear = (wx, wz) => clearance.asphaltClearance((wx - originW.x) / scale, (wz - originW.z) / scale) > 0.25;
         for (const run of runs) {
           const smooth = roundPolylineCorners(run, 6.5, 4);
           const wPts = smooth.map(([x, y]) => toWorld(x, y));
           const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.035, 12 * scale, true);
           if (g) serviceRoadGeos.push(g);
+          if (!isStreet) {
+            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0345, 12 * scale, isServiceEdgeClear);
+            for (const sg of sk) serviceRoadSkirtGeos.push(sg);
+          }
         }
       } else if (kind === 'barrier') {
         const runs = clipPolylineByClearance(
@@ -123,8 +133,13 @@ export function buildOsmScenery(ctx) {
         const bH = Math.max(0.11, 1.15 * scale), bT = Math.max(0.035, 0.35 * scale);
         for (const run of runs) {
           const smooth = roundPolylineCorners(run, 3.5, 3);
-          const wPts = smooth.map(([x, y]) => toWorld(x, y));
-          const g = buildWallRibbonGeo(wPts, () => 0.036, bH, bT, barrierColW, null, 0, false);
+          const wPts = smooth.map(([x, y]) => {
+            const w = toWorld(x, y);
+            const nt = clearance.nearestTrack(x, y);
+            const sc = nt.dist < G.hw + 14 ? 0.55 : 0.25;
+            return { x: w.x, z: w.z, m: sc };
+          });
+          const g = buildWallRibbonGeo(wPts, () => 0.036, bH, bT, barrierColW, null, 0, false, scale);
           if (g) osmBarrierGeos.push(g);
         }
       }
@@ -132,7 +147,7 @@ export function buildOsmScenery(ctx) {
   }
 
   addMergedGround(group, polyBuckets.farmland, () => new THREE.MeshStandardMaterial({ map: createFarmlandTexture(theme), bumpMap: grassBump, bumpScale: 0.03, roughness: 0.96, metalness: 0 }), 1);
-  addMergedGround(group, polyBuckets.grass, () => new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.94, metalness: 0 }), 2);
+  addMergedGround(group, polyBuckets.grass, () => enhanceBaseGrassMaterial(new THREE.MeshStandardMaterial({ map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035, roughness: 0.95, metalness: 0 }), ctx.grassUniforms), 2);
   addMergedGround(group, polyBuckets.forest, () => new THREE.MeshStandardMaterial({ map: createForestFloorTexture(theme), bumpMap: grassBump, bumpScale: 0.04, roughness: 0.96, metalness: 0 }), 3);
 
   // Monaco: OSM sea coastlines are polylines rather than water polygons, so add Port Hercule & the Mediterranean basin
@@ -146,6 +161,7 @@ export function buildOsmScenery(ctx) {
     ];
     const hg = triangulatePolyGeo(portHercule, null, toWorld, 0.024, 40);
     if (hg) polyBuckets.water.push(hg);
+    osmExcludePolys.push({ bbox: { minX: -260, minY: -425, maxX: 1405, maxY: 1105 }, outer: portHercule, holes: null });
   }
 
   let waterMat = null;
@@ -155,8 +171,19 @@ export function buildOsmScenery(ctx) {
   }
   const hasEnoughOsmGravel = polyBuckets.gravel.length >= 3;
   addMergedGround(group, polyBuckets.gravel, getGravelMat, 5);
-  addMergedGround(group, serviceRoadGeos, () => new THREE.MeshStandardMaterial({ map: createRunoffTexture(theme.serviceRoad, 33), bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), 6);
-  addMergedGround(group, polyBuckets.asphalt_paddock, () => new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), 7);
+  let serviceRoadTex = null;
+  if (serviceRoadGeos.length) {
+    serviceRoadTex = createRunoffTexture(theme.serviceRoad, 33);
+    addMergedGround(group, serviceRoadGeos, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: serviceRoadTex, bumpMap: asphaltBump, bumpScale: 0.02, roughness: 0.9, metalness: 0.03 }), scale), 6);
+  }
+  if (serviceRoadSkirtGeos.length) {
+    const sm = new THREE.Mesh(mergeGeos(serviceRoadSkirtGeos), createTransitionSkirtMaterial(serviceRoadTex || createRunoffTexture(theme.serviceRoad, 33), asphaltBump, 0xffffff, scale));
+    sm.receiveShadow = true;
+    sm.renderOrder = 6.2;
+    sm.userData.transitionSkirt = 'service_road';
+    group.add(sm);
+  }
+  addMergedGround(group, polyBuckets.asphalt_paddock, () => enhanceRunoffMaterial(new THREE.MeshStandardMaterial({ map: createPaddockTexture(theme), bumpMap: asphaltBump, bumpScale: 0.018, roughness: 0.88, metalness: 0.04 }), scale), 7);
 
   if (bldgWallGeos.length) {
     const m = setShadow(new THREE.Mesh(mergeGeos(bldgWallGeos), new THREE.MeshStandardMaterial({
@@ -202,7 +229,7 @@ export function buildOsmScenery(ctx) {
     group.add(spMesh);
   }
 
-  return { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
+  return { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
 }
 
 
@@ -278,8 +305,8 @@ export function buildTrees(ctx, treeList, osmBuildingsBox) {
 }
 
 /* ---------- Monaco Port Hercule Quays, Pontoons & Luxury Superyachts ---------- */
-export function buildChaseScenery(ctx, osmBuildingsBox) {
-  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, isCamForeground } = ctx;
+export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
+  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, art, profile, clearance, isCamForeground } = ctx;
   const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
 
   // 1. Distant rolling horizon hills / terrain silhouette ring outside circuit bounds
@@ -324,48 +351,53 @@ export function buildChaseScenery(ctx, osmBuildingsBox) {
     hillGeos.push(hg);
   }
   if (hillGeos.length) {
-    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), makeStdMat(0xffffff, 0.96, 0.0, { vertexColors: true }));
+    const hillMat = enhanceHillMaterial(makeStdMat(0xffffff, 0.95, 0.0, { vertexColors: true }), scale);
+    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), hillMat);
     hillMesh.receiveShadow = false;
     hillMesh.castShadow = false;
+    hillMesh.userData.distantHills = true;
     group.add(hillMesh);
   }
 
-  // 2. Catch-fencing posts + top rail above barriers
+  // 2. Continuous catch-fencing ribbons and posts along unfolded barriers
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
-  const wallThick = Math.max(0.035, 0.36 * scale);
-  const wallHalfThickM = 0.5 * wallThick / scale;
   const fenceH = Math.max(0.22, (isOval ? 2.4 : 2.1) * scale);
-  const fencePosts = [], fenceRails = [], boards = [], tireStacks = [];
-  const stepFence = Math.max(1, Math.floor(8 / Math.max(1, G.ds)));
-  const sides = isOval ? [-G.pitSide] : [-1, 1];
-  for (const side of sides) {
-    for (let i = 0; i < N; i += stepFence) {
-      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
-      if (isStreet && side === G.pitSide && profile.inPitCorridor(i * G.ds, G.pitSide, 6)) continue;
-      const vi = (i * vTrack.sub) % vTrack.N;
-      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
-      const dM = side * (dWall + wallHalfThickM);
-      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
-      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
-      if (clearance.asphaltClearance(wx, wy) <= 0.4 || clearance.pitClearance(wx, wy) <= 1.6) continue;
-      if (isCamForeground(wx, wy)) continue;
-      const w = toWorld(wx, wy);
-      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
-      const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]);
-      fencePosts.push({ x: w.x, y: yBase + wallH, z: w.z, yaw });
-      fenceRails.push({ x: w.x, y: yBase + wallH + fenceH * 0.55, z: w.z, yaw });
+  const fencePosts = [], fenceGeos = [], boards = [], tireStacks = [];
+  const postStepW = Math.max(0.5, 8.0 * scale);
 
-      // Trackside sponsor / marshal boards every 3rd fence post on straights/approaches
-      if ((i / stepFence) % 3 === 0 && !isOval) {
-        const dBoard = side * (dWall + wallHalfThickM + 1.1);
-        const bx = vTrack.cx[vi] + vTrack.nx[vi] * dBoard;
-        const by = vTrack.cy[vi] + vTrack.ny[vi] * dBoard;
-        if (clearance.asphaltClearance(bx, by) > 1.5 && clearance.pitClearance(bx, by) > 2.2 && !overlapsBuilding(bx, by, 2) && !isCamForeground(bx, by)) {
-          const bw = toWorld(bx, by);
-          boards.push({ x: bw.x, y: yBase, z: bw.z, yaw, ci: (i + (side > 0 ? 1 : 0)) % 4 });
-        }
+  for (let rIdx = 0; rIdx < barrierRuns.length; rIdx++) {
+    const run = barrierRuns[rIdx];
+    const pts = run.pts, ys = run.ys;
+    if (!pts || pts.length < 2) continue;
+    const fg = buildFenceRibbonGeo(pts, ys, wallH, fenceH * 0.78, run.closed);
+    if (fg) fenceGeos.push(fg);
+
+    const n = pts.length;
+    const segCount = run.closed ? n : n - 1;
+    let nextPostDist = 0;
+    let runDist = 0;
+    for (let i = 0; i < segCount; i++) {
+      const j = (i + 1) % n;
+      const p0 = pts[i], p1 = pts[j];
+      const dx = p1.x - p0.x, dz = p1.z - p0.z;
+      const segL = Math.hypot(dx, dz);
+      if (segL < 1e-5) continue;
+      const tx = dx / segL, tz = dz / segL;
+      const yaw = Math.atan2(-tx, tz);
+      while (nextPostDist <= runDist + segL + 1e-6) {
+        const f = Math.max(0, Math.min(1, (nextPostDist - runDist) / segL));
+        const px = p0.x + dx * f, pz = p0.z + dz * f;
+        const py = ys[i] + (ys[j] - ys[i]) * f;
+        fencePosts.push({ x: px, y: py + wallH, z: pz, yaw });
+        nextPostDist += postStepW;
       }
+      runDist += segL;
     }
+  }
+
+  for (const b of planBarrierBoards({ G, vTrack, profile, clearance, art, scale, isOval, isStreet, overlapsBuilding })) {
+    const bw = toWorld(b.mx, b.my);
+    boards.push({ x: bw.x, y: b.yBase, z: bw.z, yaw: b.yaw, ci: b.ci });
   }
 
   // 3. Tire barrier stacks at corner outsides
@@ -418,24 +450,27 @@ export function buildChaseScenery(ctx, osmBuildingsBox) {
     }
     group.add(postInst);
 
-    const railLen = Math.max(0.5, 8.2 * scale);
-    const railGeo = new THREE.BoxGeometry(0.02 * scale, fenceH * 0.72, railLen);
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x6f7985, roughness: 0.65, metalness: 0.45, transparent: true, opacity: 0.34, depthWrite: false });
-    const railInst = new THREE.InstancedMesh(railGeo, railMat, fenceRails.length);
-    for (let i = 0; i < fenceRails.length; i++) {
-      const p = fenceRails[i];
-      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
-      railInst.setMatrixAt(i, dummy.matrix);
+    if (fenceGeos.length) {
+      const mergedFence = mergeGeos(fenceGeos);
+      if (mergedFence) {
+        const fenceMat = new THREE.MeshStandardMaterial({
+          color: 0x6f7985, roughness: 0.65, metalness: 0.45,
+          transparent: true, opacity: 0.34, depthWrite: false, side: THREE.DoubleSide,
+        });
+        const fenceMesh = new THREE.Mesh(mergedFence, fenceMat);
+        fenceMesh.userData.catchFence = true;
+        ctx.markOccluder(fenceMesh);
+        group.add(fenceMesh);
+      }
     }
-    group.add(railInst);
   }
 
   if (boards.length) {
-    const bW = Math.max(0.35, 3.6 * scale), bH = Math.max(0.14, 1.05 * scale), bT = Math.max(0.03, 0.14 * scale);
+    const bW = Math.max(0.35, 3.6 * scale), bH = Math.min(wallH, Math.max(0.14, 1.05 * scale)), bT = Math.max(0.03, 0.14 * scale);
     const boardGeo = new THREE.BoxGeometry(bT, bH, bW);
     boardGeo.translate(0, bH * 0.5, 0);
     const boardInst = setShadow(new THREE.InstancedMesh(boardGeo, makeStdMat(0xffffff, 0.55, 0.1), boards.length), true, true);
-    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0x1f5ea8), new THREE.Color(0xe6b422), new THREE.Color(0x23272e)];
+    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0xe6b422), new THREE.Color(0x1f5ea8)];
     for (let i = 0; i < boards.length; i++) {
       const b = boards[i];
       dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, b.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
@@ -496,8 +531,8 @@ export function buildMonacoHarbor(ctx, osmBuildingsBox) {
     [-255, 92], [-205, 138], [-202, 185], [-192, 235], [-184, 302],
     [-178, 385], [-105, 398], [42, 388], [165, 392],
   ].map(([x, y]) => toWorld(x, y));
-  const quayGeo = buildWallRibbonGeo(quayEdge, () => 0.022, Math.max(0.06, 0.75 * scale), Math.max(0.08, 1.6 * scale), new THREE.Color(0xd8d2c6), null, 0, false);
-  if (quayGeo) group.add(setShadow(new THREE.Mesh(quayGeo, makeStdMat(0xffffff, 0.78, 0.06, { vertexColors: true })), true, true));
+  const quayGeo = buildWallRibbonGeo(quayEdge, () => 0.022, Math.max(0.06, 0.75 * scale), Math.max(0.08, 1.6 * scale), new THREE.Color(0xd8d2c6), null, 0, false, scale);
+  if (quayGeo) group.add(setShadow(new THREE.Mesh(quayGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.88, 0.02, { vertexColors: true }), scale, 0.75)), true, true));
 
   // Floating marina pontoons jutting into Port Hercule
   const pontoonMat = makeStdMat(0xc7b9a4, 0.82, 0.04);

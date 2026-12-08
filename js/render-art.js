@@ -28,9 +28,17 @@ export function buildTrackArt(G, T) {
   const runoffs = [];
   const isOval = T.type === 'oval';
   const isStreet = T.type === 'street';
-  const allowRunoff = !isOval && !isStreet;
+  const allowRunoff = !isOval && !isStreet && T.type !== 'kart';
 
   if (!isOval) {
+    for (let i = 0; i < N; i++) {
+      const j = (i + 1) % N;
+      if (G.kerbL?.[i]) kerbs.push({ i, j, side: -1, kind: G.kerbL[i] === 1 ? 'apex' : 'exit' });
+      if (G.kerbR?.[i]) kerbs.push({ i, j, side: 1, kind: G.kerbR[i] === 1 ? 'apex' : 'exit' });
+    }
+  }
+
+  if (allowRunoff) {
     const turnDir = new Int8Array(N);
     for (let i = 0; i < N; i++) {
       const dAng = wrapA(G.ang[(i + 1) % N] - G.ang[(i - 1 + N) % N]);
@@ -39,17 +47,11 @@ export function buildTrackArt(G, T) {
     for (let i = 0; i < N; i++) {
       const j = (i + 1) % N;
       const dir = turnDir[i];
-      if (G.cn[i] >= 0.45 && dir !== 0) {
-        kerbs.push({ i, j, side: dir, kind: 'apex' });
-      }
       const prev1 = (i - 1 + N) % N;
       const prev2 = (i - 2 + N) % N;
       if (G.cn[i] >= 0.22 && G.cn[i] < 0.6 && G.cn[prev1] >= 0.4 && G.cn[prev2] > G.cn[i]) {
         const exitDir = turnDir[prev1] || turnDir[prev2] || dir;
-        if (exitDir !== 0) {
-          kerbs.push({ i, j, side: -exitDir, kind: 'exit' });
-          if (allowRunoff) runoffs.push({ i, j, side: -exitDir });
-        }
+        if (exitDir !== 0) runoffs.push({ i, j, side: -exitDir });
       }
     }
   }

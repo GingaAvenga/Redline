@@ -23,7 +23,7 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-export function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
   const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
   const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
