@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
 import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes } from './cars3d-geom.js';
-import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals } from './cars3d-openwheel.js';
+import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals, applyCornerStageVisual } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
 import { registerHyperParts } from './cars3d-hyper.js';
@@ -283,6 +283,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
+      applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
     }
   }
 
@@ -463,6 +464,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
+      applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
     }
     // Progressive front splitter/bumper damage (legacy fallback when slotDmg has no front entry)
     if (!state?.slotDmg?.splitter && !state?.slotDmg?.frontBumper) {

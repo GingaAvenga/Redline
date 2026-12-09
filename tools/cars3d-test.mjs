@@ -533,4 +533,64 @@ for (const [kind, expectedSlots, testSlot] of [
   for (let i = 0; i < posArr.length; i++) assert.ok(Number.isFinite(posArr[i]), 'merged vertices must be finite');
 }
 
+// 7. Impact vertex denting (permanent, one normal recompute per impact) and 3-stage corner visuals
+{
+  const rig = buildCarMesh('gp', 5.0, '#e3261b', '#f3f3f1', { num: 7 });
+  const part = rig.slots.sidepods.children[0];
+  const meshes = [];
+  const walk = n => {
+    if (String(n.name || '').startsWith('stub:') || n.userData?.numDecal) return;
+    if (n.geometry?.attributes?.position) meshes.push(n);
+    (n.children || []).forEach(walk);
+  };
+  walk(part);
+  assert.ok(meshes.length > 0, 'sidepods must contain meshes');
+  const before = meshes.map(m => Float32Array.from(m.geometry.attributes.position.array));
+  let normalCalls = 0;
+  for (const m of meshes) {
+    const g = m.geometry, orig = g.computeVertexNormals.bind(g);
+    g.computeVertexNormals = () => { normalCalls++; orig(); };
+  }
+  const dmg = { D: 0.5, dentVer: 1, dents: [{ lxNorm: 0, lyNorm: 0.5, nlx: 0, nly: -1, strength: 0.9, radius: 0.44, seed: 3 }] };
+  applySlotDamageVisuals(rig.slots, { sidepods: dmg }, 'gp', 5.0, 2.25);
+  let moved = 0, dz = 0;
+  meshes.forEach((m, mi) => {
+    const a = m.geometry.attributes.position.array;
+    for (let i = 0; i < a.length; i += 3) {
+      if (a[i] !== before[mi][i] || a[i + 1] !== before[mi][i + 1] || a[i + 2] !== before[mi][i + 2]) { moved++; dz += a[i + 2] - before[mi][i + 2]; }
+    }
+  });
+  assert.ok(moved > 0, 'impact must move vertices');
+  assert.ok(dz < 0, `dent must push vertices inward along the impulse normal (sum dz=${dz})`);
+  assert.ok(normalCalls > 0 && normalCalls <= meshes.length, 'normals recomputed once per mesh on the impact frame');
+  const callsAfterHit = normalCalls;
+  applySlotDamageVisuals(rig.slots, { sidepods: dmg }, 'gp', 5.0, 2.25);
+  assert.equal(normalCalls, callsAfterHit, 'same dentVer must not recompute normals again');
+  applySlotDamageVisuals(rig.slots, { sidepods: { D: 0, dentVer: 0, dents: [] } }, 'gp', 5.0, 2.25);
+  meshes.forEach((m, mi) => {
+    const a = m.geometry.attributes.position.array;
+    for (let i = 0; i < a.length; i++) assert.equal(a[i], before[mi][i], 'repair must restore original vertices');
+  });
+
+  // Stage 1 crooked camber/toe, Stage 2 collapsed wheel + snapped upper wishbone
+  const dmgSet = [{}, {}, { stage: 2, collapsed: true, camber: 0.4, toe: 0.1, locked: true, D: 0.8 }, { stage: 1, D: 0.3, camber: 0.1, toe: 0.05 }];
+  rig.updateRig({ steer: 0, v: 20, cornerDmg: dmgSet }, 0.05, 1, 5.0);
+  assert.ok(rig.wheels[2].position.y > 0, 'collapsed wheel must be pulled up');
+  assert.ok(Math.abs(rig.wheels[2].rotation.x) > 0.3, 'collapsed wheel must have extreme camber');
+  const s1 = Math.abs(rig.wheels[3].rotation.x);
+  assert.ok(s1 >= 0.08 && s1 <= 0.25, `bent wheel must have crooked camber (got ${s1})`);
+  const lk = rig.slots.suspension.children[0].userData.cornerLinks;
+  assert.equal(lk[2].topF.visible, false, 'Stage 2 corner upper wishbone must be snapped (hidden)');
+  assert.equal(lk[0].topF.visible, true, 'healthy corner keeps its wishbone');
+  rig.updateRig({ steer: 0, v: 20, cornerDmg: [{}, {}, {}, {}] }, 0.05, 1, 5.0);
+  assert.equal(rig.wheels[3].rotation.x, 0, 'repaired wheel camber must reset');
+
+  const gt = buildCarMesh('gt', 4.6, '#00a3e0', '#ffffff');
+  const baseY = gt.wheels[2].position.y;
+  gt.updateRig({ v: 20, cornerDmg: [{}, {}, { stage: 2, collapsed: true, camber: 0.4, D: 0.8 }, {}] }, 0.05, 1, 4.6);
+  assert.ok(gt.wheels[2].position.y !== baseY, 'closed-wheel collapsed corner must drop/raise the wheel');
+  gt.updateRig({ v: 20, cornerDmg: [{}, {}, {}, {}] }, 0.05, 1, 4.6);
+  assert.equal(gt.wheels[2].position.y, baseY, 'closed-wheel repair restores wheel height');
+}
+
 console.log('cars3d-test: all assertions passed');

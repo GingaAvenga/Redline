@@ -1,15 +1,28 @@
 // 3D race FX system: skidmarks, tire smoke, sparks with glow sprites, debris, shockwave rings, and track spills.
 import * as THREE from 'three';
 import { pose } from './geometry.js';
+import { computeImpactShake } from './track3d-math.js';
 import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  const MAX_SKIDS = 900, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
+  const MAX_SKIDS = 900, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 260, MAX_RINGS = 16;
   let parts = [], sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
+
+  // Pooled impact point lights (brief warm flash on heavy hits)
+  const impactLights = [];
+  let impactLightNext = 0;
+  if (typeof THREE.PointLight === 'function') {
+    for (let i = 0; i < 2; i++) {
+      const l = new THREE.PointLight(0xffb84d, 0, 14, 2);
+      l.castShadow = false;
+      fxGroup.add(l);
+      impactLights.push({ light: l, t: 1, dur: 0.15, peak: 0 });
+    }
+  }
 
   const _dummy = new THREE.Object3D();
   const _col = new THREE.Color();
@@ -358,22 +371,43 @@ export function createFxSystem(scene, view) {
     rings.push({ x: w.x, y: w.y + 0.08, z: w.z, maxR: Math.max(0.35, maxR * scale), t: 0, life, r: _col.r, g: _col.g, b: _col.b });
   }
 
-  function spawnDebris(wx, wy, s, vx, vz, kind, col, carW) {
+  function spawnDebris(wx, wy, s, vx, vz, kind, col, carW, opts) {
     const scale = view.getScale();
     if (debris.length >= MAX_DEBRIS) debris.shift();
     const w = toWorld(wx, wy, s, 0);
     const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'wheel' ? 0.16 : 0.14));
     const dk = debrisPools[kind] ? kind : 'carbon';
     _col.set(col);
+    const spin = opts?.spin || 14;
     debris.push({
       kind: dk,
       x: w.x, y: w.y + 0.16, z: w.z, groundY: w.y + sz * 0.25,
       rotX: 0, rotY: 0, rotZ: 0, sz,
-      vx: vx * scale, vy: 1.8 + Math.random() * 2.8, vz: vz * scale,
-      rx: (Math.random() - 0.5) * 14, ry: (Math.random() - 0.5) * 14, rz: (Math.random() - 0.5) * 14,
+      vx: vx * scale, vy: opts?.vy ?? (1.8 + Math.random() * 2.8), vz: vz * scale,
+      rx: (Math.random() - 0.5) * spin, ry: (Math.random() - 0.5) * spin, rz: (Math.random() - 0.5) * spin,
       t: 0, moving: true, sweeps: 0, fade: 1,
       r: _col.r, g: _col.g, b: _col.b,
     });
+  }
+
+  function addImpactShake(wx, wy, norm, involvesTarget) {
+    const focus = view.getCameraFocus ? view.getCameraFocus() : null;
+    const distM = focus ? Math.hypot(wx - focus.x, wy - focus.y) : 0;
+    shake = Math.max(shake, computeImpactShake(norm, distM, focus, involvesTarget));
+    if (involvesTarget && norm > 0.6) flashT = Math.max(flashT, 0.25);
+  }
+
+  function triggerImpactFlash(wx, wy, s, intensity, hexCol = 0xffb84d) {
+    const w = toWorld(wx, wy, s, 0);
+    const rec = impactLights.length ? impactLights[impactLightNext++ % impactLights.length] : null;
+    if (rec) {
+      rec.light.position.set(w.x, w.y + 0.6, w.z);
+      rec.light.color.set(hexCol);
+      rec.peak = 40 * Math.min(1.6, Math.max(0.2, intensity));
+      rec.t = 0;
+      rec.dur = 0.12 + 0.06 * Math.min(1, intensity);
+    }
+    emit(wx, wy, s, 0, 0, Math.max(0.3, intensity) * (view.getCarW ? view.getCarW() : 1.2) * 0.6, 0xfff0c0, 0.12, 'fire');
   }
 
   function emitContactSparks(wx, wy, s, nx, ny, rvx, rvy, count, spMin, spSpan, rMeters, col, life) {
@@ -434,18 +468,26 @@ export function createFxSystem(scene, view) {
       } else if (e.type === 'contact') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.b.s, e.b.d);
         const mine = e.a.me || e.b.me, sh = e.tier === 'shunt';
-        emitContactSparks(q.x, q.y, e.b.s, e.nx, e.ny, e.rvx, e.rvy, sh ? 6 : 4, u * 1.8, u * 3.0, carW * 0.06, 0xffd24d, sh ? 0.22 : 0.18);
+        const sevN = Math.min(1.2, e.sev ?? 0.5);
+        const nSp = Math.round(4 + sevN * 9);
+        emitContactSparks(q.x, q.y, e.b.s, e.nx, e.ny, e.rvx, e.rvy, nSp, u * 1.8 * (1 + sevN), u * 3.0, carW * 0.06, 0xfff3b0, sh ? 0.24 : 0.18);
+        emitContactSparks(q.x, q.y, e.b.s, e.nx, e.ny, e.rvx, e.rvy, nSp, u * 1.6 * (1 + sevN), u * 3.2, carW * 0.06, 0xff9e2c, sh ? 0.26 : 0.2);
+        if (sevN > 0.45) triggerImpactFlash(q.x, q.y, e.b.s, sevN, 0xffb84d);
         for (let i = 0; i < (sh ? 5 : 3); i++) {
           const a = Math.random() * 6.28, sp = u * (1.2 + Math.random() * 2.6);
           const dk = i % 3 === 0 ? 'rubber' : i % 2 ? 'body' : 'carbon';
           const col = dk === 'rubber' ? '#141414' : dk === 'carbon' ? '#1a1d22' : e.b.c1;
           spawnDebris(q.x, q.y, e.b.s, Math.cos(a) * sp, Math.sin(a) * sp, dk, col, carW);
         }
-        if (mine) { shake = Math.max(shake, sh ? 9 : 6); flashT = sh ? 0.3 : 0.2; } else if (e.sev > 0.6) shake = Math.max(shake, sh ? 5 : 3);
+        addImpactShake(q.x, q.y, Math.min(1.2, 0.35 + sevN), !!mine);
       } else if (e.type === 'wall') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
         const nSp = e.imp > 0.5 ? 7 : 4;
-        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, nSp, u * 2.0, u * 3.4, carW * 0.065, 0xffae33, 0.20);
+        const impW = Math.min(1.2, Math.max(0.2, e.imp ?? 0.4));
+        const nSpW = Math.round(nSp + impW * 8);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, nSpW, u * 2.0 * (1 + impW * 0.6), u * 3.4, carW * 0.065, 0xfff3b0, 0.22);
+        emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, nSpW, u * 1.8 * (1 + impW * 0.6), u * 3.6, carW * 0.065, 0xff9e2c, 0.24);
+        if (impW > 0.35) triggerImpactFlash(q.x, q.y, e.s, impW, 0xffb84d);
         for (let i = 0; i < (e.imp > 0.5 ? 5 : 3); i++) {
           const a = Math.random() * 6.28, sp = u * (1.4 + Math.random() * 3.0);
           const dk = i % 3 === 0 ? 'carbon' : i % 4 === 1 ? 'rubber' : 'body';
@@ -460,7 +502,7 @@ export function createFxSystem(scene, view) {
               carW * (0.4 + Math.random() * 0.35), i < 3 ? 0xfff3a1 : 0xff6a1a, 0.42, 'fire');
           }
         }
-        if (e.c.me) { shake = Math.max(shake, 9.5); flashT = 0.35; } else if (e.imp > 0.45) shake = Math.max(shake, 4.5);
+        addImpactShake(q.x, q.y, Math.min(1.3, 0.3 + impW * 1.1), !!e.c.me);
       } else if (e.type === 'landing') {
         const q = pose(G, e.s, e.d);
         const imp = Math.min(2.5, (e.imp || 1) * 0.35);
@@ -520,6 +562,8 @@ export function createFxSystem(scene, view) {
         const imp = Math.min(2.5, Math.max(0.5, e.imp || 1));
         if (imp > 0.7) spawnRing(q.x, q.y, e.s, R.L * 1.8, 0xff9e3d, 0.34);
         const nSp = Math.round(12 + imp * 6);
+        if (imp > 0.7) triggerImpactFlash(q.x, q.y, e.s, imp * 0.6, 0xffb84d);
+        addImpactShake(q.x, q.y, Math.min(1.2, imp * 0.5), !!e.c?.me);
         for (let i = 0; i < nSp; i++) {
           const a = Math.random() * 6.28, sp = u * (3.0 + Math.random() * 5.5) * Math.min(1.5, imp);
           emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * 0.08, 0xffe066, 0.30, 'spark');
@@ -544,7 +588,17 @@ export function createFxSystem(scene, view) {
       } else if (e.type === 'partBreak') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : (e.c ? carWorldPose(e.c) : pose(G, e.s, e.d));
         const kind = e.part || e.kind || 'carbon';
+        const microN = kind === 'rubber' ? 0 : Math.min(25, Math.max(15, e.shatterCount || 18));
         emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.c?.vx, e.c?.vy, 4, u * 1.5, u * 2.6, carW * 0.055, 0xffd24d, 0.18);
+        // Micro-shards: carry the car's velocity plus an outward/upward burst, tumbling fast
+        for (let i = 0; i < microN; i++) {
+          const a = Math.random() * 6.28, sp = u * (1.0 + Math.random() * 3.2);
+          const dk = i % 3 === 0 ? 'body' : 'carbon';
+          const col = dk === 'body' ? (e.c?.c1 || '#1a1d22') : '#1a1d22';
+          spawnDebris(q.x, q.y, e.s, (e.c?.vx || 0) * 0.8 + Math.cos(a) * sp, (e.c?.vy || 0) * 0.8 + Math.sin(a) * sp, dk, col, carW * (0.28 + Math.random() * 0.24), { vy: 2.5 + Math.random() * 4.5, spin: 40 });
+        }
+        if (e.imp > 0.3) triggerImpactFlash(q.x, q.y, e.s, Math.min(1, e.imp), 0xffb84d);
+        addImpactShake(q.x, q.y, Math.min(1.1, 0.25 + (e.imp || 0.3) * 0.8), !!e.c?.me);
         const nDeb = kind === 'wheel' ? 1 : 3;
         for (let i = 0; i < nDeb; i++) {
           const a = Math.random() * 6.28, sp = u * (2.0 + Math.random() * 3.8);
@@ -878,8 +932,15 @@ export function createFxSystem(scene, view) {
 
   function tickShakeFlash(dt, calm) {
     if (calm) { shake = 0; flashT = 0; }
-    if (shake > 0) shake = Math.max(0, shake - dt * 22);
+    if (shake > 0) shake = shake > 0.02 ? shake * Math.exp(-11 * dt) : 0;
     if (flashT > 0) flashT = Math.max(0, flashT - dt);
+    for (const rec of impactLights) {
+      if (rec.t < rec.dur) {
+        rec.t += dt;
+        const k = Math.max(0, 1 - rec.t / rec.dur);
+        rec.light.intensity = rec.peak * k * k;
+      } else rec.light.intensity = 0;
+    }
   }
 
   return {
@@ -891,6 +952,9 @@ export function createFxSystem(scene, view) {
     reset: resetFx,
     tickShakeFlash,
     getShake: () => shake,
+    computeImpactShake,
+    addImpactShake,
+    triggerImpactFlash,
     getFlash: () => flashT,
   };
 }

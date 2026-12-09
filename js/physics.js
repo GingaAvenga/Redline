@@ -92,6 +92,7 @@ const _fzFallback = new Float64Array(4);
 const _fzEff = new Float64Array(4);
 const _driveSplit = new Float64Array(4);
 const _det = new Uint8Array(4);
+const _col = new Uint8Array(4);
 
 function axleShare(a, b) {
   const s = _fzEff[a] + _fzEff[b];
@@ -121,6 +122,8 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.dragPen === undefined) c.dragPen = 0;
   if (c.massDelta === undefined) c.massDelta = 0;
   if (c.slotDmg === undefined) c.slotDmg = {};
+  if (!c.cornerScrape) c.cornerScrape = [0, 0, 0, 0];
+  c.cornerScrape[0] = c.cornerScrape[1] = c.cornerScrape[2] = c.cornerScrape[3] = 0;
 
   const inp = c.in || {};
   const thr = clamp(inp.thr || 0, 0, 1);
@@ -264,6 +267,19 @@ export function stepVehicle(c, spec, h, env = {}) {
     const dmg = cdmg?.[i];
     const fz_i = _fzEff[i];
     sumFzW += fz_i;
+    const collapsedI = !_det[i] && !!(dmg && (dmg.collapsed || dmg.stage >= 2));
+    _col[i] = collapsedI ? 1 : 0;
+    if (collapsedI && v > 1) {
+      // Stage 2: broken corner rim/floor drags on the asphalt and drags the car sideways (crab-walk)
+      const scrapeC = -0.32 * m * GRAV * 0.25 * (Math.abs(vLon) > 0.2 ? Math.sign(vLon) : 0);
+      FxTotal += scrapeC;
+      Mz += -_ly[i] * scrapeC;
+      c.cornerScrape[i] = Math.min(1, v / 15);
+      c.bottomImp = Math.max(c.bottomImp, 0.5);
+    }
+    if (_det[i] && Math.abs(vLon) > 0.2) {
+      c.cornerScrape[i] = Math.min(1, v / 12);
+    }
     if (_det[i] && Math.abs(vLon) > 0.2) {
       const scrapeF = -0.35 * m * GRAV * 0.25 * Math.sign(vLon);
       FxTotal += scrapeF;
@@ -276,7 +292,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     const baseCrr_i = spec.offRoadCrrCap ? Math.min(spec.offRoadCrrCap, s_i.crr) : s_i.crr;
     const muSurf_i = baseMu_i * muScale * (wheelMu ? wheelMu[i] : 1);
     const crr_i = baseCrr_i + (wheelCrr ? wheelCrr[i] : 0);
-    const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
+    const dmgGrip = dmg ? (collapsedI ? Math.min(0.10, dmg.grip ?? 1) : (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1)) : 1;
     const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf_i * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
     const brkSplit = isFront
       ? spec.brakeBias * 0.5
@@ -298,7 +314,7 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.wheelSpin[i] = false;
       c.slipPower[i] = 0;
       _sat[i] = 0;
-    } else if (braking && Math.abs(FxReq_i) > maxFx_i) {
+    } else if ((braking && Math.abs(FxReq_i) > maxFx_i) || (collapsedI && dmg.locked && v > 0.5)) {
       c.wheelLock[i] = true;
       c.wheelSpin[i] = false;
       const speedW = Math.hypot(uw_i, vw_i);
@@ -431,9 +447,9 @@ export function stepVehicle(c, spec, h, env = {}) {
           groundedWheels++;
           const bumpEx = Math.max(0, comp - spec.bumpGap);
           const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
-          fz = Math.max(0, _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
+          fz = Math.max(0, (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
         } else {
-          const fSpring = _fStat[i] + (spec.rideH - _zCorner[i]) * spec.kSusp + _arbSign[i];
+          const fSpring = (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) + _arbSign[i];
           if (fSpring > 0) fz = Math.max(0, fSpring - _vzCorner[i] * spec.cSusp);
         }
         if (_zCorner[i] <= 0 && !(wheelZ && wheelZ[i] > 0.01)) {
@@ -480,14 +496,21 @@ export function stepVehicle(c, spec, h, env = {}) {
     let digRollM = 0;
     const absVLat = Math.abs(vLat);
     const vSpeed = Math.hypot(vLon, vLat);
-    if (!inverted && absVLat > 4.0 && absVLat / Math.max(1, vSpeed) > 0.35) {
+    if (!inverted && absVLat > 3.5 && absVLat / Math.max(1, vSpeed) > 0.32) {
       const digSign = -Math.sign(vLat);
       const leadStart = vLat > 0 ? 0 : 1;
+      const latRatio = absVLat / Math.max(1, vSpeed);
       for (let i = leadStart; i < 4; i += 2) {
-        if (_det[i]) continue;
-        if (_zCorner[i] > spec.rideH + 0.05) continue;
+        if (_zCorner[i] > spec.rideH + 0.05 && !_det[i]) continue;
         const wSurf = c.wheelSurf[i];
-        const digK = wSurf === 'gravel' ? 1.35 : (wSurf === 'dirt' ? 0.95 : (wSurf === 'grass' ? 0.75 : 0));
+        let digK = 0;
+        if (absVLat > 4.0 && latRatio > 0.35) {
+          digK = wSurf === 'gravel' ? 1.65 : (wSurf === 'dirt' ? 1.30 : (wSurf === 'grass' ? ((c.wheelGrassWear?.[i] || 0) >= 0.4 ? 1.45 : 1.15) : 0));
+        }
+        // Sideways kerb trip
+        if (digK === 0 && absVLat > 4.5 && latRatio > 0.38 && (wSurf === 'kerb' || (wheelZ && wheelZ[i] > 0.015))) digK = 1.55;
+        // Broken corner dropped onto the asphalt digs in
+        if (_col[i] || _det[i]) digK = Math.max(digK, 1.45);
         if (digK > 0) {
           const fLoad = Math.min(c.fz[i] > 0 ? c.fz[i] : _fStat[i], m * GRAV * 0.85);
           const fDig = digK * fLoad * Math.min(1.6, (absVLat - 4.0) / 8.0);

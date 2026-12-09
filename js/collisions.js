@@ -221,6 +221,30 @@ export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel 
   return best;
 }
 
+// 3D crash response: converts a planar impact impulse at a world contact point into pitch/roll rate
+// (nose-dive, inside wheels hiking, slap-back) plus a vertical wedge pop on hard hits.
+export function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg) {
+  const jMag = Math.hypot(jx, jy);
+  if (!(jMag >= mass * 0.25)) return 0;
+  const cosT = Math.cos(car.theta), sinT = Math.sin(car.theta);
+  const dx = px - car.x, dy = py - car.y;
+  const jLon = jx * cosT + jy * sinT;
+  const jLat = -jx * sinT + jy * cosT;
+  const rLon = dx * cosT + dy * sinT;
+  const rLat = -dx * sinT + dy * cosT;
+  const jz = jMag > mass * 1.8 ? Math.min(mass * 3.0, (jMag - mass * 1.8) * 0.14) : 0;
+  const dPitch = clamp((jLon * hcg * 1.15 + jz * rLon * 0.45) / Iy, -4.8, 4.8);
+  const dRoll = clamp((jLat * hcg * 1.35 + jz * rLat * 0.55) / Ix, -6.2, 6.2);
+  car.pitchRate = clamp((car.pitchRate || 0) + dPitch, -8, 8);
+  car.rollRate = clamp((car.rollRate || 0) + dRoll, -10, 10);
+  if (jz > 0 && (car.z || 0) < 0.25) {
+    const dvz = clamp(jz / mass, 0, 2.8);
+    car.vz = Math.min(5.2, (car.vz || 0) + dvz);
+    if (dvz > 0.35) car.z = Math.max(car.z || 0, 0.02);
+  }
+  return jMag;
+}
+
 export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
   if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
   const yawResist = Math.max(1, opts.yawResist || 1);
@@ -339,6 +363,7 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
     a, b, massA, IzA, massB, IzB, halfL, halfW, carKind: opts.carKind,
     nx: best.col.nx, ny: best.col.ny, pen: best.col.pen, px: best.col.px, py: best.col.py, points,
     e: best.e, mu: best.mu, contactKind: best.contactKind, wa: best.wa, wb: best.wb, yawResist,
+    Ix: opts.Ix || IzA * 0.35, Iy: opts.Iy || IzA * 0.85, hcg: opts.hcg || 0.38,
     slotA: best.slotA || null, slotB: best.slotB || null,
   };
 }
@@ -518,6 +543,19 @@ export function solveContactConstraints(contacts, iterations = 6) {
       const rubKick = clamp(totalJn / (avgMass * 12), 0, 0.30);
       a.omega += rubSign * rubKick;
       b.omega -= rubSign * rubKick;
+    }
+
+    // 3D pitch/roll response from the net solved impulse at the contact point
+    if (!c.isSc && totalJn > 0) {
+      let netJx = 0, netJy = 0;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const pnx = pt.nx ?? nx, pny = pt.ny ?? ny;
+        netJx += pt.jnAcc * pnx - pt.jtAcc * pny;
+        netJy += pt.jnAcc * pny + pt.jtAcc * pnx;
+      }
+      apply3DImpactTorque(a, -netJx, -netJy, px, py, c.massA, c.Ix, c.Iy, c.hcg);
+      apply3DImpactTorque(b, netJx, netJy, px, py, c.massB, c.Ix, c.Iy, c.hcg);
     }
 
     results.push({
@@ -739,19 +777,21 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   }
 
   const BARRIER = {
-    tire:  { e: 0.05, mu: 0.68 },
-    armco: { e: 0.10, mu: 0.52 },
-    safer: { e: 0.12, mu: 0.45 },
-    concrete: { e: 0.10, mu: 0.50 },
+    tire:  { e: 0.04, mu: 0.95 },
+    armco: { e: 0.08, mu: 0.78 },
+    safer: { e: 0.11, mu: 0.65 },
+    concrete: { e: 0.09, mu: 0.72 },
   };
   const bKind = hitPitWall ? 'concrete' : (G.kind === 'street' ? 'armco' : G.kind === 'oval' ? 'safer' : 'tire');
-  const { e, mu: muWall } = BARRIER[bKind];
+  const { e, mu: muBase } = BARRIER[bKind];
   const rCrossN = rx * wny - ry * wnx;
   const denomN = 1 / mass + (rCrossN * rCrossN) / Iz;
   const jn = -(1 + e) * vn / denomN;
 
   const tx = -wny, ty = wnx;
   const vt = vxP * tx + vyP * ty;
+  // Hard fast scrapes grab harder: nose snaps in, rear whips around into a secondary slap
+  const muWall = (vn < -3.0 && Math.abs(vt) > 5.0) ? muBase * clamp(1 + (Math.abs(vn) - 3.0) / 14, 1, 1.55) : muBase;
   const rCrossT = rx * ty - ry * tx;
   const denomT = 1 / mass + (rCrossT * rCrossT) / Iz;
   const jt = clamp(-vt / denomT, -muWall * jn, muWall * jn);
@@ -763,6 +803,11 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   c.vx += jx / mass;
   c.vy += jy / mass;
   c.omega += (rx * jy - ry * jx) / Iz;
+  const rLonHit = rx * Math.cos(c.theta) + ry * Math.sin(c.theta);
+  if (vn < -3.0 && rLonHit > 0.2 * halfL && Math.abs(jt) > 0.3 * Math.abs(jn)) {
+    c.omega += Math.sign(rx * jy - ry * jx) * Math.min(1.6, Math.abs(jt) / (mass * 14));
+  }
+  apply3DImpactTorque(c, jx, jy, hitX, hitY, mass, opts.Ix || Iz * 0.35, opts.Iy || Iz * 0.85, opts.hcg || 0.38);
 
   // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
   if (vnCgPre < -2.5) {
@@ -796,6 +841,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     pen: maxPen,
     slot: slots[0]?.slot || null,
     slots,
+    barrierKind: bKind,
   };
 }
 
