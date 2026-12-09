@@ -267,7 +267,7 @@ export function createFxSystem(scene, view) {
   }), 'redline-fx-ring-v1');
 
   // ---- Teardown-style pixel-volumetric smoke & fire: fixed pool of instanced billboards, custom fragment shader ----
-  const VOL_PIXELS = 18;
+  const VOL_PIXELS = 44;
   const volSunDir = new THREE.Vector3(0.5, 0.8, 0.4).normalize();
   const volFirePos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
   const volUniforms = {
@@ -321,7 +321,7 @@ export function createFxSystem(scene, view) {
       vec2 u = f * f * (3.0 - 2.0 * f);
       return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y);
     }
-    float fbm(vec2 p) { return vn(p) * 0.6 + vn(p * 2.07 + vec2(5.3, 1.7)) * 0.4; }
+    float fbm(vec2 p) { return vn(p) * 0.55 + vn(p * 2.07 + vec2(5.3, 1.7)) * 0.30 + vn(p * 4.19 + vec2(11.1, 7.9)) * 0.15; }
     float bayer2(vec2 a) { a = mod(floor(a), 2.0); return fract(a.x * 0.5 + a.y * a.y * 0.75); }
     float bayer4(vec2 a) { return bayer2(a * 0.5) * 0.25 + bayer2(a); }
 
@@ -330,24 +330,25 @@ export function createFxSystem(scene, view) {
       bool isFire = kind > 1.5 && kind < 2.5;
       bool isWreck = kind > 0.5 && kind < 1.5;
       bool isDust = kind > 2.5;
-      // Unified pixel look: snap silhouette, noise and lighting to one puff-local pixel grid
-      vec2 q = (floor((vUv * 0.5 + 0.5) * uPixels) + 0.5) / uPixels * 2.0 - 1.0;
+      // Fine stylized volumetric grid: keep subtle crispness without chunky pixel-art blocks
+      vec2 qSnap = (floor((vUv * 0.5 + 0.5) * uPixels) + 0.5) / uPixels * 2.0 - 1.0;
+      vec2 q = mix(vUv, qSnap, 0.35);
       float r2 = dot(q, q);
       vec2 sp = q * 1.7 + vec2(seed * 17.3, seed * 9.1);
       vec2 flow = vec2(0.0, -uTime * (isFire ? 2.4 : 0.55));
       float n = fbm(sp + flow);
       float n2v = fbm(sp * 1.9 + flow * 1.4 + 3.7);
       float dist = sqrt(r2) + (n - 0.5) * 0.62;
-      float body = 1.0 - smoothstep(0.50, 0.92, dist);
+      float body = 1.0 - smoothstep(0.46, 0.90, dist);
       float ageIn = smoothstep(0.0, 0.10, age);
       float ageOut = pow(max(0.0, 1.0 - age), isFire ? 0.7 : 0.9);
       float ground = smoothstep(-0.20, 0.45, (vWorld.y - gY) / max(0.02, vRadius));
       float dens = isFire ? 1.0 : isWreck ? 0.97 : isDust ? 0.78 : 0.92;
       float a = body * ageIn * ageOut * dens * ground;
-      // 4x4 ordered Bayer dither on a 2px grid gives crisp pixel fade-out instead of soft alpha
-      if (a <= bayer4(floor(gl_FragCoord.xy * 0.5)) * 0.92 + 0.04) discard;
+      if (a < 0.015) discard;
+      float microDither = (bayer4(gl_FragCoord.xy) - 0.5) * 0.04;
 
-      // Procedural spherical normal perturbed by the FBM, lifted to world space via camera axes
+      // Procedural spherical normal perturbed by 3-octave FBM, lifted to world space via camera axes
       float zz = sqrt(max(0.0, 1.0 - r2));
       vec3 nV = normalize(vec3(q + (vec2(n, n2v) - 0.5) * 0.55, zz + 0.25));
       vec3 cR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
@@ -355,7 +356,6 @@ export function createFxSystem(scene, view) {
       vec3 cB = vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
       vec3 wN = normalize(cR * nV.x + cU * nV.y + cB * nV.z);
       float sun = clamp(dot(wN, uSunDir) * 0.85 + 0.15, 0.0, 1.0);
-      sun = floor(sun * 4.0 + 0.5) / 4.0;
       vec3 amb = uAmbient * (0.45 + 0.55 * (wN.y * 0.5 + 0.5));
       vec3 lit = amb * 0.9 + uSunColor * sun * 0.85;
       vec3 base = vColorGlow.rgb;
@@ -368,23 +368,28 @@ export function createFxSystem(scene, view) {
       float under = clamp(-wN.y * 0.8 + 0.3, 0.0, 1.0);
       vec3 col;
       if (isFire) {
-        // white-yellow core -> flickering orange-red mid flame -> dark rising smoke
-        float heat = (1.0 - age) * 0.75 + (1.0 - sqrt(r2)) * 0.45 + (n2v - 0.5) * 0.55;
-        heat = floor(heat * 5.0 + 0.5) / 5.0;
-        col = heat > 0.85 ? vec3(1.0, 0.93, 0.62)
-            : heat > 0.62 ? vec3(1.0, 0.70, 0.15)
-            : heat > 0.42 ? vec3(1.0, 0.42, 0.06)
-            : heat > 0.26 ? vec3(0.70, 0.12, 0.03)
-            : vec3(0.07, 0.065, 0.065) * (0.6 + lit);
-        col *= 0.92 + 0.18 * sin(uTime * 30.0 + seed * 40.0 + floor(q.y * uPixels * 0.5));
-        if (age > 0.78) col = vec3(0.07, 0.065, 0.065) * (0.6 + lit);
+        // Smooth multi-stage fire: white-yellow core -> golden orange -> crimson -> rising dark smoke
+        float heat = clamp((1.0 - age) * 0.78 + (1.0 - sqrt(r2)) * 0.42 + (n2v - 0.5) * 0.52, 0.0, 1.0);
+        vec3 cSmoke = vec3(0.07, 0.065, 0.065) * (0.6 + lit);
+        vec3 cRed = vec3(0.76, 0.14, 0.03);
+        vec3 cOrange = vec3(1.0, 0.46, 0.07);
+        vec3 cYellow = vec3(1.0, 0.78, 0.22);
+        vec3 cCore = vec3(1.0, 0.95, 0.72);
+        col = mix(cSmoke, cRed, smoothstep(0.16, 0.36, heat));
+        col = mix(col, cOrange, smoothstep(0.36, 0.58, heat));
+        col = mix(col, cYellow, smoothstep(0.58, 0.78, heat));
+        col = mix(col, cCore, smoothstep(0.78, 0.96, heat));
+        col *= 0.94 + 0.12 * sin(uTime * 28.0 + seed * 40.0 + q.y * 8.0);
+        col = mix(col, cSmoke, smoothstep(0.72, 0.92, age));
       } else if (isWreck) {
         col = (base * 3.0 + 0.02) * lit;
         col += vec3(1.0, 0.42, 0.10) * fireL * under * (1.1 + 0.6 * n);
       } else {
-        col = base * lit * (isDust ? 1.1 : 1.05);
+        float rim = pow(clamp(1.0 - zz, 0.0, 1.0), 2.0) * sun * 0.16;
+        col = base * (lit + rim) * (isDust ? 1.08 : 1.05);
       }
-      gl_FragColor = vec4(col, isFire ? 1.0 : 0.96);
+      float outA = clamp(a * (isFire ? 1.15 : isWreck ? 0.85 : isDust ? 0.62 : 0.72) + microDither, 0.0, 0.95);
+      gl_FragColor = vec4(col, outA);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }
