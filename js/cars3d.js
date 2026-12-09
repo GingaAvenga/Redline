@@ -276,10 +276,16 @@ function createKartRig(L, W, c1, c2, opts = {}) {
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
       wa.uprightGroup.visible = !det;
       if (!det) {
-        const rMeters = Math.max(0.08, carLMeters * (wa.r / L));
-        let omega = v / rMeters;
-        if (wheelLock && wheelLock[i]) omega = 0;
-        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+        let omega;
+        if (physOm !== null) {
+          omega = physOm;
+        } else {
+          const rMeters = Math.max(0.08, carLMeters * (wa.r / L));
+          omega = v / rMeters;
+          if (wheelLock && wheelLock[i]) omega = 0;
+          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
@@ -457,10 +463,16 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
       wa.uprightGroup.visible = !det;
       if (!det) {
-        const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
-        let omega = v / rMeters;
-        if (wheelLock && wheelLock[i]) omega = 0;
-        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+        let omega;
+        if (physOm !== null) {
+          omega = physOm;
+        } else {
+          const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
+          omega = v / rMeters;
+          if (wheelLock && wheelLock[i]) omega = 0;
+          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }

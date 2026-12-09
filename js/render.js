@@ -312,7 +312,7 @@ export function makeView(cv) {
   const _tqOut = { x: 0, y: 0, a: 0 };
   const _keptX = new Float64Array(5), _keptZ = new Float64Array(5);
   const _rigState = {
-    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, cornerDmg: null, slotDmg: null,
+    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, wheelOmega: null, cornerDmg: null, slotDmg: null,
     drsOpen: false, frontAeroLoss: 0, rearAeroLoss: 0, damage: 0, fire: 0, braking: false,
   };
   const _scRigState = { steer: 0, v: 0 };
@@ -1014,6 +1014,7 @@ export function makeView(cv) {
           _rigState.comp = c.comp;
           _rigState.wheelLock = c.wheelLock;
           _rigState.wheelSpin = c.wheelSpin;
+          _rigState.wheelOmega = c.wheelOmega;
           _rigState.cornerDmg = c.cornerDmg;
           _rigState.slotDmg = c.slotDmg;
           _rigState.drsOpen = drsOpen;

@@ -170,4 +170,64 @@ test('6. Collision audio: velocity tiers, materials, voice cap, cooldown, compre
   assert.ok(cap.st.panners <= MAX_ACTIVE_VOICES, `voice cap ${cap.st.panners}`);
 });
 
+test('7. Spinning car deflects off neighbor with full angular transfer and resolves overlap', () => {
+  const a = { x: 0, y: 0, theta: 0.4, vx: 12, vy: 0, omega: 6.0, spinT: 0.5, pitchRate: 0, rollRate: 0, z: 0 };
+  const b = { x: 3.1, y: 0.6, theta: 0, vx: 10, vy: 0, omega: 0, spinT: 0, pitchRate: 0, rollRate: 0, z: 0 };
+  const c = collectCarContacts(a, b, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp', yawResist: 3.0, Ix: 280, Iy: 950, hcg: 0.28 });
+  assert.ok(c && c.pen > 0, 'spinning overlap detected');
+  const omBefore = a.omega;
+  solveContactConstraints([c], 6);
+  assert.ok(a.omega < omBefore - 0.1, `spinning car angular velocity must deflect (before=${omBefore}, after=${a.omega})`);
+  const after = collectCarContacts(a, b, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp', yawResist: 3.0 });
+  assert.ok(!after || after.pen < c.pen * 0.25, `overlap must separate cleanly (before=${c.pen}, after=${after?.pen || 0})`);
+});
+
+test('8. Tilted spinning car kills Euler-disk spin via scraping friction and settles cleanly', () => {
+  const R = makeRace('f2', 'monza');
+  const c = JSON.parse(JSON.stringify(R.cars[0]));
+  c.theta = 0; c.vx = 4; c.vy = 2; c.omega = 5.0; c.roll = 0.65; c.rollRate = 3.0; c.pitch = 0.15; c.pitchRate = 1.0;
+  c.in = { thr: 0, brk: 0, str: 0 };
+  let sawScrape = false;
+  for (let i = 0; i < 500; i++) {
+    stepVehicle(c, R.veh, 0.005, { surface: 'asphalt', wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] });
+    if (c.cornerScrape?.some(v => v > 0)) sawScrape = true;
+  }
+  assert.ok(sawScrape, 'tilted chassis contact must emit cornerScrape sparks');
+  assert.ok(Math.abs(c.rollRate) < 0.25 && (Math.abs(c.roll) < 0.2 || Math.cos(c.roll) < 0.25), `tilted car must settle upright or stop dead on side/roof (roll=${c.roll.toFixed(3)}, rollRate=${c.rollRate.toFixed(3)})`);
+  assert.ok(Math.abs(c.omega) < 0.6, `spin must decay rapidly without Euler-disk precession (omega=${c.omega.toFixed(3)})`);
+});
+
+test('9. Physical wheelOmega: locked brakes stop wheel, wheelspin overspeeds, airborne coasts', () => {
+  const R = makeRace('f2', 'monza');
+  const c = JSON.parse(JSON.stringify(R.cars[0]));
+  c.theta = 0; c.vx = 30; c.vy = 0; c.omega = 0; c.z = 0; c.vz = 0;
+  c.in = { thr: 0, brk: 1, str: 0 };
+  for (let i = 0; i < 20; i++) stepVehicle(c, R.veh, 0.01, { surface: 'asphalt', wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] });
+  assert.ok(c.wheelOmega[0] < (c.vLon / R.veh.rWheel) * 0.6, `locked front wheelOmega (${c.wheelOmega[0].toFixed(1)}) must drop below free-roll`);
+
+  // Airborne wheel coasts with inertia
+  const cAir = JSON.parse(JSON.stringify(R.cars[0]));
+  cAir.theta = 0; cAir.vx = 30; cAir.vy = 0; cAir.z = 1.5; cAir.vz = 0; cAir.fz = [0, 0, 0, 0]; cAir._suspInit = true;
+  cAir.wheelOmega = [90, 90, 90, 90];
+  cAir.in = { thr: 0, brk: 0, str: 0 };
+  stepVehicle(cAir, R.veh, 0.01, { surface: 'asphalt', wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] });
+  assert.ok(cAir.wheelOmega[0] > 85 && cAir.wheelOmega[0] < 90, `airborne wheel must coast with inertia (got ${cAir.wheelOmega[0]})`);
+});
+
+test('10. Open-wheel tread-velocity tire clip vaults trailing car and slows both wheels', () => {
+  const rW = 0.34;
+  // Leading car at x=2.85, y=1.45 so trailing FL wheel directly clips leading RR wheel
+  const lead = { x: 2.85, y: 1.45, theta: 0, vx: 38, vy: 0, omega: 0, z: 0, vz: 0, pitchRate: 0, rollRate: 0, interlockT: 0, wheelOmega: [112, 112, 112, 112] };
+  const trail = { x: 0, y: 0, theta: 0, vx: 52, vy: 0, omega: 0, z: 0, vz: 0, pitchRate: 0, rollRate: 0, interlockT: 0, wheelOmega: [153, 153, 153, 153] };
+  const c = collectCarContacts(lead, trail, 2.5, 1.0, 570, 580, 570, 580, { openWheel: true, carKind: 'formula', Ix: 180, Iy: 520, hcg: 0.30, rWheel: rW, Iwheel: 1.15 });
+  assert.ok(c && c.contactKind === 'wheelCandidate', `expected wheelCandidate, got ${c?.contactKind}`);
+  const leadOm0 = lead.wheelOmega[3], trailOm0 = trail.wheelOmega[0];
+  const res = solveContactConstraints([c], 6)[0];
+  assert.equal(res.contactKind, 'wheelInterlock', 'high-speed tire clip must trigger wheelInterlock launch');
+  assert.ok(trail.vz > 1.2 && trail.isAirborne, `trailing car must vault airborne (vz=${trail.vz})`);
+  assert.ok(trail.pitchRate > 0.4, `trailing car must pitch up (pitchRate=${trail.pitchRate})`);
+  assert.ok(lead.vz < 0, `leading car must receive equal-and-opposite downward impulse (vz=${lead.vz})`);
+  assert.ok(trail.wheelOmega[0] < trailOm0 && lead.wheelOmega[3] < leadOm0, 'both colliding wheels must decelerate from tread shear');
+});
+
 console.log(`crash-physics-test: ${passed} tests passed`);

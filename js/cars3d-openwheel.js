@@ -1026,10 +1026,16 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
         if (tether) tether.visible = false;
 
         if (!det) {
-          const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
-          let omega = v / rMeters;
-          if (wheelLock && wheelLock[i]) omega = 0;
-          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+          const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+          let omega;
+          if (physOm !== null) {
+            omega = physOm;
+          } else {
+            const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
+            omega = v / rMeters;
+            if (wheelLock && wheelLock[i]) omega = 0;
+            else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+          }
           wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
           wa.spinGroup.rotation.z = wa.spinAngle;
         }

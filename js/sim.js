@@ -585,7 +585,7 @@ const _floorKerbH = new Float64Array(3);
 const _kCol = { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
 const _projOut = { segIdx: 0, s: 0, d: 0, heading: 0, nx: 0, ny: 0, dist2: 0 };
 const _spillOut = { spill: null, weight: 0, density: 0, binF: 0 };
-const _contactOpts = { openWheel: false, carKind: null, yawResist: 1, Ix: 0, Iy: 0, hcg: 0.38 };
+const _contactOpts = { openWheel: false, carKind: null, yawResist: 1, Ix: 0, Iy: 0, hcg: 0.38, rWheel: 0.34, Iwheel: 1.15 };
 const _stepEnv = {
   surface: 'asphalt', wheelSurf: _wSurf, wheelMu: _wMu, wheelCrr: _wCrr,
   wheelZ: _wZ, wheelSlopeD: _wSlopeD, wheelSlopeS: _wSlopeS, floorKerbH: _floorKerbH,
@@ -1420,6 +1420,7 @@ function resolve(R, act, rng, ev) {
   _contactOpts.carKind = R.carKind;
   _contactOpts.yawResist = yawResist;
   _contactOpts.Ix = R.veh.Ix; _contactOpts.Iy = R.veh.Iy; _contactOpts.hcg = R.veh.hcg;
+  _contactOpts.rWheel = R.veh.rWheel; _contactOpts.Iwheel = R.veh.Iwheel;
   const broadD = R.L * 1.4;
   const broadD2 = broadD * broadD;
   for (let a = 0; a < act.length; a++) {
@@ -1445,15 +1446,28 @@ function resolve(R, act, rng, ev) {
     _contactOpts.openWheel = R.openWheel;
     _contactOpts.carKind = R.carKind;
   }
+  const wrecks = [];
   for (let wi = 0; wi < R.cars.length; wi++) {
     const w = R.cars[wi];
-    if (!wreckOnTrack(R, w)) continue;
+    if (!w.out || w.rec === 'done' || w.rec === 'towed') continue;
+    wrecks.push(w);
     for (let a = 0; a < act.length; a++) {
       const x = act[a];
       const dx = x.x - w.x, dy = x.y - w.y;
       if (dx * dx + dy * dy > broadD2) continue;
       const c = collectCarContacts(x, w, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
       if (c) contacts.push(c);
+    }
+  }
+  for (let i = 0; i < wrecks.length; i++) {
+    const wa = wrecks[i];
+    for (let j = i + 1; j < wrecks.length; j++) {
+      const wb = wrecks[j];
+      if ((wa.v || 0) <= 0.2 && Math.abs(wa.omega || 0) <= 0.2 && (wb.v || 0) <= 0.2 && Math.abs(wb.omega || 0) <= 0.2) continue;
+      const dx = wa.x - wb.x, dy = wa.y - wb.y;
+      if (dx * dx + dy * dy > broadD2) continue;
+      const c = collectCarContacts(wa, wb, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
+      if (c) { c.isWreckPair = true; contacts.push(c); }
     }
   }
   if (contacts.length) {
@@ -1465,7 +1479,7 @@ function resolve(R, act, rng, ev) {
     for (const car of touched) reproject(car);
     for (let k = 0; k < results.length; k++) {
       const res = results[k];
-      if (contacts[k].isSc) continue;
+      if (contacts[k].isSc || contacts[k].isWreckPair) continue;
       const x = res.a, y = res.b;
       if (T) {
         T.contactCount++;
