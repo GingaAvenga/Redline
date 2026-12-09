@@ -1,12 +1,12 @@
-// 3D race FX system: skidmarks, tire smoke, sparks with glow sprites, debris, shockwave rings, and track spills.
+// 3D race FX system: contact-patch tire/mud ribbons, pixel-volumetric smoke & fire, sparks with glow sprites, debris, shockwave rings, and track spills.
 import * as THREE from 'three';
 import { pose } from './geometry.js';
 import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  const MAX_SKIDS = 900, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
-  let parts = [], sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
+  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 384, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
+  let parts = [], wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
@@ -81,8 +81,6 @@ export function createFxSystem(scene, view) {
     return { inst, alphas, alphaAttr };
   }
 
-  const skidGeo = new THREE.PlaneGeometry(1, 0.34);
-  skidGeo.rotateX(-Math.PI / 2);
   const scorchGeo = new THREE.CircleGeometry(1, 14);
   scorchGeo.rotateX(-Math.PI / 2);
   const ringGeo = new THREE.RingGeometry(0.76, 1, 24);
@@ -97,7 +95,6 @@ export function createFxSystem(scene, view) {
     carbon: getDebrisGeometry('carbon'),
     rubber: getDebrisGeometry('rubber'),
   };
-  const smokeGeo = new THREE.IcosahedronGeometry(0.45, 1);
   const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
   const glowGeo = new THREE.PlaneGeometry(1.8, 1.8);
   const sparkGlowTex = (() => {
@@ -114,22 +111,151 @@ export function createFxSystem(scene, view) {
     g.fillRect(0, 0, 64, 64);
     return new THREE.CanvasTexture(c);
   })();
-  const skidMat = new THREE.MeshBasicMaterial({
-    color: 0x0d0e11, transparent: true, opacity: 0.48, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-  });
   const scorchMat = new THREE.MeshBasicMaterial({
     color: 0x0a0a0c, transparent: true, opacity: 0.62, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
   });
 
-  const skidPool = makeInstPool(skidGeo, skidMat, MAX_SKIDS, { renderOrder: 16 });
-  const scorchPool = makeInstPool(scorchGeo, scorchMat, MAX_SCORCH, { renderOrder: 16 });
-  let skidHead = 0, skidCount = 0, scorchHead = 0, scorchCount = 0;
+  // ---- Pooled ring-buffered contact-patch ribbon mesh (tire rubber + carried-on mud streaks) ----
+  const RIBBON_Y = 0.0045;
+  const RIBBON_UV_PER_M = 0.5; // texture length = 2 m of tire travel
+  const ssm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  function createContactPatchTexture() {
+    if (typeof document === 'undefined') return null;
+    const TW = 128, TH = 256;
+    const c = document.createElement('canvas');
+    c.width = TW; c.height = TH;
+    const g = c.getContext('2d');
+    if (!g || !g.createImageData) return null;
+    const img = g.createImageData(TW, TH);
+    const px = img.data;
+    let seed = 90210;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    // Fine longitudinal rubber-grain striations: coherent per-column weight with slow integer-frequency drift
+    // along V (integer cycles keep the texture seamless when it repeats along the ribbon).
+    const grain = new Float32Array(TW), gFreq = new Uint8Array(TW), gPhase = new Float32Array(TW);
+    for (let x = 0; x < TW; x++) { grain[x] = 0.55 + 0.45 * rnd(); gFreq[x] = 1 + Math.floor(rnd() * 3); gPhase[x] = rnd() * 6.2832; }
+    for (let x = 0; x < TW; x++) grain[x] = 0.25 * grain[(x + TW - 1) % TW] + 0.5 * grain[x] + 0.25 * grain[(x + 1) % TW];
+    for (let y = 0; y < TH; y++) {
+      const v = (y + 0.5) / TH;
+      // Subtle longitudinal chatter bands (integer harmonics => tileable)
+      const chatter = 0.80 + 0.20 * (0.5 + 0.5 * Math.sin(6.2832 * 3 * v + 1.3)) * (0.55 + 0.45 * Math.sin(6.2832 * 7 * v + 0.4));
+      for (let x = 0; x < TW; x++) {
+        const u = (x + 0.5) / TW;
+        const edge = ssm(0, 0.16, u) * ssm(1, 0.84, u);
+        const sh = (Math.abs(u - 0.5) - 0.30) / 0.13;
+        const shoulder = 0.78 + 0.28 * Math.exp(-sh * sh);
+        const drift = 0.84 + 0.16 * Math.sin(6.2832 * gFreq[x] * v + gPhase[x]);
+        const bristle = 0.88 + 0.12 * rnd();
+        const a = Math.min(1, Math.max(0, edge * shoulder * grain[x] * drift * chatter * bristle));
+        const o = (y * TW + x) * 4;
+        px[o] = 255; px[o + 1] = 255; px[o + 2] = 255; px[o + 3] = Math.round(a * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.userData.shared = true;
+    return tex;
+  }
+  const contactPatchTex = createContactPatchTexture();
+  const ribbonMat = new THREE.MeshBasicMaterial({
+    map: contactPatchTex, color: 0xffffff, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+  });
+  ribbonMat.customProgramCacheKey = () => 'redline-fx-ribbon-v1';
+  ribbonMat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\n attribute float aVertAlpha;\n varying float vVertAlpha;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vVertAlpha = aVertAlpha;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\n varying float vVertAlpha;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.a *= vVertAlpha;');
+  };
+  const rbPos = new Float32Array(MAX_RIBBON_QUADS * 12), rbUv = new Float32Array(MAX_RIBBON_QUADS * 8);
+  const rbCol = new Float32Array(MAX_RIBBON_QUADS * 12), rbAlpha = new Float32Array(MAX_RIBBON_QUADS * 4);
+  const rbIdx = new Uint32Array(MAX_RIBBON_QUADS * 6);
+  for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
+    const v = q * 4, i = q * 6;
+    rbIdx[i] = v; rbIdx[i + 1] = v + 1; rbIdx[i + 2] = v + 2; rbIdx[i + 3] = v; rbIdx[i + 4] = v + 2; rbIdx[i + 5] = v + 3;
+  }
+  const ribbonGeo = new THREE.BufferGeometry();
+  const rbAttrs = {
+    position: new THREE.BufferAttribute(rbPos, 3), uv: new THREE.BufferAttribute(rbUv, 2),
+    color: new THREE.BufferAttribute(rbCol, 3), aVertAlpha: new THREE.BufferAttribute(rbAlpha, 1),
+  };
+  for (const k in rbAttrs) { if (THREE.DynamicDrawUsage) rbAttrs[k].setUsage(THREE.DynamicDrawUsage); ribbonGeo.setAttribute(k, rbAttrs[k]); }
+  ribbonGeo.setIndex(new THREE.BufferAttribute(rbIdx, 1));
+  ribbonGeo.setDrawRange(0, 0);
+  const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+  ribbonMesh.frustumCulled = false;
+  ribbonMesh.renderOrder = 16.2;
+  fxGroup.add(ribbonMesh);
+  let ribbonHead = 0, ribbonCount = 0, ribbonDirty = false;
 
-  const smokeMat = patchInstAlphaMat(new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.NormalBlending, depthWrite: false,
-  }), 'redline-fx-smoke-v1');
+  // Stamp one tapered quad between two cross-sections (a -> b); each carries centre, perpendicular, half-width, alpha, rgb, V.
+  function pushRibbonQuad(a, b) {
+    const q = ribbonHead, p = q * 12, u = q * 8, cI = q * 12, aI = q * 4;
+    const lx0 = a.x + a.px * a.hw, lz0 = a.z + a.pz * a.hw, rx0 = a.x - a.px * a.hw, rz0 = a.z - a.pz * a.hw;
+    const lx1 = b.x + b.px * b.hw, lz1 = b.z + b.pz * b.hw, rx1 = b.x - b.px * b.hw, rz1 = b.z - b.pz * b.hw;
+    rbPos[p] = lx0; rbPos[p + 1] = a.y; rbPos[p + 2] = lz0;
+    rbPos[p + 3] = rx0; rbPos[p + 4] = a.y; rbPos[p + 5] = rz0;
+    rbPos[p + 6] = rx1; rbPos[p + 7] = b.y; rbPos[p + 8] = rz1;
+    rbPos[p + 9] = lx1; rbPos[p + 10] = b.y; rbPos[p + 11] = lz1;
+    rbUv[u] = 0; rbUv[u + 1] = a.v; rbUv[u + 2] = 1; rbUv[u + 3] = a.v; rbUv[u + 4] = 1; rbUv[u + 5] = b.v; rbUv[u + 6] = 0; rbUv[u + 7] = b.v;
+    for (let k = 0; k < 2; k++) {
+      rbCol[cI + k * 3] = a.r; rbCol[cI + k * 3 + 1] = a.g; rbCol[cI + k * 3 + 2] = a.b;
+      rbCol[cI + 6 + k * 3] = b.r; rbCol[cI + 6 + k * 3 + 1] = b.g; rbCol[cI + 6 + k * 3 + 2] = b.b;
+    }
+    rbAlpha[aI] = a.a; rbAlpha[aI + 1] = a.a; rbAlpha[aI + 2] = b.a; rbAlpha[aI + 3] = b.a;
+    ribbonHead = (ribbonHead + 1) % MAX_RIBBON_QUADS;
+    if (ribbonCount < MAX_RIBBON_QUADS) ribbonCount++;
+    ribbonGeo.setDrawRange(0, ribbonCount * 6);
+    ribbonDirty = true;
+  }
+  function flushRibbon() {
+    if (!ribbonDirty) return;
+    for (const k in rbAttrs) rbAttrs[k].needsUpdate = true;
+    ribbonDirty = false;
+  }
+  function endWheelTrail(t, scale) {
+    if (!t.has) return;
+    t.has = false;
+    if (t.a < 0.02) return;
+    // Tapered tail: ribbon fades to zero ahead of the last contact point along the heading
+    const hx = t.pz, hz = -t.px, len = 0.35 * scale;
+    pushRibbonQuad(t, { x: t.x + hx * len, y: t.y, z: t.z + hz * len, px: t.px, pz: t.pz, hw: t.hw * 0.7, a: 0, r: t.r, g: t.g, b: t.b, v: t.v + len * RIBBON_UV_PER_M / scale });
+  }
+  // One call per tire per frame. opts: { active, wx, wy, s, d, vx, vy, ang, widthM, alpha, r, g, b } (r,g,b linear 0..1)
+  function addWheelRibbon(key, o) {
+    let t = wheelTrails.get(key);
+    if (!t) { t = { has: false, x: 0, y: 0, z: 0, px: 0, pz: 1, hw: 0, a: 0, r: 0, g: 0, b: 0, v: 0 }; wheelTrails.set(key, t); }
+    const scale = view.getScale();
+    if (!o || !o.active) { endWheelTrail(t, scale); return; }
+    const w = toWorld(o.wx, o.wy, o.s || 0, o.d || 0);
+    const sp = Math.hypot(o.vx, o.vy);
+    // Align to the tire's ground velocity vector (fall back to body heading when nearly stationary)
+    const hx = sp > 1.5 ? o.vx / sp : Math.cos(o.ang || 0), hz = sp > 1.5 ? o.vy / sp : Math.sin(o.ang || 0);
+    const cur = { x: w.x, y: w.y + RIBBON_Y, z: w.z, px: -hz, pz: hx, hw: Math.max(0.004, o.widthM * scale * 0.5), a: o.alpha, r: o.r, g: o.g, b: o.b, v: 0 };
+    if (t.has) {
+      const dist = Math.hypot(cur.x - t.x, cur.z - t.z);
+      if (dist < 0.08 * scale) return;
+      if (dist > 8 * scale) t.has = false;
+      else {
+        cur.v = t.v + dist * RIBBON_UV_PER_M / scale;
+        pushRibbonQuad(t, cur);
+        Object.assign(t, cur);
+        return;
+      }
+    }
+    // Tapered start: first cross-section is fully transparent and ramps in over the next segment
+    Object.assign(t, cur, { a: 0, v: 0, has: true });
+  }
+  const scorchPool = makeInstPool(scorchGeo, scorchMat, MAX_SCORCH, { renderOrder: 16 });
+  let scorchHead = 0, scorchCount = 0;
+
   const sparkMat = patchInstAlphaMat(new THREE.MeshBasicMaterial({
     color: 0xffffff, transparent: true, opacity: 1.0, blending: THREE.AdditiveBlending, depthWrite: false,
   }), 'redline-fx-spark-v1');
@@ -140,7 +266,155 @@ export function createFxSystem(scene, view) {
     color: 0xffffff, transparent: true, opacity: 1.0, side: THREE.DoubleSide, depthWrite: false,
   }), 'redline-fx-ring-v1');
 
-  const smokePool = makeInstPool(smokeGeo, smokeMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
+  // ---- Teardown-style pixel-volumetric smoke & fire: fixed pool of instanced billboards, custom fragment shader ----
+  const VOL_PIXELS = 18;
+  const volSunDir = new THREE.Vector3(0.5, 0.8, 0.4).normalize();
+  const volFirePos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+  const volUniforms = {
+    uTime: { value: 0 }, uPixels: { value: VOL_PIXELS }, uSunDir: { value: volSunDir },
+    uSunColor: { value: new THREE.Color(1.0, 0.93, 0.80) }, uAmbient: { value: new THREE.Color(0.36, 0.44, 0.58) },
+    uFirePos: { value: volFirePos }, uFireRange: { value: 1 },
+  };
+  const VOL_VERT = `
+    attribute vec4 aCenterSize;
+    attribute vec4 aState;
+    attribute vec4 aColorGlow;
+    varying vec2 vUv;
+    varying vec4 vState;
+    varying vec4 vColorGlow;
+    varying vec3 vWorld;
+    varying float vRadius;
+    void main() {
+      vUv = position.xy;
+      vState = aState;
+      vColorGlow = aColorGlow;
+      vRadius = aCenterSize.w;
+      vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+      vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+      vWorld = aCenterSize.xyz + (camRight * position.x + camUp * position.y) * aCenterSize.w;
+      vec4 mv = viewMatrix * vec4(aCenterSize.xyz, 1.0);
+      mv.xy += position.xy * aCenterSize.w;
+      gl_Position = projectionMatrix * mv;
+    }
+  `;
+  const VOL_FRAG = `
+    uniform float uTime;
+    uniform float uPixels;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    uniform vec3 uAmbient;
+    uniform vec4 uFirePos[4];
+    uniform float uFireRange;
+    varying vec2 vUv;
+    varying vec4 vState;
+    varying vec4 vColorGlow;
+    varying vec3 vWorld;
+    varying float vRadius;
+
+    float h21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    float vn(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y);
+    }
+    float fbm(vec2 p) { return vn(p) * 0.6 + vn(p * 2.07 + vec2(5.3, 1.7)) * 0.4; }
+    float bayer2(vec2 a) { a = mod(floor(a), 2.0); return fract(a.x * 0.5 + a.y * a.y * 0.75); }
+    float bayer4(vec2 a) { return bayer2(a * 0.5) * 0.25 + bayer2(a); }
+
+    void main() {
+      float age = vState.x, seed = vState.y, kind = vState.z, gY = vState.w;
+      bool isFire = kind > 1.5 && kind < 2.5;
+      bool isWreck = kind > 0.5 && kind < 1.5;
+      bool isDust = kind > 2.5;
+      // Unified pixel look: snap silhouette, noise and lighting to one puff-local pixel grid
+      vec2 q = (floor((vUv * 0.5 + 0.5) * uPixels) + 0.5) / uPixels * 2.0 - 1.0;
+      float r2 = dot(q, q);
+      vec2 sp = q * 1.7 + vec2(seed * 17.3, seed * 9.1);
+      vec2 flow = vec2(0.0, -uTime * (isFire ? 2.4 : 0.55));
+      float n = fbm(sp + flow);
+      float n2v = fbm(sp * 1.9 + flow * 1.4 + 3.7);
+      float dist = sqrt(r2) + (n - 0.5) * 0.62;
+      float body = 1.0 - smoothstep(0.50, 0.92, dist);
+      float ageIn = smoothstep(0.0, 0.10, age);
+      float ageOut = pow(max(0.0, 1.0 - age), isFire ? 0.7 : 0.9);
+      float ground = smoothstep(-0.20, 0.45, (vWorld.y - gY) / max(0.02, vRadius));
+      float dens = isFire ? 1.0 : isWreck ? 0.97 : isDust ? 0.78 : 0.92;
+      float a = body * ageIn * ageOut * dens * ground;
+      // 4x4 ordered Bayer dither on a 2px grid gives crisp pixel fade-out instead of soft alpha
+      if (a <= bayer4(floor(gl_FragCoord.xy * 0.5)) * 0.92 + 0.04) discard;
+
+      // Procedural spherical normal perturbed by the FBM, lifted to world space via camera axes
+      float zz = sqrt(max(0.0, 1.0 - r2));
+      vec3 nV = normalize(vec3(q + (vec2(n, n2v) - 0.5) * 0.55, zz + 0.25));
+      vec3 cR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+      vec3 cU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+      vec3 cB = vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+      vec3 wN = normalize(cR * nV.x + cU * nV.y + cB * nV.z);
+      float sun = clamp(dot(wN, uSunDir) * 0.85 + 0.15, 0.0, 1.0);
+      sun = floor(sun * 4.0 + 0.5) / 4.0;
+      vec3 amb = uAmbient * (0.45 + 0.55 * (wN.y * 0.5 + 0.5));
+      vec3 lit = amb * 0.9 + uSunColor * sun * 0.85;
+      vec3 base = vColorGlow.rgb;
+      float fireL = vColorGlow.w;
+      for (int i = 0; i < 4; i++) {
+        float w = uFirePos[i].w;
+        if (w > 0.0) fireL += w * (1.0 - smoothstep(0.0, uFireRange, distance(vWorld, uFirePos[i].xyz)));
+      }
+      fireL = clamp(fireL, 0.0, 1.5);
+      float under = clamp(-wN.y * 0.8 + 0.3, 0.0, 1.0);
+      vec3 col;
+      if (isFire) {
+        // white-yellow core -> flickering orange-red mid flame -> dark rising smoke
+        float heat = (1.0 - age) * 0.75 + (1.0 - sqrt(r2)) * 0.45 + (n2v - 0.5) * 0.55;
+        heat = floor(heat * 5.0 + 0.5) / 5.0;
+        col = heat > 0.85 ? vec3(1.0, 0.93, 0.62)
+            : heat > 0.62 ? vec3(1.0, 0.70, 0.15)
+            : heat > 0.42 ? vec3(1.0, 0.42, 0.06)
+            : heat > 0.26 ? vec3(0.70, 0.12, 0.03)
+            : vec3(0.07, 0.065, 0.065) * (0.6 + lit);
+        col *= 0.92 + 0.18 * sin(uTime * 30.0 + seed * 40.0 + floor(q.y * uPixels * 0.5));
+        if (age > 0.78) col = vec3(0.07, 0.065, 0.065) * (0.6 + lit);
+      } else if (isWreck) {
+        col = (base * 3.0 + 0.02) * lit;
+        col += vec3(1.0, 0.42, 0.10) * fireL * under * (1.1 + 0.6 * n);
+      } else {
+        col = base * lit * (isDust ? 1.1 : 1.05);
+      }
+      gl_FragColor = vec4(col, isFire ? 1.0 : 0.96);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `;
+  const volMat = new THREE.ShaderMaterial({
+    uniforms: volUniforms, vertexShader: VOL_VERT, fragmentShader: VOL_FRAG,
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+  });
+  volMat.customProgramCacheKey = () => 'redline-fx-vol-v1';
+  const volGeo = new THREE.PlaneGeometry(2, 2);
+  const volA = new Float32Array(MAX_VOL * 4), volB = new Float32Array(MAX_VOL * 4), volC = new Float32Array(MAX_VOL * 4);
+  const volAttrs = {
+    aCenterSize: new THREE.InstancedBufferAttribute(volA, 4),
+    aState: new THREE.InstancedBufferAttribute(volB, 4),
+    aColorGlow: new THREE.InstancedBufferAttribute(volC, 4),
+  };
+  for (const k in volAttrs) { if (THREE.DynamicDrawUsage) volAttrs[k].setUsage(THREE.DynamicDrawUsage); volGeo.setAttribute(k, volAttrs[k]); }
+  const volMesh = new THREE.InstancedMesh(volGeo, volMat, MAX_VOL);
+  volMesh.count = 0;
+  volMesh.frustumCulled = false;
+  volMesh.renderOrder = 22;
+  fxGroup.add(volMesh);
+  // Flickering warm point lights around burning wrecks (always in the scene so lit materials never recompile)
+  const fireLights = [0, 1].map(() => {
+    const l = new THREE.PointLight(0xff7a22, 0, 10, 2);
+    fxGroup.add(l);
+    return l;
+  });
+  const VOL_LIFE_MUL = [1.8, 2.2, 1.0, 1.25];
+  const VOL_RISE = [1.4, 1.9, 2.6, 0.8];
   const sparkPool = makeInstPool(sparkGeo, sparkMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
   const sparkGlowPool = sparkGlowMat ? makeInstPool(glowGeo, sparkGlowMat, MAX_PARTS, { hasAlpha: true, hasColor: true }) : null;
   const ringPool = makeInstPool(ringGeo, ringMat, MAX_RINGS, { hasAlpha: true, hasColor: true });
@@ -264,9 +538,10 @@ export function createFxSystem(scene, view) {
   }
 
   function clearFxGroup() {
-    skidHead = 0; skidCount = 0; skidPool.inst.count = 0;
+    ribbonHead = 0; ribbonCount = 0; ribbonGeo.setDrawRange(0, 0); wheelTrails.clear();
     scorchHead = 0; scorchCount = 0; scorchPool.inst.count = 0;
-    smokePool.inst.count = 0;
+    volMesh.count = 0;
+    for (const l of fireLights) l.intensity = 0;
     sparkPool.inst.count = 0;
     if (sparkGlowPool) sparkGlowPool.inst.count = 0;
     ringPool.inst.count = 0;
@@ -283,7 +558,7 @@ export function createFxSystem(scene, view) {
     shake = 0; flashT = 0;
   }
 
-  function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke') {
+  function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke', glow = 0) {
     const scale = view.getScale();
     const isSpark = kind === 'spark';
     const isFire = kind === 'fire';
@@ -307,12 +582,15 @@ export function createFxSystem(scene, view) {
       });
       return;
     }
-    if (parts.length >= MAX_PARTS) parts.shift();
+    if (parts.length >= MAX_VOL) parts.shift();
     _col.set(col);
+    // 0 = tire smoke, 1 = wreck smoke, 2 = fire, 3 = dust/mud; untyped 'smoke' is classified by colour
+    const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
+    const k = kind === 'tire' ? 0 : kind === 'wreck' ? 1 : isFire ? 2 : kind === 'dust' ? 3 : (lum < 0.08 ? 1 : 0);
     parts.push({
-      x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y + 0.05,
-      vx: vx * scale, vy: isFire ? 2.8 : 1.15, vz: vy * scale,
-      s: sz, t: 0, life, kind,
+      x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y,
+      vx: vx * scale, vy: sz * VOL_RISE[k] * (0.7 + Math.random() * 0.6), vz: vy * scale,
+      s: sz, t: 0, life: life * VOL_LIFE_MUL[k], k, seed: Math.random() * 64, glow,
       r: _col.r, g: _col.g, b: _col.b,
     });
   }
@@ -324,18 +602,10 @@ export function createFxSystem(scene, view) {
     const w = toWorld(q.x, q.y, m.s || 0, m.d || 0);
     if (m.kind === 'skid') {
       const ang = m.a ?? q.a;
-      const sx = Math.max(0.14, m.len * scale * 1.9);
-      const sz = Math.max(0.07, m.w * scale * 1.4);
-      // Trail behind the contact patch so marks never protrude ahead of the tire
-      _dummy.position.set(w.x - Math.cos(ang) * sx * 0.5, w.y + 0.003, w.z - Math.sin(ang) * sx * 0.5);
-      _dummy.rotation.set(0, -ang, 0);
-      _dummy.scale.set(sx, 1, sz);
-      _dummy.updateMatrix();
-      skidPool.inst.setMatrixAt(skidHead, _dummy.matrix);
-      skidPool.inst.instanceMatrix.needsUpdate = true;
-      skidHead = (skidHead + 1) % MAX_SKIDS;
-      if (skidCount < MAX_SKIDS) skidCount++;
-      skidPool.inst.count = skidCount;
+      const len = Math.max(0.14, m.len * scale * 1.9), hw = Math.max(0.035, m.w * scale * 0.7);
+      const dx = Math.cos(ang), dz = Math.sin(ang);
+      const base = { y: w.y + RIBBON_Y, px: -dz, pz: dx, hw, r: 0.05, g: 0.055, b: 0.065 };
+      pushRibbonQuad({ ...base, x: w.x - dx * len, z: w.z - dz * len, a: 0, v: 0 }, { ...base, x: w.x, z: w.z, a: 0.5, v: len * RIBBON_UV_PER_M / scale });
     } else {
       const sc = Math.max(0.22, m.r * scale);
       _dummy.position.set(w.x, w.y + 0.0032, w.z);
@@ -420,12 +690,8 @@ export function createFxSystem(scene, view) {
           const ly = i === 0 ? halfT : -halfT;
           const wx = wq.x + cosA * lf - sinA * ly;
           const wy = wq.y + sinA * lf + cosA * ly;
-          const vWx = (c?.vx || 0) - (c?.omega || 0) * (wy - wq.y);
-          const vWy = (c?.vy || 0) + (c?.omega || 0) * (wx - wq.x);
-          const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
-          addMark({ kind: 'skid', wx, wy, s: e.s, d: e.d, a: skidAng, w: Math.max(0.24, carW * 0.17), len: R.L * 0.45 });
           for (let k = 0; k < 2; k++) {
-            emit(wx, wy, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.18 + Math.random() * 0.12), 0xf0f2f5, 0.72, 'smoke');
+            emit(wx, wy, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.18 + Math.random() * 0.12), 0xf0f2f5, 0.72, 'tire');
           }
         }
       } else if (e.type === 'rub') {
@@ -471,7 +737,7 @@ export function createFxSystem(scene, view) {
         }
         for (let i = 0; i < 6; i++) {
           const a = Math.random() * 6.28, sp = u * (0.8 + Math.random() * 1.8) * imp;
-          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * (0.28 + Math.random() * 0.16), 0xd8d2c5, 0.65, 'smoke');
+          emit(q.x, q.y, e.s, Math.cos(a) * sp, Math.sin(a) * sp, carW * (0.28 + Math.random() * 0.16), 0xd8d2c5, 0.65, 'dust');
         }
       } else if (e.type === 'aeroLoss') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
@@ -491,7 +757,7 @@ export function createFxSystem(scene, view) {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
         emitContactSparks(q.x, q.y, e.s, e.nx, e.ny, e.rvx, e.rvy, 3, u * 1.2, u * 2.2, carW * 0.055, 0xffe066, 0.15);
         for (let i = 0; i < 2; i++) {
-          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'smoke');
+          emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'wreck');
         }
       } else if (e.type === 'spill' || e.type === 'spillKick') {
         const col = e.kind === 'gravel' ? 0xc8b28e : e.kind === 'grass_clippings' ? 0x5d8232 : e.kind === 'dark_mud' ? 0x3b2c1d : 0x7d6245;
@@ -500,7 +766,7 @@ export function createFxSystem(scene, view) {
         const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
         const nPuff = e.type === 'spill' ? 2 : 1;
         for (let i = 0; i < nPuff; i++) {
-          emit(wx, wy, e.s, (Math.random() - 0.5) * carW * 0.42, (Math.random() - 0.5) * carW * 0.42, carW * 0.11, col, 0.36, 'smoke');
+          emit(wx, wy, e.s, (Math.random() - 0.5) * carW * 0.42, (Math.random() - 0.5) * carW * 0.42, carW * 0.11, col, 0.36, 'dust');
         }
         if (Math.random() < (e.type === 'spill' ? 0.65 : 0.35)) {
           const a = Math.random() * 6.28, sp = carW * (0.45 + Math.random() * 0.95);
@@ -805,31 +1071,51 @@ export function createFxSystem(scene, view) {
         ringPool.alphaAttr.needsUpdate = true;
       }
 
+      volTime += dt;
+      volUniforms.uTime.value = volTime;
+      const sd = view.getSunDir && view.getSunDir();
+      if (sd) volSunDir.copy(sd);
+      const carLW = (R.L || 4.8) * scale;
+      volUniforms.uFireRange.value = Math.max(0.5, carLW * 3.2);
+      let nFire = 0;
+      for (const c of R.cars) {
+        if (!(c.fire > 0.2) || nFire >= 4) continue;
+        const wq = carWorldPose(c);
+        const fw = toWorld(wq.x, wq.y, c.s, c.d);
+        volFirePos[nFire].set(fw.x, fw.y + carLW * 0.2, fw.z, Math.min(1, c.fire * 2.2));
+        if (nFire < 2) {
+          const fl = fireLights[nFire];
+          const flick = 0.75 + 0.25 * Math.sin(volTime * 23 + nFire * 1.7) + 0.15 * Math.sin(volTime * 57 + c.id);
+          fl.position.set(fw.x, fw.y + carLW * 0.35, fw.z);
+          fl.intensity = 1.8 * carLW * carLW * Math.max(0.3, Math.min(1.4, c.fire * 3)) * flick;
+          fl.distance = carLW * 7;
+        }
+        nFire++;
+      }
+      for (let i = nFire; i < 4; i++) volFirePos[i].w = 0;
+      for (let i = nFire; i < 2; i++) fireLights[i].intensity = 0;
+      flushRibbon();
+
       let smokeCount = 0;
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i]; p.t += dt;
         if (p.t >= p.life) { parts.splice(i, 1); continue; }
+        const drag = p.k === 2 ? 1 : Math.max(0, 1 - 1.8 * dt);
+        p.vx *= drag; p.vz *= drag;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
-        const fade = 1 - p.t / p.life;
-        const sc = p.kind === 'smoke' ? p.s * (1 + p.t * 1.45) : p.s;
-        _dummy.position.set(p.x, p.y, p.z);
-        _dummy.rotation.set(0, 0, 0);
-        _dummy.scale.setScalar(sc);
-        _dummy.updateMatrix();
-        smokePool.inst.setMatrixAt(smokeCount, _dummy.matrix);
-        _col.r = p.r; _col.g = p.g; _col.b = p.b;
-        smokePool.inst.setColorAt(smokeCount, _col);
-        smokePool.alphas[smokeCount] = fade * (p.kind === 'fire' ? 0.85 : 0.44);
+        const age = p.t / p.life;
+        const grow = p.k === 0 ? 0.7 + age * 2.2 : p.k === 1 ? 0.8 + age * 2.6
+          : p.k === 2 ? (age < 0.4 ? 0.7 + age : 1.1 - (age - 0.4) * 0.9) : 0.7 + age * 1.4;
+        const o = smokeCount * 4;
+        volA[o] = p.x; volA[o + 1] = p.y; volA[o + 2] = p.z; volA[o + 3] = p.s * 0.62 * grow;
+        volB[o] = age; volB[o + 1] = p.seed; volB[o + 2] = p.k; volB[o + 3] = p.groundY;
+        volC[o] = p.r; volC[o + 1] = p.g; volC[o + 2] = p.b; volC[o + 3] = p.glow;
         smokeCount++;
       }
-      smokePool.inst.count = smokeCount;
-      if (smokeCount > 0) {
-        smokePool.inst.instanceMatrix.needsUpdate = true;
-        if (smokePool.inst.instanceColor) smokePool.inst.instanceColor.needsUpdate = true;
-        smokePool.alphaAttr.needsUpdate = true;
-      }
+      volMesh.count = smokeCount;
+      if (smokeCount > 0) for (const k in volAttrs) volAttrs[k].needsUpdate = true;
 
       let sparkCount = 0;
       for (let i = sparks.length - 1; i >= 0; i--) {
@@ -885,6 +1171,7 @@ export function createFxSystem(scene, view) {
   return {
     emit,
     addMark,
+    addWheelRibbon,
     spawnDebris,
     onEvents,
     update: updateSpillsAndFx,
