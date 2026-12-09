@@ -2,15 +2,18 @@
 import { solveCarAcoustics } from './acoustics.js';
 import { clamp, setPannerPos, createCrunchCurve } from './audio-dsp.js';
 
+export const MAX_ACTIVE_VOICES = 8;
+
 export function classifyImpact(e, world) {
   let material = 'car';
   let subMaterial = null;
-  if (e?.material === 'tire') {
+  const matRaw = e?.material || e?.barrierKind;
+  if (matRaw === 'tire') {
     material = 'barrier_soft';
     subMaterial = 'tire';
-  } else if (e?.material === 'concrete' || e?.material === 'armco' || e?.material === 'safer') {
+  } else if (matRaw === 'concrete' || matRaw === 'armco' || matRaw === 'safer') {
     material = 'barrier_hard';
-    subMaterial = e.material;
+    subMaterial = matRaw;
   } else if (e?.type === 'wall') {
     material = (world?.trackType === 'street' || world?.trackType === 'oval') ? 'barrier_hard' : 'barrier_soft';
     subMaterial = world?.trackType === 'street' ? 'armco' : world?.trackType === 'oval' ? 'safer' : 'tire';
@@ -54,7 +57,6 @@ export function classifyImpact(e, world) {
 
 export function createEventSfx(getState) {
   const lastCarHitAt = new Map();
-  const MAX_ACTIVE_VOICES = 8;
   const maxVoicesPerTick = 3;
   let activeVoices = 0;
   let crunchCurve = null;

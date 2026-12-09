@@ -173,10 +173,13 @@ export function pitLane(R, c, h, rng, ev) {
                 entry.intact = true;
                 entry.detached = false;
                 entry.biasSign = 0;
+                entry.stage = 0;
+                entry.dents = [];
+                entry.dentVer = 0;
               }
             }
           }
-          if (c.cornerDmg) for (const d of c.cornerDmg) { d.D = 0; d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; d.tethered = true; }
+          if (c.cornerDmg) for (const d of c.cornerDmg) { d.D = 0; d.toe = 0; d.grip = 1; d.flat = false; d.detached = false; d.tethered = true; d.stage = 0; d.collapsed = false; d.locked = false; d.camber = 0; }
           c.frontAeroLoss = 0;
           c.rearAeroLoss = 0;
           c.puncture = 0;

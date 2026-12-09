@@ -840,3 +840,17 @@ export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, i
   }
   return out;
 }
+
+// Camera shake from an impact: faint when zoomed out or far away, punchy when zoomed in / following / close.
+export function computeImpactShake(norm, distM, focus, involvesTarget) {
+  const distAtten = 1 / (1 + (distM / 38) * (distM / 38));
+  let zoomGain = 0.5;
+  if (focus) {
+    zoomGain = (!focus.follow && focus.zoom <= 1.25)
+      ? 0.14
+      : Math.min(1.35, Math.max(0.28, 0.28 + Math.log2(Math.max(1, focus.zoom)) * 0.36));
+    if (focus.mode === 'ground') zoomGain *= 1.35;
+  }
+  if (involvesTarget) zoomGain *= 1.25;
+  return Math.min(12, norm * 8.5 * distAtten * zoomGain);
+}

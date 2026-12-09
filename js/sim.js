@@ -474,14 +474,17 @@ function stepRetired(R, c, h, ev) {
     const proj = project(G, c.x, c.y, c.segIdx);
     c.segIdx = proj.segIdx; c.s = proj.s; c.d = proj.d;
     c.yaw = wrapA(c.theta - proj.heading); c.yawV = c.omega;
-    const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false, { carKind: R.carKind, openWheel: R.openWheel });
+    const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, false, { carKind: R.carKind, openWheel: R.openWheel, Ix: R.veh.Ix, Iy: R.veh.Iy, hcg: R.veh.hcg });
     if (wRes && wRes.hit && wRes.imp > R.veh.mass * 1.5) {
       for (const sw of wRes.slots || []) {
         applySlotImpulseDamage(R, c, sw.slot, sw.jn, sw.jt, sw.px, sw.py, wRes.nx, wRes.ny, null, ev, sw.cornerIdx);
       }
       const imp = Math.min(1, wRes.imp / (R.veh.mass * 12));
-      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, relV: wRes.relVn, scrapeV: wRes.relVt });
+      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, barrierKind: wRes.barrierKind, relV: wRes.relVn, scrapeV: wRes.relVt, jn: wRes.jn, jt: wRes.jt });
     }
+    if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
+  } else if (c.v > 0) {
+    c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0;
   }
   if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
   if (c.rec === 'wait' && R.sc <= 0 && c.v < 0.05 && R.incidentResponseMode !== 'marshals') {
@@ -598,7 +601,7 @@ const _floorKerbH = new Float64Array(3);
 const _kCol = { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
 const _projOut = { segIdx: 0, s: 0, d: 0, heading: 0, nx: 0, ny: 0, dist2: 0 };
 const _spillOut = { spill: null, weight: 0, density: 0, binF: 0 };
-const _contactOpts = { openWheel: false, carKind: null, yawResist: 1 };
+const _contactOpts = { openWheel: false, carKind: null, yawResist: 1, Ix: 0, Iy: 0, hcg: 0.38, rWheel: 0.34, Iwheel: 1.15 };
 const _stepEnv = {
   surface: 'asphalt', wheelSurf: _wSurf, wheelMu: _wMu, wheelCrr: _wCrr,
   wheelZ: _wZ, wheelSlopeD: _wSlopeD, wheelSlopeS: _wSlopeS, floorKerbH: _floorKerbH,
@@ -806,7 +809,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     c.kerbSparkCool = 0.09;
   }
 
-  const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive, { carKind: R.carKind, openWheel: R.openWheel });
+  const wRes = resolveCarWallCollision(c, R.L * 0.5, R.W * 0.5, R.veh.mass, R.veh.Iz, G, R.wall, pitActive, { carKind: R.carKind, openWheel: R.openWheel, Ix: R.veh.Ix, Iy: R.veh.Iy, hcg: R.veh.hcg });
   if (wRes.hit && wRes.imp > 0 && wRes.slots && wRes.slots.length) {
     for (let si = 0; si < wRes.slots.length; si++) {
       const sw = wRes.slots[si];
@@ -828,7 +831,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     const fatal = imp > 0.65 && rng() < clamp((imp - 0.65) / 0.35, 0, 1) ** 2 / R.dur;
     if (fatal && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
     if (fatal && !c.out) retire(R, c, 'Crash', rng, ev);
-    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, relV: wRes.relVn, scrapeV: wRes.relVt });
+    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, barrierKind: wRes.barrierKind, relV: wRes.relVn, scrapeV: wRes.relVt, jn: wRes.jn, jt: wRes.jt });
   }
 
   // 3. Project (x, y) back to track coordinates
@@ -967,15 +970,16 @@ export function spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, corne
   const impScale = 1 / Math.max(partMass * 12, (R.veh?.mass || 800) * 0.35);
   const dvN = clamp(Math.abs(jn || 0) * impScale, 1.5, 14);
   const dvT = clamp((jt || 0) * impScale * 0.6, -8, 8);
-  let vx = vpx * 0.72 + ux * dvN + tx * dvT;
-  let vy = vpy * 0.72 + uy * dvN + ty * dvT;
+  // Ejected with the car's full velocity plus an outward/upward kick
+  let vx = vpx + ux * dvN + tx * dvT;
+  let vy = vpy + uy * dvN + ty * dvT;
   const sp = Math.hypot(vx, vy);
-  if (sp > 38) { vx *= 38 / sp; vy *= 38 / sp; }
-  const vz = clamp(1.2 + Math.abs(jn || 0) / Math.max(1, (R.veh?.mass || 800) * 2.5), 0.8, 5.5);
+  if (sp > 55) { vx *= 55 / sp; vy *= 55 / sp; }
+  const vz = clamp(2.0 + Math.abs(jn || 0) / Math.max(1, (R.veh?.mass || 800) * 1.8), 1.6, 6.8);
   const proj = project(G, x0, y0, c.segIdx || 0);
   const lineD = lineAt(G, proj.s);
   const id = R.nextDebrisId = (R.nextDebrisId || 1) + 1;
-  const spinBase = ((id % 2 ? 1 : -1) * (2.5 + clamp(Math.abs(jt || jn || 0) / Math.max(1, R.veh?.mass || 800), 0, 8)));
+  const spinBase = ((id % 2 ? 1 : -1) * 1.6 * (2.5 + clamp(Math.abs(jt || jn || 0) / Math.max(1, R.veh?.mass || 800), 0, 8)));
   const deb = {
     id,
     carKind: R.carKind,
@@ -1003,9 +1007,9 @@ export function spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, corne
     rx: 0,
     ry: 0,
     rz: 0,
-    vrx: spinBase * 0.8,
-    vry: spinBase * 0.6,
-    vrz: -spinBase * 0.7,
+    vrx: clamp(spinBase * 0.8, -16, 16),
+    vry: clamp(spinBase * 0.6, -16, 16),
+    vrz: clamp(-spinBase * 0.7, -16, 16),
     s: proj.s,
     d: proj.d,
     segIdx: proj.segIdx,
@@ -1049,6 +1053,12 @@ export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, 
   const lx = dx * cosT + dy * sinT;
   const ly = -dx * sinT + dy * cosT;
   const biasSign = ly >= 0 ? -1 : 1;
+  const shatterCount = 15 + Math.floor(clamp(dD, 0, 1) * 10);
+  const nLenD = Math.hypot(nx || 0, ny || 0) || 1;
+  // Inward dent normal (car frame) = opposite of the outward contact normal
+  const nlx = -((nx || 0) * cosT + (ny || 0) * sinT) / nLenD;
+  const nly = -(-(nx || 0) * sinT + (ny || 0) * cosT) / nLenD;
+  const halfLd = (R.L || 4.8) * 0.5, halfWd = (R.W || 2.0) * 0.5;
 
   if (spec.perCorner && c.cornerDmg) {
     const ci = (cornerIdx >= 0 && cornerIdx <= 3) ? cornerIdx : ((lx >= 0 ? 0 : 2) + (ly >= 0 ? 0 : 1));
@@ -1056,17 +1066,26 @@ export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, 
     if (cd && !cd.detached) {
       cd.D = clamp((cd.D || 0) + dD, 0, 1);
       cd.grip = Math.max(0.35, 1 - cd.D * 0.55);
-      cd.toe = clamp((cd.toe || 0) + biasSign * dD * 0.04, -0.08, 0.08);
+      cd.toe = clamp((cd.toe || 0) + biasSign * dD * 0.055, -0.10, 0.10);
+      if (cd.D >= 0.18) { cd.stage = Math.max(cd.stage || 0, 1); cd.camber = clamp((cd.camber || 0) + dD * 0.28, 0, 0.25); }
+      if (cd.D >= 0.60) {
+        // Stage 2: broken and dragging
+        cd.stage = 2; cd.collapsed = true; cd.flat = true; cd.locked = cd.D >= 0.72; cd.grip = 0.08;
+        cd.toe = clamp(cd.toe + biasSign * dD * 0.12, -0.22, 0.22);
+        cd.camber = clamp(0.32 + (cd.D - 0.6) * 0.45, 0.32, 0.52);
+      }
       if (cd.D >= 0.7) cd.flat = true;
       if (R.telemetry && dD > 0.15) R.telemetry.damageEvents.bentSusp++;
       if (cd.D >= 1) {
         cd.detached = true;
+        cd.stage = 3;
+        cd.collapsed = true;
         cd.tethered = jEff <= spec.breakImpulse * 1.45;
         if (R.telemetry) R.telemetry.damageEvents.detachedWheel++;
         if (!cd.tethered) {
           spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, ci);
         }
-        ev.push({ type: 'partBreak', part: cd.tethered ? 'wheelTether' : 'wheel', slot, cornerIdx: ci, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), c });
+        ev.push({ type: 'partBreak', part: cd.tethered ? 'wheelTether' : 'wheel', slot, cornerIdx: ci, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), jn, jt, shatterCount, c });
         if (!c.out && rng) retire(R, c, 'Detached wheel', rng, ev);
       }
     }
@@ -1080,9 +1099,22 @@ export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, 
   const entry = c.slotDmg[slot] || (c.slotDmg[slot] = { D: 0, intact: true, detached: false, biasSign });
   const prevD = entry.D || 0;
   entry.biasSign = biasSign;
+  const recordDent = () => {
+    if (!entry.dents) entry.dents = [];
+    entry.dentVer = (entry.dentVer || 0) + 1;
+    entry.dents.push({
+      lxNorm: lx / halfLd, lyNorm: ly / halfWd, nlx, nly,
+      strength: clamp(dD * 0.85, 0.14, 0.95), radius: clamp(0.20 + dD * 0.16, 0.18, 0.44),
+      seed: ((c.id || 0) * 31 + entry.dentVer * 17),
+    });
+    if (entry.dents.length > 6) entry.dents.shift();
+  };
+  const stageOf = D => (D >= 1 ? 3 : D >= 0.60 ? 2 : D >= 0.18 ? 1 : 0);
 
   if (spec.detachable === false) {
     entry.D = clamp(prevD + dD, 0, 0.95);
+    entry.stage = stageOf(entry.D);
+    if (dD >= 0.05) recordDent();
     entry.intact = true;
     entry.detached = false;
     c.damage = clamp((c.damage || 0) + dD * 0.08, 0, 0.25);
@@ -1091,12 +1123,14 @@ export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, 
   }
 
   entry.D = clamp(prevD + dD, 0, 1);
+  entry.stage = stageOf(entry.D);
+  if (dD >= 0.05 && entry.D < 1) recordDent();
   if (entry.D >= 1) {
     entry.D = 1;
     entry.intact = false;
     entry.detached = true;
     spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, cornerIdx);
-    ev.push({ type: 'partBreak', part: slot, slot, cornerIdx, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), c });
+    ev.push({ type: 'partBreak', part: slot, slot, cornerIdx, s: c.s, d: c.d, px, py, nx, ny, imp: clamp(dD, 0.2, 1), jn, jt, shatterCount, c });
     if (spec.frontAero > 0.1 || spec.rearAero > 0.1) {
       if (R.telemetry) R.telemetry.damageEvents.aeroLoss++;
       ev.push({ type: 'aeroLoss', c, s: c.s, d: c.d, px, py });
@@ -1412,6 +1446,8 @@ function resolve(R, act, rng, ev) {
   _contactOpts.openWheel = R.openWheel;
   _contactOpts.carKind = R.carKind;
   _contactOpts.yawResist = yawResist;
+  _contactOpts.Ix = R.veh.Ix; _contactOpts.Iy = R.veh.Iy; _contactOpts.hcg = R.veh.hcg;
+  _contactOpts.rWheel = R.veh.rWheel; _contactOpts.Iwheel = R.veh.Iwheel;
   const broadD = R.L * 1.4;
   const broadD2 = broadD * broadD;
   for (let a = 0; a < act.length; a++) {
@@ -1437,15 +1473,28 @@ function resolve(R, act, rng, ev) {
     _contactOpts.openWheel = R.openWheel;
     _contactOpts.carKind = R.carKind;
   }
+  const wrecks = [];
   for (let wi = 0; wi < R.cars.length; wi++) {
     const w = R.cars[wi];
-    if (!wreckOnTrack(R, w)) continue;
+    if (!w.out || w.rec === 'done' || w.rec === 'towed') continue;
+    wrecks.push(w);
     for (let a = 0; a < act.length; a++) {
       const x = act[a];
       const dx = x.x - w.x, dy = x.y - w.y;
       if (dx * dx + dy * dy > broadD2) continue;
       const c = collectCarContacts(x, w, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
       if (c) contacts.push(c);
+    }
+  }
+  for (let i = 0; i < wrecks.length; i++) {
+    const wa = wrecks[i];
+    for (let j = i + 1; j < wrecks.length; j++) {
+      const wb = wrecks[j];
+      if ((wa.v || 0) <= 0.2 && Math.abs(wa.omega || 0) <= 0.2 && (wb.v || 0) <= 0.2 && Math.abs(wb.omega || 0) <= 0.2) continue;
+      const dx = wa.x - wb.x, dy = wa.y - wb.y;
+      if (dx * dx + dy * dy > broadD2) continue;
+      const c = collectCarContacts(wa, wb, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
+      if (c) { c.isWreckPair = true; contacts.push(c); }
     }
   }
   if (contacts.length) {
@@ -1457,7 +1506,7 @@ function resolve(R, act, rng, ev) {
     for (const car of touched) reproject(car);
     for (let k = 0; k < results.length; k++) {
       const res = results[k];
-      if (contacts[k].isSc) continue;
+      if (contacts[k].isSc || contacts[k].isWreckPair) continue;
       const x = res.a, y = res.b;
       if (T) {
         T.contactCount++;
@@ -1477,7 +1526,7 @@ function resolve(R, act, rng, ev) {
         if (pt.slotB) applySlotImpulseDamage(R, y, pt.slotB, pt.jnAcc, pt.jtAcc, pt.x, pt.y, pt.nx, pt.ny, rng, ev, pt.cornerB);
       }
 
-      const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy, relV: Math.abs(res.relVn || 0) };
+      const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy, relV: Math.abs(res.relVn || 0), jn: res.jn, jt: res.jt };
       if (res.contactKind === 'wheelRub') {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;

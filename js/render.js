@@ -317,7 +317,7 @@ export function makeView(cv) {
   const _tqOut = { x: 0, y: 0, a: 0 };
   const _keptX = new Float64Array(5), _keptZ = new Float64Array(5);
   const _rigState = {
-    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, cornerDmg: null, slotDmg: null,
+    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, wheelOmega: null, cornerDmg: null, slotDmg: null,
     drsOpen: false, frontAeroLoss: 0, rearAeroLoss: 0, damage: 0, fire: 0, braking: false,
   };
   const _scRigState = { steer: 0, v: 0 };
@@ -385,6 +385,11 @@ export function makeView(cv) {
     carWorldPose,
     getCarMeshes: () => carMeshes,
     getSunDir: () => sunDir,
+    getCameraFocus: () => ({
+      x: cx0 + cam.panX / Math.max(1e-6, scale),
+      y: cy0 + cam.panY / Math.max(1e-6, scale),
+      zoom: cam.zoom, follow: cam.follow, targetId: cam.targetId, mode: camMode,
+    }),
   });
 
   const hudOverlay = createHudOverlay(hg, {
@@ -824,8 +829,10 @@ export function makeView(cv) {
     }
 
     const shake = fxSys.getShake();
-    const sx = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
-    const sz = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
+    const shHalfH = baseHalfH / Math.max(1, cam.zoom);
+    const shAmp = shake > 0 ? 2 * shHalfH * 0.011 * shake : 0;
+    const sx = shake > 0 ? (Math.random() - 0.5) * shAmp : 0;
+    const sz = shake > 0 ? (Math.random() - 0.5) * shAmp : 0;
     const aspect = W / H;
     const halfH = baseHalfH / cam.zoom;
     const halfW = halfH * aspect;
@@ -850,6 +857,12 @@ export function makeView(cv) {
         gw.y + camH,
         gw.z - dirZ * distBack + sideZ * distBack * 0.16
       );
+      if (shake > 0) {
+        const gAmp = shake * 0.011 * distBack * 0.5;
+        perspCamera.position.x += (Math.random() - 0.5) * gAmp;
+        perspCamera.position.y += (Math.random() - 0.5) * gAmp;
+        perspCamera.position.z += (Math.random() - 0.5) * gAmp;
+      }
       perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
       updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);
     } else {
@@ -1011,6 +1024,7 @@ export function makeView(cv) {
           _rigState.comp = c.comp;
           _rigState.wheelLock = c.wheelLock;
           _rigState.wheelSpin = c.wheelSpin;
+          _rigState.wheelOmega = c.wheelOmega;
           _rigState.cornerDmg = c.cornerDmg;
           _rigState.slotDmg = c.slotDmg;
           _rigState.drsOpen = drsOpen;
@@ -1181,13 +1195,24 @@ export function makeView(cv) {
             if (!entry.updateRig || c.cornerDmg[wi]?.tethered === false) {
               entry.wheels[wi].visible = !det;
             }
-            if (det && c.v > 3 && chance(45)) {
+            const cdW = c.cornerDmg[wi];
+            const scrapeW = (c.cornerScrape?.[wi] || 0) > 0.1 || cdW?.collapsed || det;
+            if (scrapeW && c.v > 2.5 && !c.out) {
+              // Continuous rooster tail: sparks thrown rearward from the scraping corner
               if (!trigInit) { cosA = Math.cos(ang); sinA = Math.sin(ang); trigInit = true; }
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
               const sx = wq.x + cosA * lx - sinA * ly;
               const sy = wq.y + sinA * lx + cosA * ly;
-              fxSys.emit(sx, sy, c.s, (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8, carW * 0.08, 0xffe066, 0.24, 'spark');
+              const vm = Math.max(1, Math.hypot(c.vx || 0, c.vy || 0));
+              const nTail = 1 + Math.floor(Math.min(3, c.v / 25)) + (chance(60) ? 1 : 0);
+              for (let k = 0; k < nTail; k++) {
+                const back = (0.35 + Math.random() * 0.5) * Math.min(vm, 60);
+                fxSys.emit(sx, sy, c.s,
+                  -(c.vx || 0) / vm * back + (Math.random() - 0.5) * u * 1.4,
+                  -(c.vy || 0) / vm * back + (Math.random() - 0.5) * u * 1.4,
+                  carW * 0.07, Math.random() < 0.5 ? 0xfff3b0 : 0xff9e2c, 0.26, 'spark');
+              }
             }
           }
         }

@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
 import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes } from './cars3d-geom.js';
-import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals } from './cars3d-openwheel.js';
+import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals, applyCornerStageVisual } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
 import { registerHyperParts } from './cars3d-hyper.js';
@@ -276,13 +276,20 @@ function createKartRig(L, W, c1, c2, opts = {}) {
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
       wa.uprightGroup.visible = !det;
       if (!det) {
-        const rMeters = Math.max(0.08, carLMeters * (wa.r / L));
-        let omega = v / rMeters;
-        if (wheelLock && wheelLock[i]) omega = 0;
-        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+        let omega;
+        if (physOm !== null) {
+          omega = physOm;
+        } else {
+          const rMeters = Math.max(0.08, carLMeters * (wa.r / L));
+          omega = v / rMeters;
+          if (wheelLock && wheelLock[i]) omega = 0;
+          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
+      applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
     }
   }
 
@@ -456,13 +463,20 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
       wa.uprightGroup.visible = !det;
       if (!det) {
-        const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
-        let omega = v / rMeters;
-        if (wheelLock && wheelLock[i]) omega = 0;
-        else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+        let omega;
+        if (physOm !== null) {
+          omega = physOm;
+        } else {
+          const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
+          omega = v / rMeters;
+          if (wheelLock && wheelLock[i]) omega = 0;
+          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+        }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
       }
+      applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
     }
     // Progressive front splitter/bumper damage (legacy fallback when slotDmg has no front entry)
     if (!state?.slotDmg?.splitter && !state?.slotDmg?.frontBumper) {
