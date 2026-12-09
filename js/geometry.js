@@ -9,10 +9,14 @@ const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
 // Exact 2D periodic box-constrained minimum-curvature racing line (Braghin / Heilmeier QP):
-// min_{|d|<=lim} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
+// min_{lo_i<=d_i<=hi_i} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
 // where r_k = c_k + d_k * n_k. Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + PDAS.
-function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
+export function solveRacingLine(cx, cy, nx, ny, ds, hw, limOrLo, isOval, hiOpt = null) {
   const N = cx.length;
+  const loArr = typeof limOrLo === 'number' ? null : limOrLo;
+  const hiArr = hiOpt || null;
+  const loAt = i => (loArr ? loArr[i] : -limOrLo);
+  const hiAt = i => (hiArr ? hiArr[i] : limOrLo);
   const invDs2 = 1 / (ds * ds), invDs4 = invDs2 * invDs2;
 
   // Lightly Gaussian-smooth c''_k to strip C1 Catmull-Rom OSM knot ripples without blurring chicane apexes
@@ -95,8 +99,14 @@ function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
 
   const solveActive = () => {
     for (let i = 0; i < N; i++) {
-      if (active[i] !== 0) { da0[i] = a0[i] + big; drhs[i] = rhsBase[i] + big * active[i] * lim; }
-      else { da0[i] = a0[i]; drhs[i] = rhsBase[i]; }
+      if (active[i] !== 0) {
+        const bound = active[i] > 0 ? hiAt(i) : loAt(i);
+        da0[i] = a0[i] + big;
+        drhs[i] = rhsBase[i] + big * bound;
+      } else {
+        da0[i] = a0[i];
+        drhs[i] = rhsBase[i];
+      }
     }
     for (let i = 0; i < m; i++) {
       let di = da0[i];
@@ -134,21 +144,22 @@ function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
       const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
       const g = a0[i] * d[i] + a1[im1] * d[im1] + a1[i] * d[ip1] + a2[im2] * d[im2] + a2[i] * d[ip2] - rhsBase[i];
       let na = 0;
-      if (d[i] > lim + 1e-6 || (active[i] === 1 && g < 0)) na = 1;
-      else if (d[i] < -lim - 1e-6 || (active[i] === -1 && g > 0)) na = -1;
+      if (d[i] > hiAt(i) + 1e-6 || (active[i] === 1 && g < 0)) na = 1;
+      else if (d[i] < loAt(i) - 1e-6 || (active[i] === -1 && g > 0)) na = -1;
       if (na !== active[i]) { active[i] = na; changed++; }
     }
     if (changed === 0) { converged = true; break; }
   }
   if (!converged) {
-    for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+    for (let i = 0; i < N; i++) d[i] = d[i] < loAt(i) ? loAt(i) : d[i] > hiAt(i) ? hiAt(i) : d[i];
     for (let it = 0; it < 60; it++) {
       let maxD = 0;
       for (let i = 0; i < N; i++) {
         const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
         const target = (rhsBase[i] - a1[im1] * d[im1] - a1[i] * d[ip1] - a2[im2] * d[im2] - a2[i] * d[ip2]) / a0[i];
         const nv = d[i] + 1.3 * (target - d[i]);
-        const cl = nv < -lim ? -lim : nv > lim ? lim : nv;
+        const loI = loAt(i), hiI = hiAt(i);
+        const cl = nv < loI ? loI : nv > hiI ? hiI : nv;
         const diff = Math.abs(cl - d[i]);
         if (diff > maxD) maxD = diff;
         d[i] = cl;
@@ -156,7 +167,7 @@ function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
       if (maxD < 1e-5) break;
     }
   }
-  for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+  for (let i = 0; i < N; i++) d[i] = d[i] < loAt(i) ? loAt(i) : d[i] > hiAt(i) ? hiAt(i) : d[i];
   return d;
 }
 

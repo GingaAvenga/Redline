@@ -1,5 +1,4 @@
-// 2D Rigid-Body + Pacejka Tire Physics & Impulse Collisions
-import { CAR_SHAPES } from './data.js';
+// 2D Rigid-Body + Pacejka Tire Physics
 
 export const RHO = 1.225;
 export const GRAV = 9.81;
@@ -15,7 +14,7 @@ export const SURFACE = {
 
 export const VEH = {
   kart:    { openWheel: false, solidRearAxle: true, Ix: 18,  Iy: 28,   trackW: 1.05, rideH: 0.035, kSusp: 38000,  cSusp: 2200, kArb: 14000, bumpGap: 0.028, bumpK: 95000,  mass: 165,  Iz: 38,   wb: 1.05, wf: 0.43, hcg: 0.28, maxSteer: 0.48, mu0: 1.45, loadSens: 0.08, B: 10.0, C: 1.45, E: -0.25, rearGripBias: 1.02, brakeBias: 0.77, driveBias: 0,    maxDriveG: 1.00, maxBrakeG: 1.60, CdA: 0.65, ClA: 0.05, aeroBal: 0.45, Crr: 0.015, relaxLen: 0.18 },
-  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 85000,  cSusp: 4800, kArb: 32000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.50, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.25 },
+  formula: { openWheel: true,  Ix: 180, Iy: 520,  trackW: 1.45, rideH: 0.045, kSusp: 95000,  cSusp: 5400, kArb: 40000, bumpGap: 0.018, bumpK: 320000, mass: 570,  Iz: 580,  wb: 2.75, wf: 0.44, hcg: 0.30, maxSteer: 0.42, mu0: 1.65, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.25, maxBrakeG: 2.40, CdA: 0.95, ClA: 1.85, aeroBal: 0.43, Crr: 0.015, relaxLen: 0.21 },
   gp:      { openWheel: true,  Ix: 280, Iy: 950,  trackW: 1.65, rideH: 0.040, kSusp: 120000, cSusp: 6500, kArb: 45000, bumpGap: 0.016, bumpK: 420000, mass: 800,  Iz: 1150, wb: 3.60, wf: 0.46, hcg: 0.28, maxSteer: 0.40, mu0: 1.85, loadSens: 0.040, B: 12.5, C: 1.50, E: -0.35, rearGripBias: 1.10, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.55, maxBrakeG: 4.80, CdA: 1.18, ClA: 3.80, aeroBal: 0.41, Crr: 0.015, relaxLen: 0.28 },
   indy:    { openWheel: true,  Ix: 250, Iy: 820,  trackW: 1.60, rideH: 0.045, kSusp: 110000, cSusp: 6000, kArb: 40000, bumpGap: 0.018, bumpK: 380000, mass: 780,  Iz: 960,  wb: 3.09, wf: 0.44, hcg: 0.30, maxSteer: 0.40, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.62, driveBias: 0,    maxDriveG: 1.45, maxBrakeG: 3.60, CdA: 0.82, ClA: 2.50, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.28 },
   stock:   { openWheel: false, Ix: 650, Iy: 1950, trackW: 1.56, rideH: 0.110, kSusp: 38000,  cSusp: 3800, kArb: 14000, bumpGap: 0.055, bumpK: 120000, mass: 1500, Iz: 2150, wb: 2.79, wf: 0.52, hcg: 0.48, maxSteer: 0.45, mu0: 1.35, loadSens: 0.09, B: 8.5,  C: 1.45, E: -0.20, rearGripBias: 0.99, brakeBias: 0.75, driveBias: 0,    maxDriveG: 0.95, maxBrakeG: 1.60, CdA: 1.05, ClA: 0.85, aeroBal: 0.46, Crr: 0.016, relaxLen: 0.32 },
@@ -45,6 +44,18 @@ export function buildSpec(tier) {
     }
   }
   return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0, alphaPeak };
+}
+
+export function buildTruckSpec() {
+  const spec = buildSpec({ car: 'truck', vmax: 95 });
+  // Heavy AWD diesel recovery truck: low CG, all-terrain off-road grip, strong low-end torque, steady handling
+  return {
+    ...spec,
+    mass: 2650, Iz: 4400, Ix: 1450, Iy: 3400,
+    trackW: 1.80, hcg: 0.38, kArb: 28000, cSusp: 5200,
+    driveBias: 0.45, maxDriveG: 0.68, maxBrakeG: 1.15, mu0: 1.38,
+    offRoadMuFloor: 0.78, offRoadCrrCap: 0.06,
+  };
 }
 
 export function maxCornerSpeedTrig(spec, kappa, cosB, sinB, muScale = 1, downforceScale = 1, maxV = spec.vmax) {
@@ -98,6 +109,9 @@ export function stepVehicle(c, spec, h, env = {}) {
   if (c.frontAeroLoss === undefined) c.frontAeroLoss = 0;
   if (c.rearAeroLoss === undefined) c.rearAeroLoss = 0;
   if (c.puncture === undefined) c.puncture = 0;
+  if (c.dragPen === undefined) c.dragPen = 0;
+  if (c.massDelta === undefined) c.massDelta = 0;
+  if (c.slotDmg === undefined) c.slotDmg = {};
 
   const inp = c.in || {};
   const thr = clamp(inp.thr || 0, 0, 1);
@@ -127,8 +141,8 @@ export function stepVehicle(c, spec, h, env = {}) {
     c.wheelGroundZ[i] = wheelZ ? (wheelZ[i] || 0) : 0;
   }
 
-  const m = spec.mass;
-  const Iz = spec.Iz;
+  const m = Math.max(spec.mass * 0.75, spec.mass + (c.massDelta || 0));
+  const Iz = spec.Iz * (m / spec.mass);
   const cosT = Math.cos(c.theta);
   const sinT = Math.sin(c.theta);
 
@@ -146,7 +160,7 @@ export function stepVehicle(c, spec, h, env = {}) {
   const delta = clamp(str + c.steerBias, -1.2, 1.2) * spec.maxSteer;
 
   // Aerodynamics
-  const dragScale = env.dragScale ?? 1;
+  const dragScale = (env.dragScale ?? 1) * (1 + clamp(c.dragPen || 0, 0, 0.5));
   const downforceScale = env.downforceScale ?? 1;
   const powerScale = env.powerScale ?? env.driveScale ?? 1;
   const q = 0.5 * RHO * v * v;
@@ -253,8 +267,10 @@ export function stepVehicle(c, spec, h, env = {}) {
     }
     const isFront = i < 2;
     const s_i = (wheelSurf && SURFACE[wheelSurf[i]]) || surf;
-    const muSurf_i = s_i.mu * muScale * (wheelMu ? wheelMu[i] : 1);
-    const crr_i = s_i.crr + (wheelCrr ? wheelCrr[i] : 0);
+    const baseMu_i = spec.offRoadMuFloor ? Math.max(spec.offRoadMuFloor, s_i.mu) : s_i.mu;
+    const baseCrr_i = spec.offRoadCrrCap ? Math.min(spec.offRoadCrrCap, s_i.crr) : s_i.crr;
+    const muSurf_i = baseMu_i * muScale * (wheelMu ? wheelMu[i] : 1);
+    const crr_i = baseCrr_i + (wheelCrr ? wheelCrr[i] : 0);
     const dmgGrip = dmg ? (dmg.grip ?? 1) * (dmg.flat ? 0.55 : 1) : 1;
     const mu_i = spec.mu0 * (isFront ? 1 : spec.rearGripBias) * muSurf_i * dmgGrip * clamp(1 - spec.loadSens * ((fz_i - FzNom4) / FzNom4), 0.65, 1.15);
     const brkSplit = isFront
@@ -602,658 +618,4 @@ export function stepVehicle(c, spec, h, env = {}) {
   c.frontSat = fzFSum > 1 ? (_sat[0] * _fzEff[0] + _sat[1] * _fzEff[1]) / fzFSum : 0;
   c.rearSat = fzRSum > 1 ? (_sat[2] * _fzEff[2] + _sat[3] * _fzEff[3]) / fzRSum : 0;
   c.braking = braking;
-}
-
-// Reusable zero-allocation scratch buffers for OBB narrowphase
-const _cAx = new Float64Array(4);
-const _cAy = new Float64Array(4);
-const _cBx = new Float64Array(4);
-const _cBy = new Float64Array(4);
-const _axX = new Float64Array(4);
-const _axY = new Float64Array(4);
-
-function fillOBBCorners(c, halfL, halfW, outX, outY) {
-  const cos = Math.cos(c.theta);
-  const sin = Math.sin(c.theta);
-  const lx = cos * halfL, ly = sin * halfL;
-  const wx = -sin * halfW, wy = cos * halfW;
-  outX[0] = c.x + lx + wx; outY[0] = c.y + ly + wy;
-  outX[1] = c.x + lx - wx; outY[1] = c.y + ly - wy;
-  outX[2] = c.x - lx - wx; outY[2] = c.y - ly - wy;
-  outX[3] = c.x - lx + wx; outY[3] = c.y - ly + wy;
-  return cos;
-}
-
-function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
-  const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
-  const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
-  _axX[0] = cosA;  _axY[0] = sinA;
-  _axX[1] = -sinA; _axY[1] = cosA;
-  _axX[2] = cosB;  _axY[2] = sinB;
-  _axX[3] = -sinB; _axY[3] = cosB;
-
-  const lxA = cosA * aHL, lyA = sinA * aHL, wxA = -sinA * aHW, wyA = cosA * aHW;
-  _cAx[0] = ax + lxA + wxA; _cAy[0] = ay + lyA + wyA;
-  _cAx[1] = ax + lxA - wxA; _cAy[1] = ay + lyA - wyA;
-  _cAx[2] = ax - lxA - wxA; _cAy[2] = ay - lyA - wyA;
-  _cAx[3] = ax - lxA + wxA; _cAy[3] = ay - lyA + wyA;
-
-  const lxB = cosB * bHL, lyB = sinB * bHL, wxB = -sinB * bHW, wyB = cosB * bHW;
-  _cBx[0] = bx + lxB + wxB; _cBy[0] = by + lyB + wyB;
-  _cBx[1] = bx + lxB - wxB; _cBy[1] = by + lyB - wyB;
-  _cBx[2] = bx - lxB - wxB; _cBy[2] = by - lyB - wyB;
-  _cBx[3] = bx - lxB + wxB; _cBy[3] = by - lyB + wyB;
-
-  let minPen = Infinity;
-  let nx = 0, ny = 0;
-  let bestAxis = 0;
-
-  for (let k = 0; k < 4; k++) {
-    const u = _axX[k], v = _axY[k];
-    let minA = Infinity, maxA = -Infinity;
-    let minB = Infinity, maxB = -Infinity;
-    for (let i = 0; i < 4; i++) {
-      const pA = _cAx[i] * u + _cAy[i] * v;
-      if (pA < minA) minA = pA;
-      if (pA > maxA) maxA = pA;
-      const pB = _cBx[i] * u + _cBy[i] * v;
-      if (pB < minB) minB = pB;
-      if (pB > maxB) maxB = pB;
-    }
-    const pen = (maxA < maxB ? maxA : maxB) - (minA > minB ? minA : minB);
-    if (pen <= 0) return null;
-    if (pen < minPen) {
-      minPen = pen;
-      nx = u;
-      ny = v;
-      bestAxis = k;
-    }
-  }
-
-  if ((bx - ax) * nx + (by - ay) * ny < 0) {
-    nx = -nx;
-    ny = -ny;
-  }
-
-  // Reference face (on box owning bestAxis) and incident face (on other box)
-  const refIsA = bestAxis < 2;
-  const rnx = refIsA ? nx : -nx;
-  const rny = refIsA ? ny : -ny;
-  const rtx = -rny, rty = rnx;
-  const refExtent = bestAxis === 0 ? aHL : bestAxis === 1 ? aHW : bestAxis === 2 ? bHL : bHW;
-  const refSide = bestAxis === 0 ? aHW : bestAxis === 1 ? aHL : bestAxis === 2 ? bHW : bHL;
-  const rcx = refIsA ? ax : bx;
-  const rcy = refIsA ? ay : by;
-  const rfx = rcx + rnx * refExtent;
-  const rfy = rcy + rny * refExtent;
-
-  const incX = refIsA ? _cBx : _cAx;
-  const incY = refIsA ? _cBy : _cAy;
-  const iCos = refIsA ? cosB : cosA;
-  const iSin = refIsA ? sinB : sinA;
-  // Find incident edge whose outward normal is most opposite to (rnx, rny)
-  const dot0 = iCos * rnx + iSin * rny;
-  const dot1 = -iSin * rnx + iCos * rny;
-  let i0, i1;
-  if (Math.abs(dot0) >= Math.abs(dot1)) {
-    if (dot0 < 0) { i0 = 0; i1 = 1; } else { i0 = 2; i1 = 3; }
-  } else {
-    if (dot1 < 0) { i0 = 3; i1 = 0; } else { i0 = 1; i1 = 2; }
-  }
-
-  let x1 = incX[i0], y1 = incY[i0];
-  let x2 = incX[i1], y2 = incY[i1];
-  // Clip segment (x1,y1)-(x2,y2) against side planes ±refSide along (rtx, rty)
-  const refC = rfx * rtx + rfy * rty;
-  const minS = refC - refSide;
-  const maxS = refC + refSide;
-  let s1 = x1 * rtx + y1 * rty;
-  let s2 = x2 * rtx + y2 * rty;
-  if (s1 < minS && s2 >= minS) {
-    const t = (minS - s1) / (s2 - s1);
-    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; s1 = minS;
-  } else if (s2 < minS && s1 >= minS) {
-    const t = (minS - s2) / (s1 - s2);
-    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; s2 = minS;
-  }
-  if (s1 > maxS && s2 <= maxS) {
-    const t = (maxS - s1) / (s2 - s1);
-    x1 += (x2 - x1) * t; y1 += (y2 - y1) * t;
-  } else if (s2 > maxS && s1 <= maxS) {
-    const t = (maxS - s2) / (s1 - s2);
-    x2 += (x1 - x2) * t; y2 += (y1 - y2) * t;
-  }
-
-  const points = [];
-  const p1 = (rfx - x1) * rnx + (rfy - y1) * rny;
-  if (p1 >= -1e-4) points.push({ x: x1, y: y1, pen: Math.max(0, p1), jnAcc: 0, jtAcc: 0 });
-  const p2 = (rfx - x2) * rnx + (rfy - y2) * rny;
-  if (p2 >= -1e-4 && (points.length === 0 || Math.hypot(x2 - x1, y2 - y1) > 1e-4)) {
-    points.push({ x: x2, y: y2, pen: Math.max(0, p2), jnAcc: 0, jtAcc: 0 });
-  }
-  if (points.length === 0) {
-    let bestP = Infinity, bxP = (ax + bx) * 0.5, byP = (ay + by) * 0.5;
-    for (let i = 0; i < 4; i++) {
-      const proj = (_cBx[i] - ax) * nx + (_cBy[i] - ay) * ny;
-      if (proj < bestP) { bestP = proj; bxP = _cBx[i]; byP = _cBy[i]; }
-    }
-    points.push({ x: bxP, y: byP, pen: minPen, jnAcc: 0, jtAcc: 0 });
-  }
-
-  let px = 0, py = 0;
-  for (let i = 0; i < points.length; i++) { px += points[i].x; py += points[i].y; }
-  px /= points.length;
-  py /= points.length;
-
-  return { pen: minPen, nx, ny, px, py, points };
-}
-
-function applyOBBImpulse(a, b, col, massA, IzA, massB, IzB, e = 0.18, mu = 0.35) {
-  const { pen, nx, ny, px, py } = col;
-  const invMassA = 1 / massA;
-  const invMassB = 1 / massB;
-  const invMassSum = invMassA + invMassB;
-  const slop = 0.005;
-  const corr = Math.max(0, pen - slop) * 0.8 / invMassSum;
-  a.x -= nx * corr * invMassA;
-  a.y -= ny * corr * invMassA;
-  b.x += nx * corr * invMassB;
-  b.y += ny * corr * invMassB;
-
-  const rAx = px - a.x, rAy = py - a.y;
-  const rBx = px - b.x, rBy = py - b.y;
-  const vAx = a.vx - a.omega * rAy;
-  const vAy = a.vy + a.omega * rAx;
-  const vBx = b.vx - b.omega * rBy;
-  const vBy = b.vy + b.omega * rBx;
-
-  const rvx = vBx - vAx;
-  const rvy = vBy - vAy;
-  const relVn = rvx * nx + rvy * ny;
-
-  if (relVn > 0) {
-    return { hit: true, pen, nx, ny, px, py, relVn, jn: 0, jt: 0, impNorm: 0 };
-  }
-
-  const rACrossN = rAx * ny - rAy * nx;
-  const rBCrossN = rBx * ny - rBy * nx;
-  const denomN = invMassSum + (rACrossN * rACrossN) / IzA + (rBCrossN * rBCrossN) / IzB;
-  const jn = -(1 + e) * relVn / denomN;
-
-  const tx = -ny, ty = nx;
-  const relVt = rvx * tx + rvy * ty;
-  const rACrossT = rAx * ty - rAy * tx;
-  const rBCrossT = rBx * ty - rBy * tx;
-  const denomT = invMassSum + (rACrossT * rACrossT) / IzA + (rBCrossT * rBCrossT) / IzB;
-  const jt = clamp(-relVt / denomT, -mu * jn, mu * jn);
-
-  const jx = jn * nx + jt * tx;
-  const jy = jn * ny + jt * ty;
-
-  a.vx -= jx * invMassA;
-  a.vy -= jy * invMassA;
-  a.omega -= (rAx * jy - rAy * jx) / IzA;
-
-  b.vx += jx * invMassB;
-  b.vy += jy * invMassB;
-  b.omega += (rBx * jy - rBy * jx) / IzB;
-
-  return { hit: true, pen, nx, ny, px, py, relVn, jn, jt, impNorm: Math.hypot(jx, jy) };
-}
-
-export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
-  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
-  const yawResist = Math.max(1, opts.yawResist || 1);
-  const shapes = CAR_SHAPES[opts.carKind] || (opts.openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
-  const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
-  const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
-  const skipPart = (car, s) => {
-    if (s.kind === 'wheel' && s.ci !== undefined && car.cornerDmg?.[s.ci]?.detached) return true;
-    if (s.kind === 'wing' && s.front && (car.frontAeroLoss || 0) > 0.35) return true;
-    if (s.kind === 'wing' && !s.front && (car.rearAeroLoss || 0) > 0.35) return true;
-    return false;
-  };
-
-  const hits = [];
-  for (let i = 0; i < shapes.length; i++) {
-    const sa = shapes[i];
-    if (skipPart(a, sa)) continue;
-    const sax = a.x + cosA * (sa.lx * halfL) - sinA * (sa.ly * halfW);
-    const say = a.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
-    const aWheel = sa.kind === 'wheel';
-    for (let j = 0; j < shapes.length; j++) {
-      const sb = shapes[j];
-      if (skipPart(b, sb)) continue;
-      const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
-      const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
-      const col = satOBB(sax, say, a.theta, sa.hl * halfL, sa.hw * halfW, sbx, sby, b.theta, sb.hl * halfL, sb.hw * halfW);
-      if (!col) continue;
-      const bWheel = sb.kind === 'wheel';
-      let contactKind, mu, prio, wa = null, wb = null;
-      if (opts.openWheel && aWheel && bWheel) {
-        const isFrontRear = (sa.front && !sb.front) || (!sa.front && sb.front);
-        contactKind = isFrontRear ? 'wheelCandidate' : 'wheelRub';
-        mu = isFrontRear ? 0.55 : 1.15;
-        prio = isFrontRear ? 3 : 2;
-        wa = sa;
-        wb = sb;
-      } else if (opts.openWheel && (aWheel || bWheel)) {
-        contactKind = 'chassis';
-        mu = 0.65;
-        prio = 1;
-      } else {
-        contactKind = 'chassis';
-        mu = 0.35;
-        prio = 0;
-      }
-      hits.push({ col, contactKind, mu, e: 0.18, prio, wa, wb });
-    }
-  }
-  if (hits.length === 0) return null;
-
-  let best = hits[0];
-  for (let k = 1; k < hits.length; k++) {
-    const h = hits[k];
-    if (h.prio > best.prio || (h.prio === best.prio && h.col.pen > best.col.pen)) best = h;
-  }
-
-  const points = [];
-  for (let k = 0; k < best.col.points.length && points.length < 3; k++) {
-    const p = best.col.points[k];
-    points.push({
-      x: p.x, y: p.y, pen: best.col.pen, nx: best.col.nx, ny: best.col.ny,
-      mu: best.mu, e: best.e, prio: best.prio, jnAcc: 0, jtAcc: 0,
-    });
-  }
-
-  if (hits.length > 1 && points.length < 3) {
-    const others = [];
-    for (let k = 0; k < hits.length; k++) {
-      const h = hits[k];
-      if (h === best) continue;
-      // Skip sub-shape normals pointing opposite to the primary manifold normal
-      if (h.col.nx * best.col.nx + h.col.ny * best.col.ny < -0.1) continue;
-      for (let m = 0; m < h.col.points.length; m++) {
-        const p = h.col.points[m];
-        others.push({
-          x: p.x, y: p.y, pen: h.col.pen, nx: h.col.nx, ny: h.col.ny,
-          mu: h.mu, e: h.e, prio: h.prio, jnAcc: 0, jtAcc: 0,
-        });
-      }
-    }
-    others.sort((u, v) => v.pen - u.pen || v.prio - u.prio);
-    for (let k = 0; k < others.length && points.length < 3; k++) {
-      const cand = others[k];
-      let distinct = true;
-      for (let m = 0; m < points.length; m++) {
-        const q = points[m];
-        if (Math.hypot(cand.x - q.x, cand.y - q.y) <= 0.15 && (cand.nx * q.nx + cand.ny * q.ny) >= 0.92) {
-          distinct = false;
-          break;
-        }
-      }
-      if (distinct) points.push(cand);
-    }
-  }
-
-  return {
-    a, b, massA, IzA, massB, IzB,
-    nx: best.col.nx, ny: best.col.ny, pen: best.col.pen, px: best.col.px, py: best.col.py, points,
-    e: best.e, mu: best.mu, contactKind: best.contactKind, wa: best.wa, wb: best.wb, yawResist,
-  };
-}
-
-export function solveContactConstraints(contacts, iterations = 6) {
-  const results = [];
-  if (!contacts || contacts.length === 0) return results;
-
-  const posConstraints = new Array(contacts.length);
-  for (let k = 0; k < contacts.length; k++) {
-    const c = contacts[k];
-    c.dx0 = c.b.x - c.a.x;
-    c.dy0 = c.b.y - c.a.y;
-    const rAx = c.px - c.a.x, rAy = c.py - c.a.y;
-    const rBx = c.px - c.b.x, rBy = c.py - c.b.y;
-    const vAx = c.a.vx - c.a.omega * rAy, vAy = c.a.vy + c.a.omega * rAx;
-    const vBx = c.b.vx - c.b.omega * rBy, vBy = c.b.vy + c.b.omega * rBx;
-    c.relVn0 = (vBx - vAx) * c.nx + (vBy - vAy) * c.ny;
-    const pNorms = [{ nx: c.nx, ny: c.ny, pen: c.pen }];
-    for (let i = 0; i < c.points.length; i++) {
-      const pt = c.points[i];
-      pt.jnAcc = 0;
-      pt.jtAcc = 0;
-      if (pt.nx !== undefined && pt.ny !== undefined) {
-        let matched = false;
-        for (let m = 0; m < pNorms.length; m++) {
-          if (pNorms[m].nx * pt.nx + pNorms[m].ny * pt.ny >= 0.92) {
-            if (pt.pen > pNorms[m].pen) pNorms[m].pen = pt.pen;
-            matched = true;
-            break;
-          }
-        }
-        if (!matched) pNorms.push({ nx: pt.nx, ny: pt.ny, pen: pt.pen });
-      }
-    }
-    posConstraints[k] = pNorms;
-  }
-
-  // Pass 1: velocity impulses only (positions held fixed)
-  for (let iter = 0; iter < iterations; iter++) {
-    for (let k = 0; k < contacts.length; k++) {
-      const c = contacts[k];
-      const { a, b, massA, IzA, massB, IzB, points } = c;
-      const invMassA = 1 / massA, invMassB = 1 / massB, invMassSum = invMassA + invMassB;
-      const yawScale = (c.contactKind === 'chassis' && c.yawResist > 1) ? c.yawResist : 1;
-      const invIzA = 1 / (IzA * yawScale);
-      const invIzB = 1 / (IzB * yawScale);
-      for (let i = 0; i < points.length; i++) {
-        const pt = points[i];
-        const nx = pt.nx ?? c.nx;
-        const ny = pt.ny ?? c.ny;
-        const mu = pt.mu ?? c.mu;
-        const e = pt.e ?? c.e;
-        const tx = -ny, ty = nx;
-        const rAx = pt.x - a.x, rAy = pt.y - a.y;
-        const rBx = pt.x - b.x, rBy = pt.y - b.y;
-        const rvx = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
-        const rvy = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
-        const vn = rvx * nx + rvy * ny;
-        const rACrossN = rAx * ny - rAy * nx;
-        const rBCrossN = rBx * ny - rBy * nx;
-        const denomN = invMassSum + rACrossN * rACrossN * invIzA + rBCrossN * rBCrossN * invIzB;
-        const rest = (iter === 0 && vn < -1.0) ? -e * vn : 0;
-        let dJn = (-vn + rest) / denomN;
-        const oldJn = pt.jnAcc;
-        pt.jnAcc = Math.max(0, oldJn + dJn);
-        dJn = pt.jnAcc - oldJn;
-
-        const jnx = dJn * nx, jny = dJn * ny;
-        a.vx -= jnx * invMassA; a.vy -= jny * invMassA; a.omega -= (rAx * jny - rAy * jnx) * invIzA;
-        b.vx += jnx * invMassB; b.vy += jny * invMassB; b.omega += (rBx * jny - rBy * jnx) * invIzB;
-
-        const rvx2 = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
-        const rvy2 = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
-        const vt = rvx2 * tx + rvy2 * ty;
-        const rACrossT = rAx * ty - rAy * tx;
-        const rBCrossT = rBx * ty - rBy * tx;
-        const denomT = invMassSum + rACrossT * rACrossT * invIzA + rBCrossT * rBCrossT * invIzB;
-        let dJt = -vt / denomT;
-        const maxT = mu * pt.jnAcc;
-        const oldJt = pt.jtAcc;
-        pt.jtAcc = clamp(oldJt + dJt, -maxT, maxT);
-        dJt = pt.jtAcc - oldJt;
-
-        const jtx = dJt * tx, jty = dJt * ty;
-        a.vx -= jtx * invMassA; a.vy -= jty * invMassA; a.omega -= (rAx * jty - rAy * jtx) * invIzA;
-        b.vx += jtx * invMassB; b.vy += jty * invMassB; b.omega += (rBx * jty - rBy * jtx) * invIzB;
-      }
-    }
-  }
-
-  // Pass 2: position correction across all contacts and distinct sub-shape normals
-  for (let iter = 0; iter < 4; iter++) {
-    for (let k = 0; k < contacts.length; k++) {
-      const c = contacts[k];
-      const { a, b, massA, massB, dx0, dy0 } = c;
-      const invMassA = 1 / massA, invMassB = 1 / massB, invMassSum = invMassA + invMassB;
-      const pNorms = posConstraints[k];
-      for (let m = 0; m < pNorms.length; m++) {
-        const pn = pNorms[m];
-        const curPen = pn.pen - (((b.x - a.x) - dx0) * pn.nx + ((b.y - a.y) - dy0) * pn.ny);
-        if (curPen <= 0.005) continue;
-        const corr = (curPen - 0.005) * 0.65 / invMassSum;
-        a.x -= pn.nx * corr * invMassA; a.y -= pn.ny * corr * invMassA;
-        b.x += pn.nx * corr * invMassB; b.y += pn.ny * corr * invMassB;
-      }
-    }
-  }
-
-  for (let k = 0; k < contacts.length; k++) {
-    const c = contacts[k];
-    const { a, b, pen, nx, ny, px, py, relVn0, points, wa, wb } = c;
-    let totalJn = 0, totalJt = 0;
-    for (let i = 0; i < points.length; i++) {
-      totalJn += points[i].jnAcc;
-      totalJt += points[i].jtAcc;
-    }
-    let contactKind = c.contactKind;
-    let leading = null, trailing = null, launched = null, closingV = 0;
-
-    if (contactKind === 'wheelCandidate') {
-      leading = wb.front ? a : b;
-      trailing = wb.front ? b : a;
-      const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
-      const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
-      closingV = Math.max(-relVn0, lonClosing);
-      if (closingV > 0.35) {
-        contactKind = 'wheelInterlock';
-        const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
-        if (a.interlockT <= 0 && b.interlockT <= 0) {
-          leading.omega += leadSign * Math.min(2.2, 0.6 + closingV * 0.25);
-          trailing.omega -= leadSign * Math.min(1.8, 0.4 + closingV * 0.20);
-        }
-        a.interlockT = 0.065;
-        b.interlockT = 0.065;
-        if ((trailing.z || 0) < 0.25 && closingV > 0.6) {
-          const climbDv = clamp(closingV * Math.min(1, pen / 0.12) * 0.16, 0, 1.35);
-          trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
-          trailing.z = Math.max(trailing.z || 0, climbDv > 0.25 ? 0.025 : 0.005);
-          if (climbDv > 0.25) trailing.isAirborne = true;
-          trailing.pitchRate = (trailing.pitchRate || 0) + clamp(climbDv * 0.55, 0, 1.4);
-          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp(climbDv * 0.4, 0, 1.1);
-          launched = trailing;
-        }
-      } else {
-        contactKind = 'wheelRub';
-      }
-    }
-    if (contactKind === 'wheelRub' && totalJn > 0) {
-      const rubSign = wa.right ? 1 : -1;
-      const avgMass = 0.5 * (c.massA + c.massB);
-      const rubKick = clamp(totalJn / (avgMass * 12), 0, 0.30);
-      a.omega += rubSign * rubKick;
-      b.omega -= rubSign * rubKick;
-    }
-
-    results.push({
-      hit: true, a, b, pen, nx, ny, px, py,
-      relVn: relVn0, jn: totalJn, jt: totalJt, impNorm: Math.hypot(totalJn, totalJt),
-      contactKind, leading, trailing, launched, closingV,
-    });
-  }
-  return results;
-}
-
-export function resolveCarCarCollision(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
-  const c = collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts);
-  if (!c) {
-    return { hit: false, pen: 0, nx: 0, ny: 0, px: 0, py: 0, relVn: 0, jn: 0, jt: 0, impNorm: 0, contactKind: 'chassis', launched: null };
-  }
-  return solveContactConstraints([c], 6)[0];
-}
-
-export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, pitActive) {
-  const N = G.N;
-  const s = ((c.s || 0) % G.L + G.L) % G.L;
-  const u = s / G.ds;
-  const i = Math.floor(u) % N;
-  const j = (i + 1) % N;
-  const f = u - Math.floor(u);
-  const cx = G.cx[i] + (G.cx[j] - G.cx[i]) * f;
-  const cy = G.cy[i] + (G.cy[j] - G.cy[i]) * f;
-  const nxRaw = G.nx[i] + (G.nx[j] - G.nx[i]) * f;
-  const nyRaw = G.ny[i] + (G.ny[j] - G.ny[i]) * f;
-  const nLen = Math.hypot(nxRaw, nyRaw) || 1;
-  const nx = nxRaw / nLen, ny = nyRaw / nLen;
-  const pitSide = G.pitSide || 1;
-  const basePos = G.wallPos ? G.wallPos[i] + (G.wallPos[j] - G.wallPos[i]) * f : wallDist;
-  const baseNeg = G.wallNeg ? G.wallNeg[i] + (G.wallNeg[j] - G.wallNeg[i]) * f : wallDist;
-
-  fillOBBCorners(c, halfL, halfW, _cAx, _cAy);
-  let maxPen = 0;
-  let hitX = 0, hitY = 0;
-  let hitWnx = 0, hitWny = 0;
-  let hitPitWall = false;
-
-  let limitPos = basePos;
-  let limitNeg = baseNeg;
-  let checkPitWall = false;
-  let onPitSide = false;
-  let wallAbs = 0;
-  let sRel = 0;
-  const pitWallHalfT = 0.35;
-  const trackTx = ny, trackTy = -nx;
-
-  const hasFullPit = !!(
-    G.pit &&
-    G.hw !== undefined &&
-    G.pit.entryStartS !== undefined &&
-    G.pit.limitStartS !== undefined &&
-    G.pit.limitEndS !== undefined &&
-    G.pit.exitEndS !== undefined
-  );
-
-  if (hasFullPit) {
-    sRel = ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
-    wallAbs = G.hw + (Math.abs(G.pit.laneD) - G.pit.halfW - G.hw) * 0.5;
-    const pitOuter = Math.abs(G.pit.laneD) + G.pit.halfW + 0.8;
-    const dCg = (c.x - cx) * nx + (c.y - cy) * ny;
-    onPitSide = (dCg * pitSide) >= wallAbs;
-
-    const inChute = (sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) ||
-                    (sRel > G.pit.limitEndS && sRel <= G.pit.exitEndS);
-    const inWallSpan = sRel >= G.pit.limitStartS - halfL && sRel <= G.pit.limitEndS + halfL;
-
-    if (inChute) {
-      if (pitSide > 0) limitPos = Math.max(basePos, pitOuter);
-      else limitNeg = Math.max(baseNeg, pitOuter);
-    } else if (sRel >= G.pit.limitStartS && sRel <= G.pit.limitEndS) {
-      if (onPitSide || pitActive) {
-        if (pitSide > 0) limitPos = Math.max(basePos, pitOuter);
-        else limitNeg = Math.max(baseNeg, pitOuter);
-      } else {
-        if (pitSide > 0) limitPos = Infinity;
-        else limitNeg = Infinity;
-      }
-    }
-    if (inWallSpan) checkPitWall = true;
-  } else {
-    const pitOuter = G.pit ? Math.abs(G.pit.laneD) + G.pit.halfW + 1.5 : wallDist + 16;
-    if (pitActive && pitSide > 0) limitPos = Math.max(basePos, pitOuter);
-    if (pitActive && pitSide < 0) limitNeg = Math.max(baseNeg, pitOuter);
-  }
-
-  for (let k = 0; k < 4; k++) {
-    const px = _cAx[k], py = _cAy[k];
-    const d = (px - cx) * nx + (py - cy) * ny;
-    if (d > limitPos) {
-      const pen = d - limitPos;
-      if (pen > maxPen) {
-        maxPen = pen;
-        hitX = px; hitY = py;
-        hitWnx = -nx; hitWny = -ny;
-        hitPitWall = false;
-      }
-    } else if (d < -limitNeg) {
-      const pen = -limitNeg - d;
-      if (pen > maxPen) {
-        maxPen = pen;
-        hitX = px; hitY = py;
-        hitWnx = nx; hitWny = ny;
-        hitPitWall = false;
-      }
-    }
-    if (checkPitWall) {
-      const sCorner = sRel + (px - cx) * trackTx + (py - cy) * trackTy;
-      if (sCorner >= G.pit.limitStartS && sCorner <= G.pit.limitEndS) {
-        let pen = !onPitSide
-          ? d * pitSide - (wallAbs - pitWallHalfT)
-          : (wallAbs + pitWallHalfT) - d * pitSide;
-        let wnx = (!onPitSide ? -pitSide : pitSide) * nx;
-        let wny = (!onPitSide ? -pitSide : pitSide) * ny;
-        if (sRel < G.pit.limitStartS && sCorner - G.pit.limitStartS < pen) {
-          pen = sCorner - G.pit.limitStartS;
-          wnx = -trackTx; wny = -trackTy;
-        } else if (sRel > G.pit.limitEndS && G.pit.limitEndS - sCorner < pen) {
-          pen = G.pit.limitEndS - sCorner;
-          wnx = trackTx; wny = trackTy;
-        }
-        if (pen > maxPen) {
-          maxPen = pen;
-          hitX = px; hitY = py;
-          hitWnx = wnx; hitWny = wny;
-          hitPitWall = true;
-        }
-      }
-    }
-  }
-
-  if (maxPen <= 0) {
-    return { hit: false, imp: 0, jn: 0, px: 0, py: 0, pen: 0 };
-  }
-
-  const wnx = hitWnx;
-  const wny = hitWny;
-
-  c.x += wnx * maxPen;
-  c.y += wny * maxPen;
-
-  const rx = hitX - c.x;
-  const ry = hitY - c.y;
-  const vxP = c.vx - c.omega * ry;
-  const vyP = c.vy + c.omega * rx;
-  const vn = vxP * wnx + vyP * wny;
-
-  if (vn >= 0) {
-    return { hit: true, imp: 0, jn: 0, px: hitX, py: hitY, pen: maxPen };
-  }
-
-  const BARRIER = {
-    tire:  { e: 0.05, mu: 0.68 },
-    armco: { e: 0.10, mu: 0.52 },
-    safer: { e: 0.12, mu: 0.45 },
-    concrete: { e: 0.10, mu: 0.50 },
-  };
-  const bKind = hitPitWall ? 'concrete' : (G.kind === 'street' ? 'armco' : G.kind === 'oval' ? 'safer' : 'tire');
-  const { e, mu: muWall } = BARRIER[bKind];
-  const rCrossN = rx * wny - ry * wnx;
-  const denomN = 1 / mass + (rCrossN * rCrossN) / Iz;
-  const jn = -(1 + e) * vn / denomN;
-
-  const tx = -wny, ty = wnx;
-  const vt = vxP * tx + vyP * ty;
-  const rCrossT = rx * ty - ry * tx;
-  const denomT = 1 / mass + (rCrossT * rCrossT) / Iz;
-  const jt = clamp(-vt / denomT, -muWall * jn, muWall * jn);
-
-  const jx = jn * wnx + jt * tx;
-  const jy = jn * wny + jt * ty;
-
-  const vnCgPre = c.vx * wnx + c.vy * wny;
-  c.vx += jx / mass;
-  c.vy += jy / mass;
-  c.omega += (rx * jy - ry * jx) / Iz;
-
-  // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
-  if (vnCgPre < -2.5) {
-    const vnCgPost = c.vx * wnx + c.vy * wny;
-    const targetVn = e * Math.abs(vnCgPre);
-    const dv = targetVn - vnCgPost;
-    c.vx += dv * wnx;
-    c.vy += dv * wny;
-    const vtCg = c.vx * tx + c.vy * ty;
-    const scrub = Math.min(Math.abs(vtCg) * 0.5, muWall * Math.abs(vnCgPre) * 0.65);
-    c.vx -= Math.sign(vtCg) * scrub * tx;
-    c.vy -= Math.sign(vtCg) * scrub * ty;
-  }
-
-  const imp = Math.hypot(jx, jy);
-  return {
-    hit: true,
-    imp,
-    jn: imp,
-    px: hitX,
-    py: hitY,
-    pen: maxPen,
-  };
 }

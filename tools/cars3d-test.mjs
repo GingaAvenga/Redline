@@ -158,19 +158,49 @@ const THREE_MOCK = {
   RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb', DoubleSide: 2,
 };
 
-// Load data.js + cars3d.js using the same module wrapper approach as build-html.mjs
-const dataSrc = readFileSync(new URL('../js/data.js', import.meta.url), 'utf8')
-  .replace(/^export\s+const\s+/gm, 'const ');
-const carsSrc = readFileSync(new URL('../js/cars3d.js', import.meta.url), 'utf8')
-  .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
-  .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/data\.js['"];\s*$/gm, 'const {$1} = __data;')
-  .replace(/^export\s+const\s+/gm, 'const ')
-  .replace(/^export\s+function\s+/gm, 'function ');
+// Load data + cars3d modules using the same __m wrapper approach as build-html.mjs
+function loadCarModules() {
+  const names = [
+    'data',
+    'cars3d-geom',
+    'cars3d-openwheel',
+    'cars3d-gt',
+    'cars3d-proto',
+    'cars3d-hyper',
+    'cars3d-stock',
+    'cars3d-truck',
+    'cars3d-service',
+    'cars3d',
+  ];
+  const id = s => s.replace(/-/g, '_');
+  const parts = ["'use strict';", 'const __m = {};'];
+  for (const name of names) {
+    const exports = [];
+    let src = readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8')
+      .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
+      .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/([\w-]+)\.js['"];\s*$/gm, (_, ns, mod) => `const {${ns}} = __m.${id(mod)};`)
+      .replace(/^export\s+function\s+(\w+)\s*\(/gm, (_, fn) => { exports.push(fn); return `function ${fn}(`; })
+      .replace(/^export\s+const\s+(\w+)\s*=/gm, (_, v) => { exports.push(v); return `const ${v} =`; })
+      .replace(/^export\s+\{([^}]+)\};\s*$/gm, (_, list) => {
+        for (const item of list.split(',')) { const n = item.trim(); if (n) exports.push(n); }
+        return '';
+      });
+    parts.push(`__m.${id(name)} = (() => {\n${src}\nreturn { ${exports.join(', ')} };\n})();`);
+  }
+  parts.push('return __m.cars3d;');
+  return new Function('THREE', parts.join('\n'))(THREE_MOCK);
+}
 
 const {
   OPEN_WHEEL_SLOTS,
+  CLOSED_AERO_SLOTS,
+  OVAL_SLOTS,
+  KART_SLOTS,
   CAR_PART_REGISTRY,
+  PART_SPECS,
+  getPartSpec,
   registerCarPart,
+  applySlotDamageVisuals,
   buildLoftedHull,
   buildWingBladeGeo,
   buildCarMesh,
@@ -178,14 +208,8 @@ const {
   buildTruckMesh,
   buildDebrisGeometry,
   getDebrisGeometry,
-} = new Function(
-  'THREE',
-  '__data',
-  `${carsSrc}\nreturn { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, registerCarPart, buildLoftedHull, buildWingBladeGeo, buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildDebrisGeometry, getDebrisGeometry };`
-)(
-  THREE_MOCK,
-  new Function(`${dataSrc}\nreturn { CAR };`)()
-);
+  buildDebrisPartMesh,
+} = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
 {
@@ -341,15 +365,28 @@ assert.ok(trk.group && trk.beacon);
   assert.ok(rainMesh.material.emissiveIntensity > idleIntensity, 'open-wheel rainLight brightens when braking');
 }
 
-// 5. Verify modular damage visuals: wing breaks & tethered wheel axles
+// 5. Verify modular damage visuals: progressive front wing breaks, body wear, & tethered wheel axles
 {
   const ow = buildCarMesh('gp', 5.2, '#0055aa', '#ffffff');
+  const fw = ow.slots.frontWing.children[0].userData;
   assert.equal(ow.slots.frontWing.visible, true);
-  assert.equal(ow.slots.rearWing.visible, true);
+  assert.equal(fw.frontWingPivot.visible, true);
+  assert.equal(fw.brokenWingStub.visible, false);
+  assert.equal(ow.wearPatches.nose.visible, false);
+  // Moderate front damage: missing right endplate, skewed wing, visible nose scuff
+  ow.updateRig({ v: 30, frontAeroLoss: 0.12, damage: 0.08 }, 0.016, 1, 5.2);
+  assert.equal(fw.frontWingPivot.visible, true);
+  assert.equal(fw.frontEndplates[0].visible, false, 'right endplate detached at moderate frontAeroLoss');
+  assert.ok(Math.abs(fw.frontWingPivot.rotation.x) > 0.1, 'front wing tilts noticeably at moderate damage');
+  assert.equal(ow.wearPatches.nose.visible, true, 'nose wear scuff visible on front damage');
+  assert.equal(ow.wearPatches.sideL.visible, true, 'sidepod wear scuff visible on body damage');
+  // Heavy front damage: mainplane detached, ragged carbon stub exposed, rear wing detached
   ow.updateRig({
     v: 30,
     frontAeroLoss: 0.45,
     rearAeroLoss: 0.40,
+    damage: 0.16,
+    fire: 0.5,
     cornerDmg: [
       { detached: true, tethered: true },
       { detached: true, tethered: false },
@@ -357,11 +394,23 @@ assert.ok(trk.group && trk.beacon);
       null,
     ],
   }, 0.016, 1, 5.2);
-  assert.equal(ow.slots.frontWing.visible, false, 'front wing hidden when frontAeroLoss > 0.35');
+  assert.equal(fw.frontWingPivot.visible, false, 'front wing mainplane hidden when frontAeroLoss > 0.30');
+  assert.equal(fw.brokenWingStub.visible, true, 'snapped carbon stub exposed when front wing detaches');
   assert.equal(ow.slots.rearWing.visible, false, 'rear wing hidden when rearAeroLoss > 0.35');
+  assert.equal(ow.wearPatches.soot.visible, true, 'soot wear visible when damaged/smoking');
   assert.equal(ow.wheels[0].visible, true, 'tethered detached wheel remains visible');
   assert.ok(ow.wheels[0].rotation.z !== 0, 'tethered detached wheel is tilted');
   assert.equal(ow.wheels[1].visible, false, 'untethered detached wheel is hidden');
+
+  // Closed-wheel GT front bumper skew/detach & wear overlays
+  const gt = buildCarMesh('gt', 4.6, '#cc2222', '#ffffff');
+  assert.equal(gt.frontBumperPivot.visible, true);
+  assert.equal(gt.wearPatches.nose.visible, false);
+  gt.updateRig({ v: 25, frontAeroLoss: 0.22, damage: 0.10 }, 0.016, 1, 4.6);
+  assert.ok(Math.abs(gt.frontBumperPivot.rotation.x) > 0.15, 'GT front splitter skews on front damage');
+  assert.equal(gt.wearPatches.nose.visible, true, 'GT nose scuff visible');
+  gt.updateRig({ v: 25, frontAeroLoss: 0.40, damage: 0.14 }, 0.016, 1, 4.6);
+  assert.equal(gt.frontBumperPivot.visible, false, 'GT front splitter detaches at heavy front damage');
 }
 
 // 6. Verify part-shaped debris geometries
@@ -372,6 +421,86 @@ for (const kind of ['wing', 'endplate', 'wishbone', 'wheel', 'body', 'carbon', '
   const g2 = buildDebrisGeometry(kind);
   assert.ok(g1 && g1 === g2, `debris geometry '${kind}' must be cached`);
   assert.equal(g1.userData?.shared, true, `debris geometry '${kind}' must be marked shared`);
+}
+
+// 7. Verify class-family slot sets, registry entries, and per-slot damage visibility
+assert.deepEqual(CLOSED_AERO_SLOTS, ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels']);
+assert.deepEqual(OVAL_SLOTS, ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels']);
+assert.deepEqual(KART_SLOTS, ['chassis', 'bumpers', 'wheels']);
+
+for (const [kind, expectedSlots, testSlot] of [
+  ['gt', CLOSED_AERO_SLOTS, 'splitter'],
+  ['proto', CLOSED_AERO_SLOTS, 'rearWing'],
+  ['hyper', CLOSED_AERO_SLOTS, 'diffuser'],
+  ['stock', OVAL_SLOTS, 'frontBumper'],
+  ['truck', OVAL_SLOTS, 'rearBumper'],
+  ['kart', KART_SLOTS, 'bumpers'],
+]) {
+  const rig = buildCarMesh(kind, 4.6, '#2266cc', '#ffffff');
+  for (const slot of expectedSlots) {
+    assert.ok(rig.slots[slot], `${kind} missing slot ${slot}`);
+    assert.ok(CAR_PART_REGISTRY[kind][slot]?.default, `${kind} registry missing default for ${slot}`);
+  }
+  assert.equal(rig.slots[testSlot].visible, true, `${kind} ${testSlot} initially visible`);
+  rig.updateRig({ v: 20, slotDmg: { [testSlot]: { intact: false, detached: true } } }, 0.016, 1, 4.6);
+  assert.equal(rig.slots[testSlot].visible, false, `${kind} ${testSlot} hidden when slotDmg detached`);
+  rig.updateRig({ v: 20, slotDmg: { [testSlot]: { intact: true, detached: false } } }, 0.016, 1, 4.6);
+  assert.equal(rig.slots[testSlot].visible, true, `${kind} ${testSlot} restored when intact`);
+  if (kind !== 'kart') {
+    assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, `${kind} must expose camAnchors`);
+    assert.equal(typeof rig.setNumber, 'function', `${kind} must expose setNumber`);
+    assert.equal(typeof rig.setPart, 'function', `${kind} must expose setPart`);
+    rig.setNumber(42);
+    for (const slot of expectedSlots) {
+      assert.equal(rig.slots[slot].children.length, 1, `${kind} slot ${slot} must have 1 mounted child`);
+      assert.ok(rig.slots[slot].children[0].children.length > 0, `${kind} slot ${slot} must contain procedural geometry`);
+    }
+    const customPart = new Group();
+    customPart.name = 'customTestPart';
+    assert.equal(rig.setPart(testSlot, customPart), true, `${kind} setPart must accept custom Object3D`);
+    assert.equal(rig.slots[testSlot].children[0], customPart);
+    assert.equal(rig.setPart(testSlot, 'default'), true, `${kind} setPart must restore default`);
+  }
+}
+
+// 8. Verify PART_SPECS export, multi-stage slot deformation/stubs, and real-part debris meshes
+{
+  assert.ok(PART_SPECS && PART_SPECS.gp?.frontWing?.default, 'PART_SPECS must be exported alongside CAR_PART_REGISTRY');
+  assert.equal(typeof getPartSpec, 'function', 'getPartSpec must be exported');
+  assert.equal(typeof applySlotDamageVisuals, 'function', 'applySlotDamageVisuals must be exported');
+  assert.equal(typeof buildDebrisPartMesh, 'function', 'buildDebrisPartMesh must be exported');
+
+  const gt = buildCarMesh('gt', 4.6, '#cc2222', '#ffffff');
+  const spAnchor = gt.slots.splitter;
+  const spPart = spAnchor.children[0];
+  assert.ok(spPart.userData.crumpledStub, 'GT splitter must have pre-built crumpledStub');
+  // Intact (D = 0)
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.equal(spAnchor.rotation.x, 0);
+  assert.equal(spPart.userData.crumpledStub.visible, false);
+  // Deformed (0 < D < 0.5): progressive tilt/shift, intact visible, stub hidden
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0.3, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.ok(Math.abs(spAnchor.rotation.x) > 0.02, 'deformed slot anchor must tilt');
+  assert.ok(Math.abs(spAnchor.position.x) > 0.005, 'deformed slot anchor must shift');
+  assert.equal(spPart.userData.crumpledStub.visible, false, 'crumpledStub stays hidden below D=0.5');
+  // Heavy damage (0.5 <= D < 1): swap to crumpledStub
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 0.7, intact: true, detached: false, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, true);
+  assert.equal(spPart.userData.crumpledStub.visible, true, 'crumpledStub must show at D >= 0.5');
+  assert.equal(spPart.userData.intactChildren[0].visible, false, 'intact geometry must hide at D >= 0.5 on detachable slot');
+  // Detached (D >= 1): anchor hidden
+  gt.updateRig({ v: 30, slotDmg: { splitter: { D: 1, intact: false, detached: true, biasSign: 1 } } }, 0.016, 1, 4.6);
+  assert.equal(spAnchor.visible, false, 'detached slot anchor must hide');
+
+  // Real-part debris mesh & shattered shard fallback
+  for (const [k, sl] of [['gp', 'frontWing'], ['gt', 'splitter'], ['stock', 'frontBumper'], ['gp', 'wheels']]) {
+    const mReal = buildDebrisPartMesh(k, sl, 'default', 4.8, '#e3261b', '#ffffff', 'wing', false);
+    assert.ok(mReal && mReal.children.length > 0, `buildDebrisPartMesh(${k}, ${sl}) must build real part group`);
+  }
+  const mShard = buildDebrisPartMesh('gp', 'frontWing', 'default', 4.8, '#e3261b', '#ffffff', 'carbon', true);
+  assert.ok(mShard && mShard.geometry, 'shattered debris must use shared shard geometry');
 }
 
 console.log('cars3d-test: all assertions passed');

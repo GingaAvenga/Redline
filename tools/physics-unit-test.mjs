@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { TIER } from '../js/data.js';
+import { TIER, CAR_SHAPES } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
-import { newRace, grid, step, addSpill, querySpill, deploySafetyCar } from '../js/sim.js';
+import { newRace, grid, step, addSpill, querySpill, deploySafetyCar, retire } from '../js/sim.js';
 import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
-  buildSpec, maxCornerSpeed, stepVehicle,
-  resolveCarCarCollision, resolveCarWallCollision,
-  collectCarContacts, solveContactConstraints,
+  buildSpec, buildTruckSpec, maxCornerSpeed, stepVehicle,
 } from '../js/physics.js';
+import {
+  resolveCarCarCollision, resolveCarWallCollision,
+  collectCarContacts, solveContactConstraints, solveTowCableConstraint,
+} from '../js/collisions.js';
 
 function makeCar(overrides = {}) {
   return {
@@ -331,7 +333,7 @@ test('23. Hard braking compresses front struts via inertial transfer; cornering 
 
 test('24. Front-to-rear wheel overlap ramps trailing.vz smoothly across >= 3 substeps, caps peak < 2.2m, and triggers bottomImp on slap-down', () => {
   const spec = buildSpec({ car: 'gp', vmax: 340 });
-  const lead = makeCar({ x: 3.4, y: 1.65, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, in: { thr: 0.3, brk: 0, str: 0 } });
+  const lead = makeCar({ x: 3.55, y: 1.55, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, in: { thr: 0.3, brk: 0, str: 0 } });
   const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 35, vy: 0, z: 0, vz: 0, in: { thr: 0.5, brk: 0, str: 0 } });
   let maxZ = 0;
   let vzAfterStep1 = 0;
@@ -1009,6 +1011,166 @@ test('53. Replay start/finish wrap and angle interpolation math', () => {
   assert(Math.abs(sMid - (L - 1)) < 1e-6, `expected sMid=${L - 1}, got ${sMid}`);
   const angMid = (Math.PI - 0.1) + wrapAngDiff(Math.PI - 0.1, -Math.PI + 0.1) * 0.5;
   assert(Math.abs(angMid - Math.PI) < 1e-6, `expected angle wrap across PI, got ${angMid}`);
+});
+
+test('54. Tow cable constraint: zero force when slack, momentum-conserving pull & yaw when taut', () => {
+  const truckSpec = buildTruckSpec();
+  const carSpec = buildSpec(TIER.f4);
+  const truck = makeCar({ x: 6.0, y: 0, theta: 0, vx: 12, vy: 0, v: 12 });
+  const car = makeCar({ x: 0.0, y: 0, theta: 0, vx: 0, vy: 0, v: 0 });
+  // boom at x = 6 - 2.5 = 3.5; car attach at x = 0 + 2.0 = 2.0 -> dist = 1.5 <= cableLen(2.5): slack
+  const slack = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  assert.equal(slack.taut, false, 'slack cable must report taut=false');
+  assert.equal(slack.tension, 0, 'slack cable must apply zero tension');
+  assert.equal(truck.vx, 12, 'slack cable must not alter truck velocity');
+  assert.equal(car.vx, 0, 'slack cable must not alter car velocity');
+
+  // Move truck forward so dist = 3.2 > cableLen(2.5): taut
+  truck.x = 7.7;
+  const p0 = truckSpec.mass * truck.vx + carSpec.mass * car.vx;
+  const taut = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  const p1 = truckSpec.mass * truck.vx + carSpec.mass * car.vx;
+  assert.equal(taut.taut, true, 'stretched cable must report taut=true');
+  assert(taut.tension > 0 && taut.jn > 0, 'taut cable must apply positive tension impulse');
+  assert(car.vx > 0.5, `taut cable must accelerate towed car forward, got vx=${car.vx}`);
+  assert(truck.vx < 12, `taut cable must pull back on truck, got vx=${truck.vx}`);
+  assert(Math.abs(p1 - p0) < 1e-6, `linear momentum must be conserved: p0=${p0}, p1=${p1}`);
+
+  // Off-center lateral angle induces yaw torque on the towed car
+  car.y = 1.5; car.theta = 0; car.omega = 0;
+  const yawRes = solveTowCableConstraint(truck, car, truckSpec, carSpec, { boomLocalX: -2.5, carAttachLocalX: 2.0, cableLen: 2.5 }, 0.01);
+  assert(yawRes.taut && Math.abs(car.omega) > 0.01, `off-center tow pull must induce yaw torque, got omega=${car.omega}`);
+});
+
+test('55. Minor wheel touches do not false-launch; front impacts damage frontAeroLoss; contact events carry edge (px, py)', () => {
+  // (a) Minor wheel touch (closingV = 1.0 > old 0.6 threshold) must NOT launch or set isAirborne
+  const lead = makeCar({ x: 3.55, y: 1.68, theta: 0, vx: 20, vy: 0, z: 0, vz: 0, isAirborne: false });
+  const trail = makeCar({ x: 0, y: 0, theta: 0, vx: 21.0, vy: 0, z: 0, vz: 0, isAirborne: false });
+  const minor = resolveCarCarCollision(lead, trail, 2.4, 1.05, 800, 1150, 800, 1150, { openWheel: true });
+  assert.equal(minor.hit, true, 'minor wheel touch should register hit');
+  assert.equal(minor.contactKind, 'wheelRub', `minor wheel touch should classify as wheelRub, got ${minor.contactKind}`);
+  assert.equal(minor.launched, null, 'minor wheel touch must not set launched');
+  assert.equal(trail.isAirborne, false, 'minor wheel touch must not set isAirborne');
+  assert.equal(trail.z, 0, 'minor wheel touch must not lift car z');
+
+  // (b) Front-end car-to-car impact updates frontAeroLoss and emits edge contact coordinates (px, py)
+  const rng = () => 0.5;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const a = R.cars[0], b = R.cars[1];
+  const sBase = 200;
+  const pA = pose(R.G, sBase, 0);
+  const pB = pose(R.G, sBase + R.L * 0.92, 0);
+  a.s = sBase; a.p = sBase / R.G.L; a.d = 0; a.x = pA.x; a.y = pA.y; a.theta = pA.a;
+  a.vx = Math.cos(pA.a) * 35; a.vy = Math.sin(pA.a) * 35; a.v = 35;
+  a._syncP = a.p; a._syncD = a.d; a._syncV = a.v;
+  b.s = sBase + R.L * 0.92; b.p = b.s / R.G.L; b.d = 0; b.x = pB.x; b.y = pB.y; b.theta = pB.a;
+  b.vx = Math.cos(pB.a) * 10; b.vy = Math.sin(pB.a) * 10; b.v = 10;
+  b._syncP = b.p; b._syncD = b.d; b._syncV = b.v;
+  const evs = step(R, 0.02, rng);
+  const hitEv = evs.find(e => e.type === 'contact' || e.type === 'rub');
+  assert(hitEv, 'head-to-tail collision must emit contact/rub event');
+  assert(Number.isFinite(hitEv.px) && Number.isFinite(hitEv.py), 'contact event must carry world contact (px, py)');
+  assert(Number.isFinite(hitEv.nx) && Number.isFinite(hitEv.ny), 'contact event must carry contact normal (nx, ny)');
+  const distFromCenterA = Math.hypot(hitEv.px - a.x, hitEv.py - a.y);
+  assert(distFromCenterA > R.L * 0.25, `contact point should be near car front edge, got dist=${distFromCenterA.toFixed(2)}m`);
+  assert((a.frontAeroLoss || 0) > 0.04, `rear-ending car must incur frontAeroLoss, got ${a.frontAeroLoss}`);
+});
+
+test('56. Detached-wheel DNF always detaches a 3D corner & recovery truck recovers grass wreck without spinning out', () => {
+  // (a) Direct retire with 'Detached wheel' must always mark at least one corner detached
+  const rng = () => 0.1;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const a = R.cars[0], b = R.cars[1];
+  // Trigger a heavy open-wheel interlock between a (lead) and b (trailing) -> 'Detached wheel' DNF
+  const sBase = 250;
+  const pLead = pose(R.G, sBase + 3.55, 0.85);
+  const pTrail = pose(R.G, sBase, -0.85);
+  a.s = sBase + 3.55; a.p = a.s / R.G.L; a.d = 0.85; a.x = pLead.x; a.y = pLead.y; a.theta = pLead.a;
+  a.vx = Math.cos(pLead.a) * 10; a.vy = Math.sin(pLead.a) * 10; a.v = 10;
+  a._syncP = a.p; a._syncD = a.d; a._syncV = a.v;
+  b.s = sBase; b.p = b.s / R.G.L; b.d = -0.85; b.x = pTrail.x; b.y = pTrail.y; b.theta = pTrail.a;
+  b.vx = Math.cos(pTrail.a) * 48; b.vy = Math.sin(pTrail.a) * 48; b.v = 48;
+  b._syncP = b.p; b._syncD = b.d; b._syncV = b.v;
+  step(R, 0.01, rng);
+  if (b.why === 'Detached wheel') {
+    assert(b.cornerDmg.some(cd => cd.detached === true), 'wheelInterlock Detached wheel DNF must set cornerDmg[i].detached = true');
+  } else {
+    // Also test defensive invariant in retire() directly
+    retire(R, b, 'Detached wheel', rng, []);
+    assert(b.cornerDmg.some(cd => cd.detached === true), 'retire(Detached wheel) must guarantee at least one cornerDmg[i].detached = true');
+  }
+
+  // (b) Recovery truck drives onto grass to recover a wreck without spinning out or getting stuck
+  const G = R.G;
+  const wS = ((G.pit.entryStartS - 110) % G.L + G.L) % G.L;
+  const wD = G.pitSide * (G.hw + 3.0); // 3m off asphalt on grass
+  const wp = pose(G, wS, wD);
+  b.out = true; b.rec = 'wait'; b.s = wS; b.p = wS / G.L; b.d = wD; b.segIdx = Math.floor(wS / G.ds) % G.N;
+  b.x = wp.x; b.y = wp.y; b.theta = wp.a; b.v = 0; b.vx = 0; b.vy = 0; b.omega = 0;
+  if (R.sc <= 0) deploySafetyCar(R);
+  step(R, 0.05, rng);
+  assert(R.trucks.length >= 1, 'recovery truck must dispatch for grass wreck');
+  const tr = R.trucks[0];
+  tr.s = ((wS - 28) % G.L + G.L) % G.L;
+  let maxTruckBeta = 0, maxTruckRoll = 0, hooked = false;
+  for (let k = 0; k < 450; k++) {
+    step(R, 0.05, rng);
+    if (R.trucks.includes(tr)) {
+      if ((tr.v || 0) > 2.5 && !tr.in?.rev) maxTruckBeta = Math.max(maxTruckBeta, Math.abs(tr.beta || 0));
+      maxTruckRoll = Math.max(maxTruckRoll, Math.abs(tr.roll || 0));
+      if (tr.hooked) hooked = true;
+    }
+    if (b.rec === 'done') break;
+  }
+  assert(hooked, 'recovery truck must reach grass wreck and hook up');
+  assert(b.rec === 'done' || b.rec === 'towed', `grass wreck must be towed/cleared, got rec=${b.rec}`);
+  assert(maxTruckBeta < 0.45, `recovery truck must not spin out on grass, got maxBeta=${maxTruckBeta.toFixed(2)}`);
+  assert(maxTruckRoll < 0.28, `recovery truck must not nearly flip on grass, got maxRoll=${maxTruckRoll.toFixed(2)}`);
+});
+
+test('57. Slot-tagged CAR_SHAPES, collectCarContacts slot reporting, and per-slot damage penalties', () => {
+  const formulaSlots = new Set(CAR_SHAPES.formula.map(s => s.slot));
+  for (const s of ['engineCover', 'sidepods', 'monocoque', 'frontWing', 'rearWing', 'wheels']) {
+    assert(formulaSlots.has(s), `formula CAR_SHAPES missing slot ${s}`);
+  }
+  const formulaWheels = CAR_SHAPES.formula.filter(s => s.kind === 'wheel');
+  assert.equal(formulaWheels.length, 4, 'formula must have 4 wheel colliders');
+  assert(formulaWheels.every(w => w.shape === 'cylinder'), 'formula wheels must use cylinder shape');
+  const gtSlots = new Set(CAR_SHAPES.gt.map(s => s.slot));
+  for (const s of ['splitter', 'body', 'diffuser', 'rearWing']) {
+    assert(gtSlots.has(s), `gt CAR_SHAPES missing slot ${s}`);
+  }
+  const stockSlots = new Set(CAR_SHAPES.stock.map(s => s.slot));
+  for (const s of ['frontBumper', 'body', 'rearBumper', 'spoiler']) {
+    assert(stockSlots.has(s), `stock CAR_SHAPES missing slot ${s}`);
+  }
+  const kartSlots = new Set(CAR_SHAPES.kart.map(s => s.slot));
+  for (const s of ['chassis', 'bumpers', 'wheels']) {
+    assert(kartSlots.has(s), `kart CAR_SHAPES missing slot ${s}`);
+  }
+  assert(CAR_SHAPES.gt.every(s => s.kind !== 'wheel'), 'fendered gt must have no wheel shapes');
+
+  // collectCarContacts reports slotA/slotB and skips detached slots
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 12, vy: 0, kind: 'gt', L: 4.5, W: 1.9, m: 1250 });
+  const b = makeCar({ x: 3.8, y: 0, theta: 0, vx: 0, vy: 0, kind: 'gt', L: 4.5, W: 1.9, m: 1250 });
+  const contact = collectCarContacts(a, b, 2.25, 0.95, 1250, 1800, 1250, 1800, { carKind: 'gt' });
+  assert(contact && contact.points.length > 0, 'nose-to-tail GT contact must be detected');
+  assert(contact.slotA && contact.slotB, `expected slotA and slotB on contact, got ${contact.slotA}:${contact.slotB}`);
+
+  a.slotDmg = { [contact.slotA]: { intact: false, detached: true } };
+  const contactAfterDetach = collectCarContacts(a, b, 2.25, 0.95, 1250, 1800, 1250, 1800, { carKind: 'gt' });
+  assert(!contactAfterDetach || contactAfterDetach.slotA !== contact.slotA,
+    `detached ${contact.slotA} must be skipped by collectCarContacts`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

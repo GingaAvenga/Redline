@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { TIER, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from '../js/data.js';
+import { TRACKS } from '../js/tracks.js';
+import { pose } from '../js/geometry.js';
+import {
+  newRace, grid, step,
+  recomputeCarDamageFromSlots, applySlotImpulseDamage,
+  spawnTrackDebris, stepDebris, computePitRepairTime,
+} from '../js/sim.js';
+import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
+import { playerStats, driverTraits } from '../js/skills.js';
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  console.log(`PASS: ${name}`);
+  passed++;
+}
+
+function makeRng(seed = 1234) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function makeRace(tierId, trackId, nAi = 2, seed = 42) {
+  const rng = makeRng(seed);
+  const tier = TIER[tierId];
+  const st = playerStats(tier, {});
+  const drv = driverTraits(tier, st, 'Balanced', rng);
+  const ai = Array.from({ length: nAi }, (_, i) => ({
+    name: `AI${i}`, num: i + 2, c1: '#3355cc', c2: '#ffffff', team: 'T', st,
+    drv: driverTraits(tier, st, 'Balanced', rng),
+  }));
+  const R = newRace(tier, TRACKS[trackId], { name: 'Me', num: 1, c1: '#e3261b', c2: '#ffffff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  return { R, rng };
+}
+
+test('1. PART_SPECS covers all 9 car classes & CAR_SHAPES slots with required fields and variants', () => {
+  const classes = ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'stock', 'truck'];
+  const reqFields = ['mass', 'restitution', 'yieldImpulse', 'breakImpulse', 'normalWeight', 'tangentWeight', 'frontAero', 'rearAero', 'drag', 'latGrip', 'steerBiasScale'];
+  for (const kind of classes) {
+    assert(PART_SPECS[kind], `PART_SPECS missing class ${kind}`);
+    const shapeSlots = new Set(CAR_SHAPES[kind].map(s => s.slot));
+    for (const slot of shapeSlots) {
+      const sp = getPartSpec(kind, slot, 'default');
+      assert(sp, `PART_SPECS missing ${kind}.${slot}.default`);
+      for (const f of reqFields) {
+        assert(Number.isFinite(sp[f]), `${kind}.${slot}.default.${f} must be finite`);
+      }
+      assert(sp.breakImpulse > sp.yieldImpulse && sp.yieldImpulse > 0, `${kind}.${slot} must have 0 < yield < break`);
+    }
+  }
+  const defWing = getPartSpec('gp', 'frontWing', 'default');
+  const reinfWing = getPartSpec('gp', 'frontWing', 'reinforced');
+  const lightWing = getPartSpec('gp', 'frontWing', 'lightweight');
+  assert(reinfWing.breakImpulse > defWing.breakImpulse && defWing.breakImpulse > lightWing.breakImpulse,
+    'reinforced > default > lightweight breakImpulse');
+  assert(lightWing.frontAero > defWing.frontAero && lightWing.mass < defWing.mass,
+    'lightweight variant has higher frontAero and lower mass');
+});
+
+test('2. Elastic vs plastic vs detachment impulse thresholds across classes & variants (zero rng)', () => {
+  for (const [tierId, slot, variantId] of [
+    ['gp', 'frontWing', 'default'],
+    ['gp', 'frontWing', 'reinforced'],
+    ['gt3', 'splitter', 'default'],
+    ['cup', 'frontBumper', 'default'],
+    ['kart', 'bumpers', 'default'],
+  ]) {
+    const { R } = makeRace(tierId, tierId === 'kart' ? 'newcastle' : 'monza', 1, 7);
+    const c = R.cars[0];
+    c.parts[slot] = variantId;
+    const spec = getPartSpec(R.carKind, slot, variantId);
+    const ev = [];
+
+    // Below yieldImpulse -> strictly elastic (D === 0, no debris)
+    const elasticJ = (spec.yieldImpulse * 0.85) / spec.normalWeight;
+    const r0 = applySlotImpulseDamage(R, c, slot, elasticJ, 0, c.x + 1, c.y + 0.2, 1, 0, null, ev);
+    assert.equal(r0.dD, 0, `${tierId}.${slot}.${variantId}: elastic hit must yield dD=0`);
+    assert.equal(c.slotDmg[slot]?.D || 0, 0, `${tierId}.${slot}.${variantId}: elastic hit must leave D=0`);
+    assert.equal(R.debris.length, 0, 'elastic hit must not spawn debris');
+
+    // Between yield and break -> progressive plastic accumulation (0 < D < 1)
+    const midJ = (spec.yieldImpulse + (spec.breakImpulse - spec.yieldImpulse) * 0.55) / spec.normalWeight;
+    const r1 = applySlotImpulseDamage(R, c, slot, midJ, 0, c.x + 1, c.y + 0.2, 1, 0, null, ev);
+    assert(r1.D > 0 && r1.D < 1 && !r1.detached, `${tierId}.${slot}.${variantId}: mid hit should deform without detaching, got D=${r1.D}`);
+    const dAfter1 = r1.D;
+
+    // Repeated plastic hit accumulates deterministically
+    const r2 = applySlotImpulseDamage(R, c, slot, midJ, 0, c.x + 1, c.y + 0.2, 1, 0, null, ev);
+    assert(r2.D > dAfter1, 'second plastic hit must accumulate damage');
+
+    // Above breakImpulse -> detachment (D === 1, detached === true, debris spawned, massDelta < 0)
+    const breakJ = (spec.breakImpulse * 1.15) / spec.normalWeight;
+    const r3 = applySlotImpulseDamage(R, c, slot, breakJ, 0, c.x + 1, c.y + 0.2, 1, 0, null, ev);
+    assert.equal(r3.detached, true, `${tierId}.${slot}.${variantId}: break hit must detach`);
+    assert.equal(c.slotDmg[slot].D, 1);
+    assert.equal(R.debris.length, 1, 'detachment must spawn persistent debris in R.debris');
+    assert.equal(c.massDelta, -spec.mass, 'detached part must reduce car mass by spec.mass');
+  }
+
+  // Custom registered variant drives penalties with zero hardcoded slot branches
+  registerPartSpec('gp', 'frontWing', 'testAeroBoost', {
+    mass: 9, yieldImpulse: 500, breakImpulse: 1500, frontAero: 0.62, drag: 0.15,
+  });
+  const { R } = makeRace('gp', 'monza', 1, 9);
+  const c = R.cars[0];
+  c.parts.frontWing = 'testAeroBoost';
+  applySlotImpulseDamage(R, c, 'frontWing', 2000, 0, c.x + 2, c.y, 1, 0, null, []);
+  assert.equal(c.slotDmg.frontWing.detached, true);
+  assert(Math.abs(c.frontAeroLoss - 0.62) < 1e-6, `expected frontAeroLoss=0.62 from custom variant, got ${c.frontAeroLoss}`);
+  assert(Math.abs(c.dragPen - 0.15) < 1e-6, `expected dragPen=0.15 from custom variant, got ${c.dragPen}`);
+});
+
+test('3. Multi-point contact attribution in collectCarContacts/solveContactConstraints & wall slot detection', () => {
+  // Angled open-wheel contact hitting both frontWing and wheel/sidepod on distinct points
+  const a = { x: 0, y: 0, theta: 0, vx: 30, vy: 0, omega: 0 };
+  const b = { x: 3.1, y: 1.05, theta: -0.35, vx: 15, vy: -2, omega: 0 };
+  const contact = collectCarContacts(a, b, 2.75, 1.1, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
+  assert(contact && contact.points.length >= 2, `expected multi-point contact, got ${contact?.points?.length}`);
+  for (const pt of contact.points) {
+    assert(pt.slotA && pt.slotB, `every contact point must carry slotA/slotB, got ${pt.slotA}/${pt.slotB}`);
+  }
+  const solved = solveContactConstraints([contact], 6)[0];
+  assert(Array.isArray(solved.points) && solved.points.length === contact.points.length, 'solved result must expose points[]');
+  const sumJn = solved.points.reduce((s, p) => s + p.jnAcc, 0);
+  assert(Math.abs(sumJn - solved.jn) < 1e-6, 'sum of point jnAcc must equal total jn');
+
+  // Wall collision identifies struck CAR_SHAPES slot(s) and returns jn, jt, slots[]
+  const G = {
+    N: 4, ds: 10, L: 40, pitSide: 1,
+    cx: [0, 10, 20, 30], cy: [0, 0, 0, 0],
+    nx: [0, 0, 0, 0], ny: [1, 1, 1, 1],
+  };
+  const cw = { x: 5, y: 9.5, theta: 0.35, vx: 25 * Math.cos(0.35), vy: 25 * Math.sin(0.35), omega: 0, s: 5 };
+  const wRes = resolveCarWallCollision(cw, 2.75, 1.1, 800, 1150, G, 10.0, false, { carKind: 'gp', openWheel: true });
+  assert(wRes.hit && wRes.jn > 0, 'wall hit must produce positive normal impulse');
+  assert(Array.isArray(wRes.slots) && wRes.slots.length >= 1, 'wall hit must attribute struck CAR_SHAPES slot(s)');
+  assert(wRes.slots[0].slot && wRes.slots[0].jn > 0, 'struck wall slot must carry positive jn');
+});
+
+test('4. R.debris pool cap eviction (oldest off-line first), settling, heavy SAT collision & secondary shatter', () => {
+  const { R, rng } = makeRace('gp', 'monza', 2, 19);
+  const c0 = R.cars[0], c1 = R.cars[1];
+  const specWing = getPartSpec('gp', 'frontWing', 'default');
+
+  // Fill beyond pool cap (48): verify oldest off-line piece is evicted before on-line pieces
+  const pOn = pose(R.G, 300, 0);
+  const pOff = pose(R.G, 320, R.G.hw * 1.35);
+  const onDeb = spawnTrackDebris(R, c0, 'frontWing', specWing, pOn.x, pOn.y, 1, 0, 2000, 0);
+  onDeb.onLine = true; onDeb.age = 20;
+  const offDeb = spawnTrackDebris(R, c0, 'frontWing', specWing, pOff.x, pOff.y, 1, 0, 2000, 0);
+  offDeb.onLine = false; offDeb.age = 30;
+  for (let i = 0; i < 48; i++) {
+    const d = spawnTrackDebris(R, c0, 'frontWing', specWing, pOn.x + i * 0.1, pOn.y, 1, 0, 1500, 0);
+    d.onLine = true;
+  }
+  assert.equal(R.debris.length, 48, 'R.debris must stay bounded at pool cap 48');
+  assert(!R.debris.includes(offDeb), 'oldest off-line debris must be evicted first');
+
+  // Reset debris and test settling, heavy SAT impulse deflection, and secondary shatter
+  R.debris.length = 0;
+  const pDeb = pose(R.G, 400, 0);
+  const heavy = spawnTrackDebris(R, c0, 'frontWing', specWing, pDeb.x, pDeb.y, 1, 0, 1200, 0);
+  heavy.vx = 4; heavy.vy = 0; heavy.vz = 1.5; heavy.z = 0.2; heavy.spawnGrace = 0;
+  for (let k = 0; k < 400 && !heavy.settled; k++) {
+    stepDebris(R, [], 0.01, rng, []);
+  }
+  assert.equal(heavy.settled, true, 'debris must settle under gravity and ground friction');
+
+  // High-speed car hits settled heavy debris -> rigid-body deflection + secondary shatter into light pieces
+  const pHit = pose(R.G, heavy.s, heavy.d);
+  c1.x = heavy.x - Math.cos(pHit.a) * (R.L * 0.48);
+  c1.y = heavy.y - Math.sin(pHit.a) * (R.L * 0.48);
+  c1.theta = pHit.a; c1.vx = Math.cos(pHit.a) * 35; c1.vy = Math.sin(pHit.a) * 35; c1.v = 35; c1.omega = 0;
+  c1.z = 0; c1.s = heavy.s; c1.d = heavy.d;
+  const vBefore = c1.v;
+  const ev = [];
+  stepDebris(R, [c1], 0.01, rng, ev);
+  assert(c1.v < vBefore, `heavy debris SAT impact must slow/deflect car (before=${vBefore}, after=${c1.v})`);
+  assert(ev.some(e => e.type === 'debrisShatter'), 'high-energy impact on heavy wing debris must trigger secondary shatter');
+  assert(R.debris.length >= 2 && R.debris.every(d => d.debrisClass === 'light' && d.shattered),
+    'shattered heavy piece must be replaced by light shattered fragments');
+});
+
+test('5. Light debris scatter, underfloor aero/drag penalty & deterministic puncture accumulation', () => {
+  const { R, rng } = makeRace('gp', 'monza', 1, 23);
+  const c = R.cars[0];
+  const p0 = pose(R.G, 500, 0);
+  c.x = p0.x; c.y = p0.y; c.theta = p0.a; c.vx = Math.cos(p0.a) * 48; c.vy = Math.sin(p0.a) * 48; c.v = 48;
+  c.s = 500; c.d = 0; c.z = 0;
+
+  // Place 3 light carbon shards directly under car path to trigger scatter + underfloor penalty + deterministic puncture
+  for (let i = 0; i < 3; i++) {
+    const sh = spawnTrackDebris(R, c, 'frontWing', { mass: 1.2, debrisClass: 'light', debrisKind: 'carbon', shatterPieces: 0 }, c.x + 0.1 * i, c.y + 0.1, 1, 0, 0, 0);
+    sh.debrisClass = 'light';
+    sh.shattered = true;
+    sh.settled = true;
+    sh.z = 0;
+    sh.vx = 0; sh.vy = 0; sh.vz = 0;
+    sh.spawnGrace = 0;
+    sh.hitCool = 0;
+  }
+  const ev = [];
+  stepDebris(R, [c], 0.01, rng, ev);
+  assert(c.underfloorDragPen > 0 && c.underfloorAeroPen > 0, 'light debris must apply underfloor drag/aero penalty');
+  assert(R.debris.some(d => !d.settled && Math.hypot(d.vx, d.vy) > 2), 'light debris must scatter on contact');
+  assert.equal(c.puncture, 1, 'accumulated high-speed light carbon hits must deterministically puncture tire');
+});
+
+test('6. Local yellow, Safety Car cleanup threshold, AI debris avoidance & pit-stop repair', () => {
+  const { R, rng } = makeRace('gp', 'monza', 2, 31);
+  const c0 = R.cars[0], c1 = R.cars[1];
+  const specWing = getPartSpec('gp', 'frontWing', 'default');
+
+  // 1 heavy on-line settled piece -> local yellow, no SC yet
+  const p1 = pose(R.G, 600, 0);
+  const d1 = spawnTrackDebris(R, c0, 'frontWing', specWing, p1.x, p1.y, 1, 0, 0, 0);
+  d1.settled = true; d1.z = 0; d1.vx = 0; d1.vy = 0; d1.onLine = true;
+  stepDebris(R, [], 0.01, rng, []);
+  assert.equal(R.localYellows.length, 1, 'settled heavy on-track debris must create a local yellow');
+  assert.equal(R.sc, 0, 'single heavy debris piece must not immediately deploy SC');
+
+  // 2nd heavy on-line settled piece -> deploys Safety Car
+  const p2 = pose(R.G, 610, 0);
+  const d2 = spawnTrackDebris(R, c0, 'frontWing', specWing, p2.x, p2.y, 1, 0, 0, 0);
+  d2.settled = true; d2.z = 0; d2.vx = 0; d2.vy = 0; d2.onLine = true;
+  const scEv = [];
+  stepDebris(R, [], 0.01, rng, scEv);
+  assert(R.sc > 0 && scEv.some(e => e.type === 'sc'), 'heavy racing-line debris threshold must deploy Safety Car');
+
+  // Pit repair time & restoration
+  const { R: Rpit, rng: rngPit } = makeRace('gp', 'monza', 1, 37);
+  const cp = Rpit.cars[0];
+  assert.equal(computePitRepairTime(Rpit, cp), 0, 'undamaged car has 0 pit repair penalty');
+  applySlotImpulseDamage(Rpit, cp, 'frontWing', specWing.breakImpulse * 1.2, 0, cp.x + 2, cp.y, 1, 0, rngPit, []);
+  const repT = computePitRepairTime(Rpit, cp);
+  assert(Math.abs(repT - specWing.pitReplaceTime) < 1e-6, `detached frontWing must add ${specWing.pitReplaceTime}s pit time, got ${repT}`);
+
+  // Run car through pit stop and verify full repair
+  const G = Rpit.G;
+  const entryS = (((G.pit.entryStartS + 5) % G.L) + G.L) % G.L;
+  cp.p = 1 + entryS / G.L; cp.s = entryS; cp.d = G.pit.side * G.hw * 0.72; cp.v = 25; cp.pitReq = true;
+  let sawPitRepair = false;
+  for (let i = 0; i < 1600; i++) {
+    const evs = step(Rpit, 0.05, rngPit);
+    if (evs.some(e => e.type === 'pitRepair' && e.c === cp)) sawPitRepair = true;
+    if (sawPitRepair && cp.pitState === 'none') break;
+  }
+  assert(sawPitRepair, 'pit stop must emit pitRepair event');
+  assert.equal(cp.slotDmg.frontWing.detached, false, 'pit stop must replace detached frontWing');
+  assert.equal(cp.slotDmg.frontWing.D, 0, 'pit stop must restore slot D to 0');
+  assert.equal(cp.frontAeroLoss, 0, 'pit stop must clear frontAeroLoss');
+  assert.equal(cp.massDelta, 0, 'pit stop must restore massDelta to 0');
+});
+
+console.log(`\nAll ${passed} damage & debris unit tests passed!`);

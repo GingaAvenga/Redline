@@ -19,6 +19,7 @@ export const ENGINE_PROFILES = {
   gt3:   { cyl: 8, stroke: 4, idleRpm: 1600,  redlineRpm: 8600,  gears: [0.33, 0.47, 0.61, 0.75, 0.88, 1.0],     lope: 0.14, rasp: 0.62, turbo: 0.00, ers: 0.00, exhaustHz: 215, vol: 0.90 },
   lmp2:  { cyl: 8, stroke: 4, idleRpm: 2200,  redlineRpm: 9200,  gears: [0.32, 0.46, 0.60, 0.74, 0.88, 1.0],     lope: 0.06, rasp: 0.64, turbo: 0.00, ers: 0.00, exhaustHz: 255, vol: 0.90 },
   hyper: { cyl: 6, stroke: 4, idleRpm: 2800,  redlineRpm: 9800,  gears: [0.27, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 1.0], lope: 0.04, rasp: 0.52, turbo: 0.50, ers: 0.70, exhaustHz: 245, vol: 0.88 },
+  tow_diesel: { cyl: 6, stroke: 4, idleRpm: 720, redlineRpm: 2800, gears: [0.22, 0.38, 0.56, 0.77, 1.0], lope: 0.24, rasp: 0.74, turbo: 0.44, ers: 0.00, exhaustHz: 110, vol: 0.94, diesel: true },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -56,13 +57,17 @@ export function stepDrivetrain(st, car, dt, opts = {}) {
   const rawV = Number.isFinite(car?.vLon) ? Math.abs(car.vLon) : Math.abs(car?.v || 0);
   const thr = clamp(car?.in?.thr || 0, 0, 1);
   const brk = clamp(car?.in?.brk || 0, 0, 1);
-  const stoppedOut = !!(car?.out && rawV < 1.5);
-  st.running = stoppedOut ? 0 : 1;
+  const engineOff = !!car?.out;
+  st.running = engineOff ? 0 : 1;
 
-  if (stoppedOut) {
+  if (engineOff) {
     st.rpm += (0 - st.rpm) * (1 - Math.exp(-8 * h));
+    if (st.rpm < 1) st.rpm = 0;
     st.load = 0;
     st.limiter = 0;
+    st.pop = 0;
+    st.shiftCutT = 0;
+    st.blipT = 0;
     st.firingHz = 0;
     return st;
   }
@@ -114,7 +119,8 @@ export function stepDrivetrain(st, car, dt, opts = {}) {
   st.rpm += (targetRpm - st.rpm) * (1 - Math.exp(-rate * h));
   st.rpm = clamp(st.rpm, p.idleRpm * 0.75, p.redlineRpm * 1.03);
 
-  const targetLoad = st.shiftCutT > 0 ? 0.05 : clamp(thr * 0.92 + (st.blipT > 0 ? 0.45 : 0) - brk * 0.25, 0, 1);
+  const towStrain = clamp(car?.towLoad || 0, 0, 1) * 0.45;
+  const targetLoad = st.shiftCutT > 0 ? 0.05 : clamp(thr * 0.92 + towStrain + (st.blipT > 0 ? 0.45 : 0) - brk * 0.25, 0, 1);
   st.load += (targetLoad - st.load) * (1 - Math.exp(-18 * h));
   st.limiter = st.rpm > p.redlineRpm * 0.975 && thr > 0.6 ? 1 : 0;
   st.firingHz = (st.rpm / 60) * (p.cyl / (p.stroke === 2 ? 1 : 2));

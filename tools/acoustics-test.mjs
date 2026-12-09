@@ -12,6 +12,7 @@ import {
   solveCarAcoustics,
 } from '../js/acoustics.js';
 import { computeBankMix, createAudioEngine } from '../js/audio.js';
+import { createEventSfx } from '../js/audio-sfx.js';
 
 const worlds = {};
 const t0 = performance.now();
@@ -205,7 +206,7 @@ for (const tier of TIERS) {
   }
 }
 
-// Headless/muted audio engine onEvents safety check
+// Headless/muted audio engine onEvents safety check + real sim contact/interlock event shape
 {
   const engine = createAudioEngine();
   assert.equal(typeof engine.onEvents, 'function', 'createAudioEngine exposes onEvents');
@@ -215,6 +216,72 @@ for (const tier of TIERS) {
     { type: 'wall', id: 0, imp: 1.2 },
     { type: 'partBreak', id: 0 },
   ], { cars: [{ id: 0, x: 0, y: 0, z: 0 }] });
+
+  let panners = 0, oscs = 0, bufs = 0;
+  const param = () => ({ value: 0, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = () => ({ connect() {}, disconnect() {}, gain: param(), frequency: param(), Q: param(), start() {}, stop() {}, setPosition() {} });
+  const mockCtx = {
+    state: 'running',
+    currentTime: 1.0,
+    createPanner: () => { panners++; return node(); },
+    createGain: () => node(),
+    createBiquadFilter: () => node(),
+    createOscillator: () => { oscs++; return node(); },
+    createBufferSource: () => { bufs++; return node(); },
+  };
+  const sfx = createEventSfx(() => ({
+    enabled: true,
+    ctx: mockCtx,
+    masterGain: node(),
+    noiseBuf: {},
+    revBuses: null,
+    world: worlds.monza,
+    mic: { x: 0, y: 0, z: 5, fx: 1, fy: 0, fz: 0, rx: 0, ry: 1, rz: 0, ux: 0, uy: 0, uz: 1 },
+  }));
+  const carA = { id: 0, x: 5, y: 0, z: 0, s: 10, d: 0 };
+  const carB = { id: 1, x: 8, y: 0, z: 0, s: 13, d: 0 };
+  sfx.onEvents([
+    { type: 'contact', a: carA, b: carB, sev: 0.8, tier: 'shunt' },
+    { type: 'interlock', a: carA, b: carB, s: 10, d: 0 },
+  ], { cars: [carA, carB] });
+  assert.equal(panners, 2, 'contact and interlock events with a/b car refs must both spawn spatial SFX');
+  assert.ok(oscs >= 1 && bufs >= 2, 'contact clack/thud and interlock snap sources must be created');
+}
+
+// Retired / towed car drivetrain must stay off (running=0, rpm->0) even when towed at > 1.5 m/s
+{
+  const dt = createDrivetrain('f2', 80);
+  dt.rpm = 7500;
+  dt.load = 0.9;
+  dt.pop = 0.8;
+  dt.limiter = 1;
+  const towedCar = { out: true, rec: 'towed', v: 16, vLon: 16, in: { thr: 1, brk: 0, str: 0 } };
+  for (let i = 0; i < 120; i++) {
+    stepDrivetrain(dt, towedCar, 0.05, { gridRev: 0.8 });
+    assert.equal(dt.running, 0, 'retired/towed car must have running === 0 regardless of speed');
+    assert.equal(dt.load, 0, 'retired/towed car must have zero engine load');
+    assert.equal(dt.limiter, 0, 'retired/towed car must never trigger rev limiter');
+    assert.equal(dt.pop, 0, 'retired/towed car must never emit exhaust pops');
+    assert.equal(dt.firingHz, 0, 'retired/towed car must have zero firingHz');
+  }
+  assert.equal(dt.rpm, 0, `retired/towed car RPM must decay to 0, got ${dt.rpm}`);
+}
+
+// Heavy diesel tow truck profile: low-RPM range and towing load strain response
+{
+  const p = ENGINE_PROFILES.tow_diesel;
+  assert.ok(p && p.diesel, 'ENGINE_PROFILES.tow_diesel must exist');
+  assert.ok(p.idleRpm < 1000 && p.redlineRpm <= 3200, 'diesel tow profile must use low RPM range');
+  const dtFree = createDrivetrain('tow_diesel', 32);
+  const dtTowing = createDrivetrain('tow_diesel', 32);
+  for (let i = 0; i < 40; i++) {
+    stepDrivetrain(dtFree, { v: 12, vLon: 12, in: { thr: 0.35, brk: 0 }, towLoad: 0 }, 0.05);
+    stepDrivetrain(dtTowing, { v: 12, vLon: 12, in: { thr: 0.35, brk: 0 }, towLoad: 0.85 }, 0.05);
+  }
+  assert.equal(dtTowing.running, 1, 'active tow truck diesel engine must run');
+  assert.ok(dtTowing.rpm >= p.idleRpm * 0.75 && dtTowing.rpm <= p.redlineRpm * 1.03, 'diesel RPM in range');
+  assert.ok(dtTowing.firingHz < 160, `diesel firingHz should stay low, got ${dtTowing.firingHz}`);
+  assert.ok(dtTowing.load > dtFree.load + 0.2, `towing strain must raise diesel load (${dtTowing.load} vs ${dtFree.load})`);
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);
