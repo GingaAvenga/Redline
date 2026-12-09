@@ -8,6 +8,158 @@ const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radiu
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
+// Exact 2D periodic box-constrained minimum-curvature racing line (Braghin / Heilmeier QP):
+// min_{|d|<=lim} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
+// where r_k = c_k + d_k * n_k. Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + PDAS.
+function solveRacingLine(cx, cy, nx, ny, ds, hw, lim, isOval) {
+  const N = cx.length;
+  const invDs2 = 1 / (ds * ds), invDs4 = invDs2 * invDs2;
+
+  // Lightly Gaussian-smooth c''_k to strip C1 Catmull-Rom OSM knot ripples without blurring chicane apexes
+  const rawC2x = new Float64Array(N), rawC2y = new Float64Array(N);
+  for (let k = 0; k < N; k++) {
+    const km = (k - 1 + N) % N, kp = (k + 1) % N;
+    rawC2x[k] = cx[km] - 2 * cx[k] + cx[kp];
+    rawC2y[k] = cy[km] - 2 * cy[k] + cy[kp];
+  }
+  const sigM = hw * (isOval ? 1.5 : 0.65);
+  const rad = Math.min(Math.floor((N - 1) / 2), Math.max(1, Math.round(sigM * 2.2 / ds)));
+  const kern = new Float64Array(2 * rad + 1);
+  let kSum = 0;
+  for (let j = -rad; j <= rad; j++) { const w = Math.exp(-0.5 * (j * ds / sigM) ** 2); kern[j + rad] = w; kSum += w; }
+  const c2x = new Float64Array(N), c2y = new Float64Array(N);
+  for (let k = 0; k < N; k++) {
+    let sx = 0, sy = 0;
+    for (let j = -rad; j <= rad; j++) {
+      const idxK = (k + j + N) % N, w = kern[j + rad];
+      sx += rawC2x[idxK] * w; sy += rawC2y[idxK] * w;
+    }
+    c2x[k] = sx / kSum; c2y[k] = sy / kSum;
+  }
+
+  // Assemble symmetric cyclic pentadiagonal Hessian (a0 diag, a1 off+1, a2 off+2) and linear RHS
+  const ell = isOval ? 55 : 100;
+  const w1 = 1 / (ell * ell);
+  const w0 = isOval ? 1e-6 : 2e-8;
+  const wD2 = (isOval ? 0.08 : 0.02) * invDs4;
+  const a0 = new Float64Array(N), a1 = new Float64Array(N), a2 = new Float64Array(N), rhsBase = new Float64Array(N);
+  const ix = [0, 0, 0], vx = [0, 0, 0], vy = [0, 0, 0];
+  for (let k = 0; k < N; k++) {
+    const km = (k - 1 + N) % N, kp = (k + 1) % N;
+    ix[0] = km; ix[1] = k; ix[2] = kp;
+    vx[0] = nx[km]; vx[1] = -2 * nx[k]; vx[2] = nx[kp];
+    vy[0] = ny[km]; vy[1] = -2 * ny[k]; vy[2] = ny[kp];
+    for (let p = 0; p < 3; p++) {
+      const ip = ix[p];
+      rhsBase[ip] -= (c2x[k] * vx[p] + c2y[k] * vy[p]) * invDs4;
+      for (let q = 0; q < 3; q++) {
+        const iq = ix[q];
+        const diff = (iq - ip + N) % N;
+        if (diff > 2) continue;
+        const val = (vx[p] * vx[q] + vy[p] * vy[q]) * invDs4;
+        if (diff === 0) a0[ip] += val;
+        else if (diff === 1) a1[ip] += val;
+        else a2[ip] += val;
+      }
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    a0[i] += 6 * wD2 + 2 * w1 * invDs2 + w0;
+    a1[i] += -4 * wD2 - w1 * invDs2;
+    a2[i] += wD2;
+  }
+
+  const m = N - 2;
+  const active = new Int8Array(N);
+  const d = new Float64Array(N);
+  const D = new Float64Array(m), L1 = new Float64Array(m), L2 = new Float64Array(m);
+  const u0 = new Float64Array(m), u1 = new Float64Array(m);
+  const z0 = new Float64Array(m), z1 = new Float64Array(m), zr = new Float64Array(m);
+  const da0 = new Float64Array(N), drhs = new Float64Array(N);
+  const big = 1e11 * invDs4;
+
+  const solveM = (b, out) => {
+    for (let i = 0; i < m; i++) {
+      let s = b[i];
+      if (i >= 1) s -= L1[i - 1] * out[i - 1];
+      if (i >= 2) s -= L2[i - 2] * out[i - 2];
+      out[i] = s;
+    }
+    for (let i = m - 1; i >= 0; i--) {
+      let s = out[i] / D[i];
+      if (i + 1 < m) s -= L1[i] * out[i + 1];
+      if (i + 2 < m) s -= L2[i] * out[i + 2];
+      out[i] = s;
+    }
+  };
+
+  const solveActive = () => {
+    for (let i = 0; i < N; i++) {
+      if (active[i] !== 0) { da0[i] = a0[i] + big; drhs[i] = rhsBase[i] + big * active[i] * lim; }
+      else { da0[i] = a0[i]; drhs[i] = rhsBase[i]; }
+    }
+    for (let i = 0; i < m; i++) {
+      let di = da0[i];
+      if (i >= 1) di -= L1[i - 1] * L1[i - 1] * D[i - 1];
+      if (i >= 2) di -= L2[i - 2] * L2[i - 2] * D[i - 2];
+      D[i] = di;
+      if (i + 1 < m) {
+        let s1 = a1[i];
+        if (i >= 1) s1 -= L1[i - 1] * L2[i - 1] * D[i - 1];
+        L1[i] = s1 / di;
+      }
+      if (i + 2 < m) L2[i] = a2[i] / di;
+    }
+    u0.fill(0); u1.fill(0);
+    u0[0] = a2[m]; u0[m - 2] = a2[m - 2]; u0[m - 1] = a1[m - 1];
+    u1[0] = a1[m + 1]; u1[1] = a2[m + 1]; u1[m - 1] = a2[m - 1];
+    solveM(u0, z0); solveM(u1, z1); solveM(drhs, zr);
+    let s00 = da0[m], s01 = a1[m], s11 = da0[m + 1], r0 = drhs[m], r1 = drhs[m + 1];
+    for (let i = 0; i < m; i++) {
+      s00 -= u0[i] * z0[i]; s01 -= u0[i] * z1[i]; s11 -= u1[i] * z1[i];
+      r0 -= u0[i] * zr[i]; r1 -= u1[i] * zr[i];
+    }
+    const det = s00 * s11 - s01 * s01;
+    const xm = (s11 * r0 - s01 * r1) / det;
+    const xm1 = (-s01 * r0 + s00 * r1) / det;
+    for (let i = 0; i < m; i++) d[i] = zr[i] - z0[i] * xm - z1[i] * xm1;
+    d[m] = xm; d[m + 1] = xm1;
+  };
+
+  let converged = false;
+  for (let it = 0; it < 30; it++) {
+    solveActive();
+    let changed = 0;
+    for (let i = 0; i < N; i++) {
+      const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
+      const g = a0[i] * d[i] + a1[im1] * d[im1] + a1[i] * d[ip1] + a2[im2] * d[im2] + a2[i] * d[ip2] - rhsBase[i];
+      let na = 0;
+      if (d[i] > lim + 1e-6 || (active[i] === 1 && g < 0)) na = 1;
+      else if (d[i] < -lim - 1e-6 || (active[i] === -1 && g > 0)) na = -1;
+      if (na !== active[i]) { active[i] = na; changed++; }
+    }
+    if (changed === 0) { converged = true; break; }
+  }
+  if (!converged) {
+    for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+    for (let it = 0; it < 60; it++) {
+      let maxD = 0;
+      for (let i = 0; i < N; i++) {
+        const im2 = (i - 2 + N) % N, im1 = (i - 1 + N) % N, ip1 = (i + 1) % N, ip2 = (i + 2) % N;
+        const target = (rhsBase[i] - a1[im1] * d[im1] - a1[i] * d[ip1] - a2[im2] * d[im2] - a2[i] * d[ip2]) / a0[i];
+        const nv = d[i] + 1.3 * (target - d[i]);
+        const cl = nv < -lim ? -lim : nv > lim ? lim : nv;
+        const diff = Math.abs(cl - d[i]);
+        if (diff > maxD) maxD = diff;
+        d[i] = cl;
+      }
+      if (maxD < 1e-5) break;
+    }
+  }
+  for (let i = 0; i < N; i++) d[i] = d[i] < -lim ? -lim : d[i] > lim ? lim : d[i];
+  return d;
+}
+
 export function geo(t) {
   if (cache[t.id]) return cache[t.id];
   const raw = trackPoints(t);
@@ -63,24 +215,14 @@ export function geo(t) {
     ang[i] = Math.atan2(cy[b] - cy[a], cx[b] - cx[a]); nx[i] = -Math.sin(ang[i]); ny[i] = Math.cos(ang[i]);
   }
 
-  // racing line: relax lateral offsets toward a minimum-curvature path within the track limits
-  const lim = hw * .66, line = new Float64Array(N);
-  const rx = new Float64Array(cx), ry = new Float64Array(cy);
-  for (let it = 0; it < 1200; it++) {
-    let maxDelta = 0;
-    for (let i = 0; i < N; i++) {
-      const i2 = (i - 2 + N) % N, i1 = (i - 1 + N) % N, j1 = (i + 1) % N, j2 = (i + 2) % N;
-      const tx = (-rx[i2] + 4 * rx[i1] + 4 * rx[j1] - rx[j2]) / 6;
-      const ty = (-ry[i2] + 4 * ry[i1] + 4 * ry[j1] - ry[j2]) / 6;
-      const v = (tx - cx[i]) * nx[i] + (ty - cy[i]) * ny[i];
-      const nv = v < -lim ? -lim : v > lim ? lim : v;
-      const d = Math.abs(nv - line[i]);
-      if (d > maxDelta) maxDelta = d;
-      line[i] = nv;
-      rx[i] = cx[i] + nv * nx[i];
-      ry[i] = cy[i] + nv * ny[i];
-    }
-    if (maxDelta < 1e-4) break;
+  // racing line: exact 2D minimum-curvature QP within ±0.82 * hw
+  const lim = hw * 0.82;
+  const line = solveRacingLine(cx, cy, nx, ny, ds, hw, lim, t.type === 'oval');
+  const rx = new Float64Array(N), ry = new Float64Array(N), lineD1 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    rx[i] = cx[i] + line[i] * nx[i];
+    ry[i] = cy[i] + line[i] * ny[i];
+    lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
   }
   const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
 
@@ -93,15 +235,16 @@ export function geo(t) {
     kap[i] = Math.abs(sk);
   }
   const ks = new Float64Array(N), signedK = new Float64Array(N);
+  const kw = [1, 4, 10, 14, 10, 4, 1];
   for (let i = 0; i < N; i++) {
     let k = 0, sk = 0;
-    for (let j = -2; j <= 2; j++) {
-      const idxJ = (i + j + N) % N;
-      k += kap[idxJ];
-      sk += signedKap[idxJ];
+    for (let j = -3; j <= 3; j++) {
+      const idxJ = (i + j + N) % N, w = kw[j + 3];
+      k += kap[idxJ] * w;
+      sk += signedKap[idxJ] * w;
     }
-    ks[i] = k / 5;
-    signedK[i] = sk / 5;
+    ks[i] = k / 44;
+    signedK[i] = sk / 44;
   }
   const cn = new Float64Array(N);
   let T = 0, Tc = 0;
@@ -262,15 +405,77 @@ export function geo(t) {
     };
     if (t.type === 'oval') taper(pitSide > 0 ? wallPos : wallNeg, minClear);
     else { taper(wallPos, minClear); taper(wallNeg, minClear); }
+    for (let i = 0; i < N; i++) {
+      if ((wallFromOsm[i] & 1) && (osmPos[i] === Infinity || Math.abs(wallPos[i] - osmPos[i]) > 0.8)) wallFromOsm[i] &= ~1;
+      if ((wallFromOsm[i] & 2) && (osmNeg[i] === Infinity || Math.abs(wallNeg[i] - osmNeg[i]) > 0.8)) wallFromOsm[i] &= ~2;
+    }
   }
 
+  // Per-segment apex/exit kerbs (matching render-art.js) & longitudinal end tapers
+  const kerbL = new Uint8Array(N); // side = -1
+  const kerbR = new Uint8Array(N); // side = +1
+  const kerbEndL = new Uint8Array(N);
+  const kerbEndR = new Uint8Array(N);
+  const inPitCorridor = (sPos, side) => {
+    if (side !== pit.side) return false;
+    const sr = ((((sPos + L * 0.5) % L) + L) % L) - L * 0.5;
+    return sr >= pit.entryStartS - 4 && sr <= pit.exitEndS + 4;
+  };
+  if (t.type === 'oval') {
+    for (let i = 0; i < N; i++) {
+      if (cn[i] >= 0.35 && !inPitCorridor(i * ds, pit.side)) {
+        if (pit.side < 0) kerbL[i] = 1;
+        else kerbR[i] = 1;
+      }
+    }
+  } else {
+    const turnDir = new Int8Array(N);
+    for (let i = 0; i < N; i++) {
+      const dAng = wrapA(ang[(i + 1) % N] - ang[(i - 1 + N) % N]);
+      turnDir[i] = Math.abs(dAng) > 1e-4 ? Math.sign(dAng) : 0;
+    }
+    for (let i = 0; i < N; i++) {
+      const dir = turnDir[i];
+      if (cn[i] >= 0.45 && dir !== 0 && !inPitCorridor(i * ds, dir)) {
+        if (dir < 0) kerbL[i] = 1;
+        else kerbR[i] = 1;
+      }
+      const prev1 = (i - 1 + N) % N;
+      const prev2 = (i - 2 + N) % N;
+      if (cn[i] >= 0.22 && cn[i] < 0.6 && cn[prev1] >= 0.4 && cn[prev2] > cn[i]) {
+        const exitDir = turnDir[prev1] || turnDir[prev2] || dir;
+        if (exitDir !== 0 && !inPitCorridor(i * ds, -exitDir)) {
+          if (-exitDir < 0 && !kerbL[i]) kerbL[i] = 2;
+          else if (-exitDir > 0 && !kerbR[i]) kerbR[i] = 2;
+        }
+      }
+    }
+  }
+  const computeEndTaper = (kArr, endArr) => {
+    const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
+    for (let i = 0; i < N; i++) {
+      if (!kArr[i]) continue;
+      let df = 0, db = 0;
+      while (df < N && kArr[(i + df + 1) % N]) df++;
+      while (db < N && kArr[(i - db - 1 + N) % N]) db++;
+      const frac = Math.min(1, (Math.min(df, db) + 0.5) / taperSegs);
+      endArr[i] = Math.round(frac * 255);
+    }
+  };
+  computeEndTaper(kerbL, kerbEndL);
+  computeEndTaper(kerbR, kerbEndR);
+
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
-  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
+  return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
 const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
 export const idx = (G, s) => seg(G, s)[0];
-export function lineAt(G, s) { const [i, j, f] = seg(G, s); return G.line[i] + (G.line[j] - G.line[i]) * f; }
+export function lineAt(G, s) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
+  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+}
 export function pose(G, s, d) {
   const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
   return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
@@ -320,6 +525,60 @@ export function pitOffsetAt(G, sRel) {
   return fastD + (edgeD - fastD) * b;
 }
 
+export function kerbColliderAt(G, s, d, segIdx, out = null) {
+  const res = out || { h: 0, dhDd: 0, dhDs: 0, active: false, kind: 0 };
+  if (!G || G.type === 'oval' || !G.kerbL || !G.kerbR) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
+  const side = d >= 0 ? 1 : -1;
+  const kerbKind = side < 0 ? G.kerbL[segIdx] : G.kerbR[segIdx];
+  const dIn = G.hw - 0.15;
+  const u = (Math.abs(d) - dIn) / 1.50;
+  if (!kerbKind || u < 0 || u > 1) {
+    res.h = 0; res.dhDd = 0; res.dhDs = 0; res.active = false; res.kind = 0;
+    return res;
+  }
+  const isLowKerb = G.type === 'kart' || G.type === 'oval';
+  const peakH = isLowKerb ? (kerbKind === 1 ? 0.024 : 0.018) : (kerbKind === 1 ? 0.055 : 0.042);
+  const endArr = side < 0 ? G.kerbEndL : G.kerbEndR;
+  const taper = endArr ? endArr[segIdx] / 255 : 1;
+
+  let ramp = 1;
+  let dRampDu = 0;
+  if (u < 0.28) {
+    ramp = u / 0.28;
+    dRampDu = 1 / 0.28;
+  } else if (u > 0.82) {
+    const drop = 1 - ((u - 0.82) / 0.18) * 0.90;
+    if (drop > 0.10) {
+      ramp = drop;
+      dRampDu = -0.90 / 0.18;
+    } else {
+      ramp = 0.10;
+      dRampDu = 0;
+    }
+  }
+
+  const kRib = (Math.PI * 2) / 0.85;
+  const ribAmp = isLowKerb ? 0.004 : 0.010;
+  const onRib = u >= 0.18 && u <= 0.85;
+  const rib = onRib ? ribAmp * (0.5 + 0.5 * Math.sin(s * kRib)) : 0;
+  const dRibDs = onRib ? ribAmp * 0.5 * kRib * Math.cos(s * kRib) : 0;
+
+  const h = (peakH * ramp + rib * ramp) * taper;
+  res.h = h;
+  res.dhDd = side * ((peakH + rib) * dRampDu / 1.50) * taper;
+  res.dhDs = (dRibDs * ramp) * taper;
+  res.active = h > 1e-5;
+  res.kind = kerbKind;
+  return res;
+}
+
+export function kerbHeightAt(G, s, d, segIdx) {
+  return kerbColliderAt(G, s, d, segIdx).h;
+}
+
 export function surfaceAt(G, s, d, segIdx, inPit = false) {
   const { L, hw, pit, gravelSide } = G;
   const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
@@ -327,8 +586,24 @@ export function surfaceAt(G, s, d, segIdx, inPit = false) {
     return 'pit';
   }
   if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
-  if (Math.abs(d) <= hw) return 'asphalt';
-  if (Math.abs(d) <= hw + 1.5) return 'kerb';
+  const absD = Math.abs(d);
+  if (absD <= hw - 0.15) return 'asphalt';
+  if (absD <= hw + 1.35) {
+    const hasKerb = G.type !== 'oval' && (d < 0 ? G.kerbL?.[segIdx] : G.kerbR?.[segIdx]);
+    if (hasKerb) return 'kerb';
+    if (absD <= hw) return 'asphalt';
+  }
   if (gravelSide[segIdx] !== 0 && Math.sign(d) === gravelSide[segIdx]) return 'gravel';
   return 'grass';
+}
+
+export function surfaceHeightAt(G, s, d, segIdx, surf, trackType) {
+  if (surf === 'kerb') return kerbHeightAt(G, s, d, segIdx);
+  if (surf === 'grass') return -0.008 + 0.020 * Math.sin(s * 1.15 + d * 0.7) + 0.010 * Math.cos(s * 2.9 - d * 1.4);
+  if (surf === 'gravel') return -0.018 + 0.022 * Math.sin(s * 2.4 + d * 1.3) + 0.014 * Math.cos(s * 5.1 + d * 2.1);
+  if (surf === 'dirt') return -0.006 + 0.015 * Math.sin(s * 1.9 + d * 1.1);
+  const amp = trackType === 'street' ? 0.008 : trackType === 'oval' ? 0.003 : 0.004;
+  const undul = amp * (0.6 * Math.sin(s * 0.21) + 0.4 * Math.sin(s * 0.67 + 1.3));
+  const crown = G ? 0.003 * (1 - Math.min(1, (d / Math.max(1, G.hw)) ** 2)) : 0;
+  return undul + crown;
 }

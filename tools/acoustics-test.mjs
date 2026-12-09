@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { TIERS } from '../js/data.js';
+import { TRACKS } from '../js/tracks.js';
+import { geo } from '../js/geometry.js';
+import {
+  SPEED_OF_SOUND,
+  ENGINE_PROFILES,
+  createDrivetrain,
+  stepDrivetrain,
+  buildAcousticWorld,
+  solveCarAcoustics,
+} from '../js/acoustics.js';
+import { computeBankMix, createAudioEngine } from '../js/audio.js';
+
+const worlds = {};
+const t0 = performance.now();
+for (const [id, tr] of Object.entries(TRACKS)) {
+  const w = buildAcousticWorld(tr, geo(tr));
+  worlds[id] = w;
+  assert.ok(w.stats.wallCount > 0 || tr.type === 'kart', `${id}: expected wallCount`);
+  assert.ok(Number.isFinite(w.stats.avgConcrete) && w.stats.avgConcrete >= 0, `${id}: finite avgConcrete`);
+  assert.ok(Number.isFinite(w.stats.avgForest) && w.stats.avgForest >= 0, `${id}: finite avgForest`);
+  assert.ok(Number.isFinite(w.stats.avgOpen) && w.stats.avgOpen > 0, `${id}: finite avgOpen`);
+}
+const buildMs = performance.now() - t0;
+assert.ok(buildMs < 3500, `All 18 acoustic worlds built in ${buildMs.toFixed(1)} ms (expected < 3500 ms)`);
+
+// Venue acoustic differentiation
+const monaco = worlds.monaco;
+const spa = worlds.spa;
+const silverstone = worlds.silverstone;
+const daytona = worlds.daytona;
+const bristol = worlds.bristol;
+
+assert.ok(monaco.stats.avgConcrete > monaco.stats.avgForest, `Monaco concrete (${monaco.stats.avgConcrete.toFixed(2)}) > forest (${monaco.stats.avgForest.toFixed(2)})`);
+assert.ok(monaco.stats.avgConcrete > silverstone.stats.avgConcrete, `Monaco concrete (${monaco.stats.avgConcrete.toFixed(2)}) > Silverstone (${silverstone.stats.avgConcrete.toFixed(2)})`);
+assert.ok(spa.stats.avgForest > monaco.stats.avgForest, `Spa forest (${spa.stats.avgForest.toFixed(2)}) > Monaco (${monaco.stats.avgForest.toFixed(2)})`);
+assert.ok(spa.stats.avgForest > daytona.stats.avgForest, `Spa forest (${spa.stats.avgForest.toFixed(2)}) > Daytona (${daytona.stats.avgForest.toFixed(2)})`);
+assert.ok(bristol.stats.avgConcrete > 0.3, `Bristol concrete bowl (${bristol.stats.avgConcrete.toFixed(2)}) > 0.3`);
+
+// Speed-of-sound propagation invariant
+{
+  const car = { x: 0, y: 0, z: 0, s: 0, d: 0 };
+  const mic = { x: 100, y: 0, z: 2.5 };
+  const ac = solveCarAcoustics(null, car, mic, { maxReflections: 0 });
+  const expectedDist = Math.hypot(100, 0, 2.0);
+  assert.ok(Math.abs(ac.dist - expectedDist) < 1e-6, 'exact 3D distance');
+  assert.ok(Math.abs(ac.delaySec - expectedDist / SPEED_OF_SOUND) < 1e-6, 'exact delaySec = dist / 343');
+}
+
+// Building occlusion test on real Monaco building wall
+{
+  const bWall = monaco.walls.find(w => w.kind === 'building' && w.len >= 8);
+  assert.ok(bWall, 'Monaco has building walls >= 8m');
+  const mx = (bWall.x1 + bWall.x2) * 0.5;
+  const my = (bWall.y1 + bWall.y2) * 0.5;
+  const car = { x: mx + bWall.nx * 12, y: my + bWall.ny * 12, z: 0, s: 0, d: 0 };
+  const mic = { x: mx - bWall.nx * 12, y: my - bWall.ny * 12, z: 2.0 };
+  const occluded = solveCarAcoustics(monaco, car, mic, { maxReflections: 0 });
+  const openAir = solveCarAcoustics(null, car, mic, { maxReflections: 0 });
+  assert.ok(occluded.occludedWalls >= 1, `Expected >= 1 occluded wall, got ${occluded.occludedWalls}`);
+  assert.ok(occluded.directLpfHz < openAir.directLpfHz, 'Occluded LPF strictly lower than open air');
+  assert.ok(occluded.gain < openAir.gain, 'Occluded gain strictly lower than open air');
+}
+
+// Forest damping test on real Spa forest polygon
+{
+  const bigForest = spa.forests.find(f => (f.bbox.maxX - f.bbox.minX) > 40 && (f.bbox.maxY - f.bbox.minY) > 40);
+  assert.ok(bigForest, 'Spa has a forest polygon > 40m');
+  const cx = (bigForest.bbox.minX + bigForest.bbox.maxX) * 0.5;
+  const cy = (bigForest.bbox.minY + bigForest.bbox.maxY) * 0.5;
+  const car = { x: bigForest.bbox.minX - 5, y: cy, z: 0, s: 0, d: 0 };
+  const mic = { x: bigForest.bbox.maxX + 5, y: cy, z: 2.0 };
+  const throughForest = solveCarAcoustics(spa, car, mic, { maxReflections: 0 });
+  const openAir = solveCarAcoustics(null, car, mic, { maxReflections: 0 });
+  assert.ok(throughForest.forestMeters > 10, `Expected forestMeters > 10, got ${throughForest.forestMeters}`);
+  assert.ok(throughForest.directLpfHz < openAir.directLpfHz, 'Forest LPF strictly lower than open air');
+}
+
+// 1st-order wall reflection test on Monaco
+{
+  const bWall = monaco.walls.find(w => w.kind === 'building' && w.len >= 12);
+  const mx = (bWall.x1 + bWall.x2) * 0.5;
+  const my = (bWall.y1 + bWall.y2) * 0.5;
+  const tx = bWall.dx / bWall.len, ty = bWall.dy / bWall.len;
+  const car = { x: mx + bWall.nx * 10 - tx * 4, y: my + bWall.ny * 10 - ty * 4, z: 0, s: 0, d: 0 };
+  const mic = { x: mx + bWall.nx * 10 + tx * 4, y: my + bWall.ny * 10 + ty * 4, z: 2.0 };
+  const ac = solveCarAcoustics(monaco, car, mic, { maxReflections: 2 });
+  assert.ok(ac.reflections.length >= 1, 'Expected at least 1 wall reflection');
+  const rf = ac.reflections[0];
+  assert.ok(rf.delaySec > ac.delaySec, 'Reflection delay strictly greater than direct delay');
+  assert.ok(Number.isInteger(rf.wallId) && rf.wallId > 0, 'Reflection includes valid wallId');
+  assert.ok(Number.isFinite(rf.hitX) && Number.isFinite(rf.hitY) && Number.isFinite(rf.gain));
+}
+
+// Virtual drivetrain test across all 13 tiers
+for (const tier of TIERS) {
+  const vmax = tier.vmax / 3.6;
+  const dt = createDrivetrain(tier.id, vmax);
+  const prof = ENGINE_PROFILES[tier.id];
+  assert.ok(prof, `Engine profile exists for ${tier.id}`);
+  let sawUpshift = false;
+  let sawPop = false;
+  for (let step = 0; step < 200; step++) {
+    const v = Math.min(vmax, (step / 140) * vmax);
+    const prevGear = dt.gear;
+    stepDrivetrain(dt, { vLon: v, in: { thr: 1, brk: 0 }, wheelSpin: [false, false, false, false] }, 0.05);
+    assert.ok(Number.isFinite(dt.rpm) && dt.rpm >= prof.idleRpm * 0.7 && dt.rpm <= prof.redlineRpm * 1.05, `${tier.id}: sane RPM ${dt.rpm}`);
+    if (dt.gear > prevGear) sawUpshift = true;
+    if (dt.pop > 0.2) sawPop = true;
+  }
+  if (prof.gears.length > 1) {
+    assert.ok(sawUpshift, `${tier.id}: expected upshift across acceleration sweep`);
+    assert.ok(sawPop, `${tier.id}: expected shift pop on upshift`);
+  }
+  // Deceleration / downshift blip
+  for (let step = 0; step < 80; step++) {
+    const v = Math.max(5, vmax * (1 - step / 80));
+    stepDrivetrain(dt, { vLon: v, in: { thr: 0, brk: 0.8 }, wheelSpin: [false, false, false, false] }, 0.05);
+  }
+  if (prof.gears.length > 1) {
+    assert.ok(dt.gear < prof.gears.length, `${tier.id}: expected downshift under braking`);
+  }
+}
+
+// Multi-RPM crossfade & loadEngineBank contract
+{
+  const zones = [{ rpm: 2000 }, { rpm: 5000 }, { rpm: 8000 }];
+  const lo = computeBankMix(zones, 1500, 0);
+  assert.equal(lo.length, 3);
+  assert.ok(lo[0].offGain > 0.4 && lo[1].offGain === 0 && lo[2].offGain === 0, 'clamps below min zone');
+  assert.ok(Math.abs(lo[0].rate - 0.75) < 1e-6, 'rate scales below min zone');
+
+  const mid = computeBankMix(zones, 3500, 1);
+  assert.ok(Math.abs(mid[0].onGain - mid[1].onGain) < 1e-6, 'equal-power midpoint crossfade');
+  assert.ok(mid[2].onGain === 0 && mid[0].offGain === 0, 'only adjacent zones active at midpoint under WOT');
+  const cut = computeBankMix(zones, 3500, 1, { shiftCutT: 0.04, limiter: 0 });
+  assert.ok(cut[0].onGain < mid[0].onGain * 0.3, 'shift cut ducks bank gain');
+
+  const eng = createAudioEngine();
+  assert.equal(eng.loadEngineBank('gt3', null), false, 'rejects null bank');
+  assert.equal(eng.loadEngineBank('gt3', { onLoad: { duration: 0.2 }, baseRpm: 4000 }), true, 'accepts legacy single-RPM bank');
+  assert.equal(eng.loadEngineBank('gp', { zones: [{ rpm: 4000, onLoad: { duration: 0.2 }, offLoad: { duration: 0.2 } }] }), true, 'accepts multi-RPM bank');
+  assert.ok(eng.getDebugState().loadedBanks.includes('gt3') && eng.getDebugState().loadedBanks.includes('gp'));
+}
+
+// Validate baked Engine Simulator WAV banks on disk if present
+{
+  const manifestUrl = new URL('../assets/audio/manifest.json', import.meta.url);
+  if (existsSync(manifestUrl)) {
+    const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8'));
+    for (const tier of TIERS) {
+      const famId = manifest.tiers?.[tier.id];
+      assert.ok(famId && manifest.families?.[famId], `${tier.id}: mapped in assets/audio/manifest.json`);
+    }
+    for (const [famId, fam] of Object.entries(manifest.families)) {
+      assert.ok(fam.zones.length >= 2, `${famId}: at least 2 RPM zones`);
+      for (const z of fam.zones) {
+        for (const rel of [z.off, z.on]) {
+          const buf = readFileSync(new URL(`../assets/audio/${rel}`, import.meta.url));
+          assert.equal(buf.toString('ascii', 0, 4), 'RIFF', `${rel}: RIFF header`);
+          assert.equal(buf.toString('ascii', 8, 12), 'WAVE', `${rel}: WAVE header`);
+          assert.equal(buf.readUInt16LE(20), 1, `${rel}: PCM format`);
+          assert.equal(buf.readUInt16LE(22), 1, `${rel}: mono`);
+          assert.equal(buf.readUInt32LE(24), manifest.sampleRate, `${rel}: sampleRate`);
+          assert.equal(buf.readUInt16LE(34), 16, `${rel}: 16-bit`);
+          const dataOff = buf.indexOf(Buffer.from('data')) + 8;
+          const nSmp = (buf.length - dataOff) / 2;
+          assert.ok(nSmp >= 2400, `${rel}: >= 0.1s loop`);
+          let sumSq = 0;
+          for (let i = 0; i < nSmp; i++) {
+            const v = buf.readInt16LE(dataOff + i * 2);
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / nSmp);
+          assert.ok(rms > 2000, `${rel}: non-silent RMS (${rms.toFixed(0)})`);
+          const seamJump = Math.abs(buf.readInt16LE(dataOff) - buf.readInt16LE(dataOff + (nSmp - 1) * 2));
+          assert.ok(seamJump < rms * 1.5, `${rel}: seamless loop boundary (${seamJump} vs rms ${rms.toFixed(0)})`);
+        }
+      }
+      if (famId !== 'kart') {
+        const hiRel = fam.zones[fam.zones.length - 1].on;
+        const buf = readFileSync(new URL(`../assets/audio/${hiRel}`, import.meta.url));
+        const dataOff = buf.indexOf(Buffer.from('data')) + 8;
+        const W = Math.min(512, (buf.length - dataOff) / 2);
+        const seg = new Float64Array(W);
+        for (let i = 0; i < W; i++) seg[i] = buf.readInt16LE(dataOff + i * 2) * 0.5 * (1 - Math.cos((2 * Math.PI * i) / (W - 1)));
+        let wSum = 0, pSum = 0, pAbove300 = 0;
+        for (let k = 1; k < W >> 1; k++) {
+          const f = (k * manifest.sampleRate) / W;
+          const ang = (2 * Math.PI * k) / W;
+          let re = 0, im = 0;
+          for (let i = 0; i < W; i++) { re += seg[i] * Math.cos(ang * i); im += seg[i] * Math.sin(ang * i); }
+          const pw = re * re + im * im;
+          wSum += f * pw; pSum += pw;
+          if (f >= 300) pAbove300 += pw;
+        }
+        const centroidHz = wSum / Math.max(1e-9, pSum);
+        const above300Pct = (100 * pAbove300) / Math.max(1e-9, pSum);
+        assert.ok(centroidHz >= 450, `${hiRel}: bright exhaust centroid ${centroidHz.toFixed(1)} Hz >= 450 Hz`);
+        assert.ok(above300Pct >= 40, `${hiRel}: energy >=300 Hz ${above300Pct.toFixed(1)}% >= 40%`);
+      }
+    }
+  }
+}
+
+// Headless/muted audio engine onEvents safety check
+{
+  const engine = createAudioEngine();
+  assert.equal(typeof engine.onEvents, 'function', 'createAudioEngine exposes onEvents');
+  engine.onEvents([], { cars: [] });
+  engine.onEvents([
+    { type: 'contact', id: 0, sev: 0.8 },
+    { type: 'wall', id: 0, imp: 1.2 },
+    { type: 'partBreak', id: 0 },
+  ], { cars: [{ id: 0, x: 0, y: 0, z: 0 }] });
+}
+
+console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

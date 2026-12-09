@@ -4,9 +4,9 @@ import { aiStats, driverTraits, ARCHETYPES } from './skills.js';
 
 export const DEFAULT_POLICY = { autoPit: false, pitWear: 65, scPit: true, scWear: 35, pushLast: 0, conserveWear: 0, tires: 4 };
 
-export const CHAMP_CASH = [3, 2, 1.4, 1, .75, .55, .4, .3, .2, .15];
-export const CHAMP_FAME = [60, 40, 28, 20, 14, 10, 6, 4, 2, 1];
-export const seasonLength = tier => tier.tracks.length * 2;
+const CHAMP_CASH = [3, 2, 1.4, 1, .75, .55, .4, .3, .2, .15];
+const CHAMP_FAME = [60, 40, 28, 20, 14, 10, 6, 4, 2, 1];
+const seasonLength = tier => tier.tracks.length * 2;
 
 const shuffle = (arr, rng) => {
   const a = [...arr];
@@ -73,7 +73,7 @@ const SPONSOR_NAMES = {
   podium: ['Vanguard Watch', 'Aurelia Capital', 'Zenith Chrono', 'Sovereign Aero'],
   clean: ['Helios Insurance', 'Clearline Safety', 'Aegis Glass', 'Civic Mobility'],
 };
-export const CONTRACT_RACES = 10;
+const CONTRACT_RACES = 10;
 
 export function generateOffers(rng = Math.random) {
   const pick = arr => arr[Math.floor(rng() * arr.length)];
@@ -135,7 +135,8 @@ export function advanceOffline(state, tier, teamInfo, count, pos, lapCashHalf, r
     if (sr.done) {
       seasonsDone++;
       if (sr.isTitle) titles++;
-      bonusCash += sr.bonusCash * .5;
+      const cashScale = tier.purse > 0 ? (racePurseHalf / tier.purse) : 0.5;
+      bonusCash += sr.bonusCash * cashScale;
       bonusFame += Math.round(sr.bonusFame * .5);
       const tr = state.trophies[tier.id] || (state.trophies[tier.id] = { titles: 0, seasons: 0, bestPos: 99 });
       tr.seasons++;

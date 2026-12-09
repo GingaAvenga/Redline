@@ -4,27 +4,41 @@
 // Car footprint: real length lm in meters, width w as a fraction of length. Shared by physics and drawing.
 export const CAR = { kart: { lm: 2.0, w: .62 }, formula: { lm: 4.8, w: .42 }, gp: { lm: 5.5, w: .4 }, indy: { lm: 5.1, w: .42 }, gt: { lm: 4.6, w: .47 }, proto: { lm: 4.75, w: .46 }, hyper: { lm: 5.0, w: .47 }, stock: { lm: 4.9, w: .46 }, truck: { lm: 5.2, w: .47 } };
 
-// Normalized body-frame compound colliders (units of halfL, halfW) matching models3d.js.
+// Normalized body-frame compound colliders (units of halfL, halfW) matching cars3d.js.
 const openShapes = (wingW, podW) => [
-  { kind: 'chassis', lx: -0.08, ly: 0, hl: 0.68, hw: podW },
-  { kind: 'chassis', lx: 0.62, ly: 0, hl: 0.30, hw: 0.22 },
-  { kind: 'wing', lx: 0.92, ly: 0, hl: 0.10, hw: wingW },
-  { kind: 'wheel', lx: 0.66, ly: 0.86, hl: 0.26, hw: 0.18, front: true, right: false },
-  { kind: 'wheel', lx: 0.66, ly: -0.86, hl: 0.26, hw: 0.18, front: true, right: true },
-  { kind: 'wheel', lx: -0.66, ly: 0.86, hl: 0.26, hw: 0.18, front: false, right: false },
-  { kind: 'wheel', lx: -0.66, ly: -0.86, hl: 0.26, hw: 0.18, front: false, right: true },
+  { kind: 'chassis', lx: -0.06, ly: 0, hl: 0.62, hw: podW },
+  { kind: 'chassis', lx: 0.60, ly: 0, hl: 0.28, hw: 0.20 },
+  { kind: 'wing', lx: 0.91, ly: 0, hl: 0.09, hw: wingW, front: true },
+  { kind: 'wing', lx: -0.91, ly: 0, hl: 0.09, hw: 0.56, front: false },
+  { kind: 'wheel', lx: 0.60, ly: 0.84, hl: 0.28, hw: 0.20, front: true, right: false, ci: 0 },
+  { kind: 'wheel', lx: 0.60, ly: -0.84, hl: 0.28, hw: 0.20, front: true, right: true, ci: 1 },
+  { kind: 'wheel', lx: -0.66, ly: 0.84, hl: 0.28, hw: 0.20, front: false, right: false, ci: 2 },
+  { kind: 'wheel', lx: -0.66, ly: -0.84, hl: 0.28, hw: 0.20, front: false, right: true, ci: 3 },
 ];
-const fenderShapes = [{ kind: 'chassis', lx: 0, ly: 0, hl: 0.96, hw: 0.94 }];
+const kartShapes = [
+  { kind: 'chassis', lx: -0.04, ly: 0, hl: 0.56, hw: 0.74 },
+  { kind: 'chassis', lx: 0.54, ly: 0, hl: 0.46, hw: 0.52 },
+  { kind: 'chassis', lx: -0.58, ly: 0, hl: 0.42, hw: 0.88 },
+  { kind: 'wheel', lx: 0.60, ly: 0.82, hl: 0.24, hw: 0.18, front: true, right: false, ci: 0 },
+  { kind: 'wheel', lx: 0.60, ly: -0.82, hl: 0.24, hw: 0.18, front: true, right: true, ci: 1 },
+  { kind: 'wheel', lx: -0.62, ly: 0.82, hl: 0.26, hw: 0.20, front: false, right: false, ci: 2 },
+  { kind: 'wheel', lx: -0.62, ly: -0.82, hl: 0.26, hw: 0.20, front: false, right: true, ci: 3 },
+];
+const closedShapes = (noseW, bodyW, tailW) => [
+  { kind: 'chassis', lx: 0.0, ly: 0, hl: 0.68, hw: bodyW },
+  { kind: 'chassis', lx: 0.52, ly: 0, hl: 0.48, hw: noseW },
+  { kind: 'chassis', lx: -0.52, ly: 0, hl: 0.48, hw: tailW },
+];
 export const CAR_SHAPES = {
-  kart: fenderShapes,
-  formula: openShapes(0.88, 0.48),
-  gp: openShapes(0.94, 0.56),
-  indy: openShapes(0.88, 0.48),
-  gt: fenderShapes,
-  proto: fenderShapes,
-  hyper: fenderShapes,
-  stock: fenderShapes,
-  truck: fenderShapes,
+  kart: kartShapes,
+  formula: openShapes(0.76, 0.44),
+  gp: openShapes(0.84, 0.52),
+  indy: openShapes(0.78, 0.46),
+  gt: closedShapes(0.82, 0.94, 0.88),
+  proto: closedShapes(0.72, 0.92, 0.84),
+  hyper: closedShapes(0.74, 0.92, 0.84),
+  stock: closedShapes(0.84, 0.94, 0.88),
+  truck: closedShapes(0.86, 0.94, 0.90),
 };
 
 export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];

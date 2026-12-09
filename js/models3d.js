@@ -5,6 +5,7 @@ import { CAR, LIV } from './data.js';
 import { pose, pitOffsetAt } from './geometry.js';
 import { themeFor, buildEnvCache, SUN } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
+import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh } from './cars3d.js';
 import {
   TRACK_Y,
   pitRoadCenterD,
@@ -53,18 +54,16 @@ function setShadow(obj, cast = true, recv = true) {
   return obj;
 }
 
-function makeStdMat(color, roughness = 0.6, metalness = 0.1, extra = null) {
-  return new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness }, extra));
+function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+  const m = setShadow(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
+  m.position.set(x, y, z);
+  if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+  group.add(m);
+  return m;
 }
 
-function makePaintMat(color) {
-  return new THREE.MeshPhysicalMaterial({
-    color,
-    roughness: 0.28,
-    metalness: 0.18,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.14,
-  });
+function makeStdMat(color, roughness = 0.6, metalness = 0.1, extra = null) {
+  return new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness }, extra));
 }
 
 /* ---------- BufferGeometry merging ---------- */
@@ -120,269 +119,8 @@ function mergeGeos(list) {
   return out;
 }
 
-/* ---------- 3D Car Models ---------- */
-function addBox(group, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
-  const m = setShadow(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
-  m.position.set(x, y, z);
-  if (rx || ry || rz) m.rotation.set(rx, ry, rz);
-  group.add(m);
-  return m;
-}
-
-function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
-  const m = setShadow(new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat));
-  m.position.set(x, y, z);
-  if (rx || ry || rz) m.rotation.set(rx, ry, rz);
-  group.add(m);
-  return m;
-}
-
-function addWheels(group, xF, xR, zOff, rF, rR, wF, wR, matTire, matRim) {
-  const frontWheels = [];
-  const wheels = [];
-  for (const sgn of [-1, 1]) {
-    const piv = new THREE.Group();
-    piv.position.set(xF, rF, sgn * zOff);
-    addCyl(piv, rF, rF, wF, 14, matTire, 0, 0, 0, Math.PI / 2, 0, 0);
-    addCyl(piv, rF * 0.56, rF * 0.56, wF + 0.008, 10, matRim, 0, 0, 0, Math.PI / 2, 0, 0);
-    group.add(piv);
-    frontWheels.push(piv);
-    wheels.push(piv);
-  }
-  for (const sgn of [-1, 1]) {
-    const piv = new THREE.Group();
-    piv.position.set(xR, rR, sgn * zOff);
-    addCyl(piv, rR, rR, wR, 14, matTire, 0, 0, 0, Math.PI / 2, 0, 0);
-    addCyl(piv, rR * 0.56, rR * 0.56, wR + 0.008, 10, matRim, 0, 0, 0, Math.PI / 2, 0, 0);
-    group.add(piv);
-    wheels.push(piv);
-  }
-  group.userData.wheels = wheels;
-  return frontWheels;
-}
-
-function addBrakeLights(group, xRear, y, zOff, L) {
-  const blGroup = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xff2222,
-    emissive: 0xff1100,
-    emissiveIntensity: 3.4,
-    roughness: 0.2,
-  });
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: 0xff2818,
-    transparent: true,
-    opacity: 0.42,
-    depthWrite: false,
-  });
-  const s = Math.max(0.025, L * 0.052);
-  for (const sgn of [-1, 1]) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(s * 0.65, s * 0.72, s * 1.6), mat);
-    m.position.set(xRear, y, sgn * zOff);
-    blGroup.add(m);
-    const gl = new THREE.Mesh(new THREE.SphereGeometry(s * 1.15, 8, 6), glowMat);
-    gl.position.set(xRear - s * 0.45, y, sgn * zOff);
-    blGroup.add(gl);
-  }
-  blGroup.visible = false;
-  group.add(blGroup);
-  return blGroup;
-}
-
-function addBoostMesh(group, xRear, y, L, W) {
-  const geo = new THREE.ConeGeometry(W * 0.14, L * 0.72, 8);
-  geo.rotateZ(Math.PI / 2);
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x35c27a,
-    transparent: true,
-    opacity: 0.76,
-    depthWrite: false,
-  });
-  const m = new THREE.Mesh(geo, mat);
-  m.position.set(xRear - L * 0.36, y, 0);
-  m.visible = false;
-  group.add(m);
-  return m;
-}
-
-export function buildCarMesh(kind, L, c1, c2) {
-  const spec = CAR[kind] || {};
-  const W = L * (spec.w || 0.45);
-  const group = new THREE.Group();
-
-  const mat1 = makePaintMat(c1);
-  const mat2 = makePaintMat(c2);
-  const matCarbon = makeStdMat(0x1b1f27, 0.55, 0.25);
-  const matTire = makeStdMat(0x16171b, 0.88, 0.04);
-  const matRim = makeStdMat(0xd8e1ec, 0.28, 0.75);
-  const matGlass = new THREE.MeshPhysicalMaterial({
-    color: 0x0d1624,
-    roughness: 0.08,
-    metalness: 0.2,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-  });
-
-  const rF = kind === 'kart' ? L * 0.115 : L * 0.132;
-  const rR = kind === 'kart' ? L * 0.125 : L * 0.142;
-  const wF = kind === 'kart' ? W * 0.18 : W * 0.155;
-  const wR = kind === 'kart' ? W * 0.21 : W * 0.185;
-  let frontWheels = [];
-
-  if (kind === 'kart') {
-    frontWheels = addWheels(group, L * 0.31, -L * 0.31, W * 0.44, rF, rR, wF, wR, matTire, matRim);
-    // Tubular chassis rails
-    addBox(group, L * 0.84, L * 0.045, W * 0.36, matCarbon, 0, rF * 0.72, 0);
-    // Nose fairing & front bumper
-    addBox(group, L * 0.26, L * 0.09, W * 0.52, mat1, L * 0.36, rF * 1.05, 0);
-    addBox(group, L * 0.42, L * 0.085, W * 0.22, mat2, L * 0.16, rF * 1.18, 0);
-    // Sidepods
-    addBox(group, L * 0.38, L * 0.09, W * 0.18, mat1, -L * 0.02, rF * 1.05, -W * 0.33);
-    addBox(group, L * 0.38, L * 0.09, W * 0.18, mat1, -L * 0.02, rF * 1.05, W * 0.33);
-    // Engine & seat
-    addBox(group, L * 0.18, L * 0.12, W * 0.24, matCarbon, -L * 0.26, rF * 1.4, W * 0.12);
-    // Driver torso & helmet with visor
-    addBox(group, L * 0.16, L * 0.15, W * 0.26, matCarbon, -L * 0.04, rF * 1.55, 0);
-    const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.082, 12, 10), mat2));
-    helm.position.set(-L * 0.02, rF * 2.55, 0);
-    group.add(helm);
-    addBox(group, L * 0.06, L * 0.04, L * 0.11, matGlass, L * 0.045, rF * 2.58, 0);
-  } else if (kind === 'formula' || kind === 'gp' || kind === 'indy') {
-    const isGP = kind === 'gp';
-    const isIndy = kind === 'indy';
-    frontWheels = addWheels(group, L * 0.33, -L * 0.33, W * 0.43, rF, rR, wF, wR, matTire, matRim);
-    // Floor plank & diffuser
-    addBox(group, L * 0.68, L * 0.028, W * 0.66, matCarbon, -L * 0.06, rF * 0.46, 0);
-    // Tapered monocoque & nose
-    addBox(group, L * 0.68, L * 0.105, W * 0.26, mat1, -L * 0.02, rF * 1.06, 0);
-    addBox(group, L * 0.28, L * 0.065, W * 0.15, mat1, L * 0.35, rF * 0.85, 0, 0, 0, -0.1);
-    // Sculpted sidepods + accent stripe
-    addBox(group, L * 0.38, L * 0.105, W * (isGP ? 0.56 : 0.48), mat1, -L * 0.07, rF * 1.0, 0);
-    addBox(group, L * 0.28, L * 0.032, W * (isGP ? 0.54 : 0.46), mat2, -L * 0.06, rF * 1.38, 0);
-    // Front wing + endplates
-    addBox(group, L * 0.11, L * 0.026, W * (isGP ? 0.96 : 0.88), isIndy ? mat1 : mat2, L * 0.46, rF * 0.45, 0);
-    for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.14, L * 0.07, L * 0.018, mat2, L * 0.45, rF * 0.62, sgn * W * (isGP ? 0.48 : 0.44));
-    }
-    // Rear wing + endplates
-    addBox(group, L * 0.11, L * 0.028, W * (isGP ? 0.78 : 0.72), isGP ? matCarbon : mat2, -L * 0.44, rF * 2.1, 0);
-    for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.13, L * 0.16, L * 0.02, mat2, -L * 0.44, rF * 1.65, sgn * W * (isGP ? 0.39 : 0.36));
-    }
-    // Airbox / shark fin & helmet
-    addBox(group, L * (isGP ? 0.28 : 0.18), L * 0.125, W * 0.09, mat1, -L * 0.18, rF * 1.68, 0);
-    const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.056, 10, 8), mat2));
-    helm.position.set(L * 0.01, rF * 1.72, 0);
-    group.add(helm);
-    if (isIndy) {
-      addBox(group, L * 0.16, L * 0.075, W * 0.22, matGlass, L * 0.06, rF * 1.66, 0);
-    } else {
-      addBox(group, L * 0.15, L * 0.022, W * 0.18, matCarbon, L * 0.04, rF * 1.92, 0);
-    }
-  } else if (kind === 'proto' || kind === 'hyper') {
-    const isHyper = kind === 'hyper';
-    frontWheels = addWheels(group, L * 0.32, -L * 0.32, W * 0.41, rF, rR, wF * 0.9, wR * 0.9, matTire, matRim);
-    addBox(group, L * 0.94, L * 0.11, W * 0.94, mat1, 0, rF * 0.92, 0);
-    // Front fender arches
-    for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.28, L * 0.075, W * 0.27, mat2, L * 0.27, rF * 1.4, sgn * W * 0.33);
-    }
-    // Teardrop canopy
-    addBox(group, L * 0.42, L * 0.125, W * 0.44, matGlass, 0, rF * 1.62, 0);
-    // Shark fin + rear wing
-    addBox(group, L * 0.34, L * 0.13, W * 0.045, mat2, -L * 0.27, rF * 1.72, 0);
-    addBox(group, L * 0.11, L * 0.028, W * (isHyper ? 0.92 : 0.86), matCarbon, -L * 0.44, rF * 2.02, 0);
-    for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.11, L * 0.15, L * 0.02, mat2, -L * 0.44, rF * 1.56, sgn * W * 0.42);
-    }
-  } else if (kind === 'truck') {
-    frontWheels = addWheels(group, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, matTire, matRim);
-    addBox(group, L * 0.94, L * 0.135, W * 0.92, mat1, 0, rF * 1.02, 0);
-    addBox(group, L * 0.36, L * 0.155, W * 0.78, mat1, L * 0.08, rF * 1.92, 0);
-    addBox(group, L * 0.28, L * 0.115, W * 0.75, matGlass, L * 0.12, rF * 1.96, 0);
-    addBox(group, L * 0.38, L * 0.032, W * 0.84, mat2, -L * 0.27, rF * 1.55, 0);
-    addBox(group, L * 0.06, L * 0.08, W * 0.88, mat2, -L * 0.45, rF * 1.75, 0);
-  } else {
-    // gt & stock
-    const isGT = kind === 'gt';
-    frontWheels = addWheels(group, L * 0.31, -L * 0.31, W * 0.42, rF, rR, wF * 0.9, wR * 0.9, matTire, matRim);
-    addBox(group, L * 0.94, L * 0.13, W * 0.92, mat1, 0, rF * 0.98, 0);
-    // Center racing stripe
-    addBox(group, L * 0.92, L * 0.015, W * 0.18, mat2, 0, rF * 1.5, 0);
-    // Cabin glass + roof
-    addBox(group, L * 0.44, L * 0.12, W * 0.74, matGlass, -L * 0.03, rF * 1.78, 0);
-    addBox(group, L * 0.26, L * 0.038, W * 0.72, mat1, -L * 0.05, rF * 2.15, 0);
-    if (isGT) {
-      addBox(group, L * 0.1, L * 0.028, W * 0.9, matCarbon, -L * 0.44, rF * 1.98, 0);
-      for (const sgn of [-1, 1]) {
-        addBox(group, L * 0.08, L * 0.13, L * 0.02, matCarbon, -L * 0.43, rF * 1.58, sgn * W * 0.36);
-      }
-    } else {
-      addBox(group, L * 0.06, L * 0.07, W * 0.86, mat2, -L * 0.45, rF * 1.62, 0);
-    }
-  }
-
-  const brakeLights = addBrakeLights(group, -L * 0.48, rF * 1.15, W * 0.3, L);
-  const boostMesh = addBoostMesh(group, -L * 0.49, rF * 0.95, L, W);
-
-  if (kind === 'gt' || kind === 'proto' || kind === 'hyper' || kind === 'stock' || kind === 'truck') {
-    const hlMat = new THREE.MeshStandardMaterial({
-      color: 0xfff8e2,
-      emissive: 0xffe4a8,
-      emissiveIntensity: 1.8,
-      roughness: 0.15,
-    });
-    for (const sgn of [-1, 1]) {
-      addBox(group, L * 0.04, L * 0.045, W * 0.16, hlMat, L * 0.46, rF * 1.05, sgn * W * 0.3);
-    }
-  }
-
-  return { group, mat1, mat2, brakeLights, boostMesh, frontWheels, wheels: group.userData.wheels || frontWheels };
-}
-
-export function buildSafetyCarMesh(L) {
-  const { group, frontWheels, brakeLights } = buildCarMesh('gt', L, 0xf1f5f9, 0x0f172a);
-  const beaconMat = new THREE.MeshStandardMaterial({
-    color: 0xffaa00,
-    emissive: 0xff8c00,
-    emissiveIntensity: 3.0,
-    roughness: 0.25,
-  });
-  const W = L * ((CAR.gt && CAR.gt.w) || 0.47);
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.09, L * 0.06, W * 0.5), beaconMat));
-  beacon.position.set(-L * 0.04, L * 0.132 * 2.38, 0);
-  group.add(beacon);
-  return { group, beacon, frontWheels, brakeLights };
-}
-
-export function buildTruckMesh(L) {
-  const W = L * ((CAR.truck && CAR.truck.w) || 0.47);
-  const group = new THREE.Group();
-  const matCab = makePaintMat(0xf59e0b);
-  const matBed = makeStdMat(0x1f2937, 0.6, 0.25);
-  const matBoom = makeStdMat(0x94a3b8, 0.4, 0.55);
-  const matTire = makeStdMat(0x16171b, 0.85, 0.05);
-  const matRim = makeStdMat(0xd8e1ec, 0.3, 0.7);
-  const matGlass = makeStdMat(0x0f172a, 0.15, 0.35);
-
-  const r = L * 0.14;
-  addWheels(group, L * 0.32, -L * 0.3, W * 0.43, r, r, W * 0.16, W * 0.18, matTire, matRim);
-  addBox(group, L * 0.36, L * 0.22, W * 0.86, matCab, L * 0.24, r * 1.5, 0);
-  addBox(group, L * 0.2, L * 0.11, W * 0.78, matGlass, L * 0.28, r * 1.9, 0);
-  addBox(group, L * 0.58, L * 0.08, W * 0.92, matBed, -L * 0.22, r * 1.15, 0);
-  addBox(group, L * 0.14, L * 0.1, W * 0.18, matBoom, -L * 0.38, r * 1.45, 0);
-
-  const beaconMat = new THREE.MeshStandardMaterial({
-    color: 0xff9500,
-    emissive: 0xff8000,
-    emissiveIntensity: 3.0,
-    roughness: 0.25,
-  });
-  const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.08, L * 0.06, W * 0.44), beaconMat));
-  beacon.position.set(L * 0.22, r * 2.45, 0);
-  group.add(beacon);
-  return { group, beacon };
-}
+/* ---------- 3D Car Models (re-exported from cars3d.js) ---------- */
+export { buildCarMesh, buildSafetyCarMesh, buildTruckMesh };
 
 /* ---------- Procedural PBR Textures ---------- */
 function tileNoise(x, y, period, seed = 0) {
@@ -1184,6 +922,111 @@ function buildWallRibbonGeo(pts, yBaseFn, height, halfThick, colA, colB = null, 
   return geo;
 }
 
+// Beveled, serrated 3D raised kerb ribbon with longitudinal end tapers and alternating painted rumble ribs
+function buildKerbRibbonGeo(pts, yBaseFn, side, kerbH, widthIn, widthOut, colA, colB, stripeLen) {
+  if (!pts || pts.length < 2) return null;
+  const rawYs = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) rawYs[i] = yBaseFn(i);
+  const unf = unfoldOffsetPolyline(pts, rawYs, false);
+  const p = unf.pts, yArr = unf.ys;
+  const n = p.length;
+  if (n < 2) return null;
+
+  const segCount = n - 1;
+  const segN = new Array(segCount);
+  for (let i = 0; i < segCount; i++) {
+    const dx = p[i + 1].x - p[i].x, dz = p[i + 1].z - p[i].z;
+    const dl = Math.hypot(dx, dz) || 1;
+    segN[i] = { nx: -dz / dl, nz: dx / dl };
+  }
+
+  const dirs = new Array(n);
+  const miters = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let nx, nz, miter = 1;
+    if (i === 0) {
+      nx = segN[0].nx; nz = segN[0].nz;
+    } else if (i === n - 1) {
+      nx = segN[segCount - 1].nx; nz = segN[segCount - 1].nz;
+    } else {
+      const n0 = segN[i - 1], n1 = segN[i];
+      const bx = n0.nx + n1.nx, bz = n0.nz + n1.nz;
+      const bl = Math.hypot(bx, bz);
+      if (bl < 1e-4) {
+        nx = n0.nx; nz = n0.nz;
+      } else {
+        nx = bx / bl; nz = bz / bl;
+        miter = Math.min(1.45, 1 / Math.max(0.55, nx * n0.nx + nz * n0.nz));
+      }
+    }
+    dirs[i] = { nx: nx * side, nz: nz * side };
+    miters[i] = miter;
+  }
+
+  const totalW = widthIn + widthOut;
+  const dFracs = [-widthIn, -widthIn + totalW * 0.28, -widthIn + totalW * 0.82, widthOut];
+  const prof = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const taper = Math.min(1, Math.min(i, n - 1 - i) / 2.2);
+    const hHere = kerbH * (0.15 + 0.85 * taper);
+    const rib = (i % 2 === 0) ? 1.0 : 0.86;
+    const y0 = yArr[i];
+    const ys = [y0 + 0.0005, y0 + hHere * rib, y0 + hHere * rib, y0 - 0.003];
+    const row = new Array(4);
+    for (let k = 0; k < 4; k++) {
+      const d = dFracs[k] * miters[i];
+      row[k] = [p[i].x + dirs[i].nx * d, ys[k], p[i].z + dirs[i].nz * d];
+    }
+    prof[i] = row;
+  }
+
+  // 3 quads per segment (inner ramp, crest plateau, outer drop) = 12 verts, 18 indices per seg
+  const pos = new Float32Array(segCount * 12 * 3);
+  const norm = new Float32Array(segCount * 12 * 3);
+  const col = new Float32Array(segCount * 12 * 3);
+  const idx = new Uint32Array(segCount * 18);
+
+  let runDist = 0;
+  let vi = 0, ii = 0;
+  const pushQuad = (a, b, cPt, dPt, clr) => {
+    const base = vi;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = cPt[0] - a[0], vy = cPt[1] - a[1], vz = cPt[2] - a[2];
+    let qnx = uy * vz - uz * vy, qny = uz * vx - ux * vz, qnz = ux * vy - uy * vx;
+    const ql = Math.hypot(qnx, qny, qnz) || 1;
+    qnx /= ql; qny /= ql; qnz /= ql;
+    const arr = [a, b, cPt, dPt];
+    for (let k = 0; k < 4; k++) {
+      pos[vi * 3] = arr[k][0]; pos[vi * 3 + 1] = arr[k][1]; pos[vi * 3 + 2] = arr[k][2];
+      norm[vi * 3] = qnx; norm[vi * 3 + 1] = qny; norm[vi * 3 + 2] = qnz;
+      col[vi * 3] = clr.r; col[vi * 3 + 1] = clr.g; col[vi * 3 + 2] = clr.b;
+      vi++;
+    }
+    idx[ii++] = base; idx[ii++] = base + 1; idx[ii++] = base + 2;
+    idx[ii++] = base; idx[ii++] = base + 2; idx[ii++] = base + 3;
+  };
+
+  for (let i = 0; i < segCount; i++) {
+    const segL = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].z - p[i].z);
+    const clr = (colB && stripeLen > 0 && Math.floor(runDist / stripeLen) % 2 === 1) ? colB : colA;
+    runDist += segL;
+    for (let k = 0; k < 3; k++) {
+      if (side > 0) {
+        pushQuad(prof[i][k], prof[i][k + 1], prof[i + 1][k + 1], prof[i + 1][k], clr);
+      } else {
+        pushQuad(prof[i][k + 1], prof[i][k], prof[i + 1][k], prof[i + 1][k + 1], clr);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
+}
+
 /* ---------- Organic Multi-Lobe Tree Geometries ---------- */
 function buildDeciduousCrownGeo() {
   const parts = [];
@@ -1518,10 +1361,10 @@ function buildRoadSurface(ctx) {
   trackMesh.renderOrder = 10;
   group.add(trackMesh);
 
-  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.002, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.002, true, 4 * scale);
-  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.002, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.002, true, 4 * scale);
-  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
-  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
+  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.0016, true, 4 * scale);
+  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.0016, true, 4 * scale);
+  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
+  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
 
   // Narrow tarmac verge outside white edge lines so grass does not razor-cut into the track edge
   if (T.type !== 'oval') {
@@ -1820,13 +1663,21 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
-  const kerbH = Math.max(0.035, 0.16 * scale), kerbHalfW = Math.max(0.05, Math.min(0.45, 0.62 * scale));
-  const kerbOffset = G.hw + 0.42;
+  const kerbH = Math.max(0.004, (G.type === 'kart' || G.type === 'oval' ? 0.024 : 0.055) * scale);
+  const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
+  const kerbCenterOffset = G.hw + 0.60;
 
   for (const side of [-1, 1]) {
     const active = new Uint8Array(N);
-    for (const kb of art.kerbs) {
-      if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
+    const gKerb = side < 0 ? G.kerbL : G.kerbR;
+    if (gKerb) {
+      for (let i = 0; i < N; i++) {
+        if (gKerb[i] && !profile.inPitCorridor(i * G.ds, side, 4)) active[i] = gKerb[i];
+      }
+    } else {
+      for (const kb of art.kerbs) {
+        if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
+      }
     }
     let i = 0;
     while (i < N) {
@@ -1837,12 +1688,12 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       const endK = j * sub;
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
-        const dM = side * kerbOffset;
+        const dM = side * kerbCenterOffset;
         runPts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
-        runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw) - 0.005);
+        runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       if (runPts.length >= 2) {
-        const kg = buildWallRibbonGeo(runPts, k => runY[k], kerbH, kerbHalfW, kerbColA, kerbColB, Math.max(0.18, 2.4 * scale), false);
+        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, Math.max(0.16, 1.8 * scale));
         if (kg) kerbGeos.push(kg);
       }
       i = j;
@@ -1935,13 +1786,14 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const VN = vTrack.N, sub = vTrack.sub;
   const trackWallGeos = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale), wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
 
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
       const pts = [], ys = [];
       for (let vi = 0; vi < VN; vi++) {
-        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        const dM = side * ((side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]) + wallHalfThickM);
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.asphaltClearance(wx, wy) <= 0.25) continue;
@@ -1968,7 +1820,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       };
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
-        const dM = side * (side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]);
+        const dM = side * ((side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi]) + wallHalfThickM);
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.pitClearance(wx, wy) <= 1.4 || clearance.asphaltClearance(wx, wy) <= 0.25) {
@@ -1991,8 +1843,6 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   } else {
     for (const side of [-1, 1]) {
       addTrackSideWalls(side, i => {
-        if ((G.cn[i] || 0) < 0.5) return false;
-        if ((G.signedK[i] >= 0 ? -1 : 1) !== side) return false;
         if (G.wallFromOsm && (G.wallFromOsm[i] & (side > 0 ? 1 : 2))) return false;
         return !profile.inPitCorridor(i * G.ds, side, 10);
       }, false);
@@ -2181,18 +2031,20 @@ function buildTrees(ctx, treeList, osmBuildingsBox) {
     for (const b of osmBuildingsBox) if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
     return false;
   };
-  if (!isStreet && treeList.length < 45) {
+  if (!isStreet && treeList.length < 140) {
     const rng = mulberry32(hashStr(T.id || 'trees'));
-    const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(60, (bx1 - bx0) * 0.25), groveCenters = [];
-    for (let g = 0; g < 18 && groveCenters.length < 10; g++) {
+    const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(80, (bx1 - bx0) * 0.35), groveCenters = [];
+    for (let g = 0; g < 36 && groveCenters.length < 22; g++) {
       const gx = bx0 - pad + rng() * (bx1 - bx0 + pad * 2), gy = by0 - pad + rng() * (by1 - by0 + pad * 2);
-      if (clearance.asphaltClearance(gx, gy) > G.hw * 2.5 && !overlapsBuilding(gx, gy, 10)) groveCenters.push([gx, gy]);
+      if (clearance.asphaltClearance(gx, gy) > G.hw * 2.2 && clearance.pitClearance(gx, gy) > 4.0 && !overlapsBuilding(gx, gy, 10) && !ctx.isCamForeground(gx, gy)) groveCenters.push([gx, gy]);
     }
     for (const [gx, gy] of groveCenters) {
-      const count = 4 + Math.floor(rng() * 5);
+      const count = 5 + Math.floor(rng() * 7);
       for (let t = 0; t < count; t++) {
-        const a = rng() * Math.PI * 2, rad = 4 + rng() * 18, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
-        if (clearance.asphaltClearance(tx, ty) > G.hw * 1.4 && !overlapsBuilding(tx, ty, 5)) treeList.push({ wx: tx, wy: ty, r: 3.4 + rng() * 2.6, ci: Math.floor(rng() * 3) });
+        const a = rng() * Math.PI * 2, rad = 3.5 + rng() * 20, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
+        if (clearance.asphaltClearance(tx, ty) > G.hw * 1.4 && clearance.pitClearance(tx, ty) > 3.0 && !overlapsBuilding(tx, ty, 5) && !ctx.isCamForeground(tx, ty)) {
+          treeList.push({ wx: tx, wy: ty, r: 2.4 + rng() * 3.2, ci: Math.floor(rng() * 3) });
+        }
       }
     }
   }
@@ -2248,6 +2100,215 @@ function buildTrees(ctx, treeList, osmBuildingsBox) {
 }
 
 /* ---------- Monaco Port Hercule Quays, Pontoons & Luxury Superyachts ---------- */
+function buildChaseScenery(ctx, osmBuildingsBox) {
+  const { G, T, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, isCamForeground } = ctx;
+  const overlapsBuilding = (mx, my, padM) => {
+    for (const b of osmBuildingsBox) if (mx >= b.minX - padM && mx <= b.maxX + padM && my >= b.minY - padM && my <= b.maxY + padM) return true;
+    return false;
+  };
+
+  // 1. Distant rolling horizon hills / terrain silhouette ring outside circuit bounds
+  const [bx0, by0, bx1, by1] = G.bounds;
+  const cxM = (bx0 + bx1) * 0.5, cyM = (by0 + by1) * 0.5;
+  const spanM = Math.max(220, bx1 - bx0, by1 - by0);
+  const centerW = toWorld(cxM, cyM);
+  const hillBaseCol = new THREE.Color(theme.grass || '#3a5a32').lerp(new THREE.Color(theme.canopy?.[0] || '#2b4726'), 0.45);
+  const hillPeakCol = new THREE.Color(theme.canopy?.[1] || '#385730').lerp(new THREE.Color(theme.bg || '#7e9bb0'), 0.35);
+  const hillGeos = [];
+  const hillSegs = 72;
+  const ringConfigs = [
+    { rIn: spanM * 0.85 * scale, rOut: spanM * 1.45 * scale, hBase: 8 * scale, hAmp: 14 * scale, phase: 0.4 },
+    { rIn: spanM * 1.38 * scale, rOut: spanM * 2.25 * scale, hBase: 18 * scale, hAmp: 24 * scale, phase: 1.9 },
+  ];
+  for (const rc of ringConfigs) {
+    const pos = [], col = [], idx = [];
+    for (let i = 0; i <= hillSegs; i++) {
+      const a = (i / hillSegs) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const wave = 0.5 + 0.3 * Math.sin(a * 5 + rc.phase) + 0.2 * Math.cos(a * 9 - rc.phase * 1.3);
+      const hPeak = Math.max(0.8, rc.hBase + rc.hAmp * wave);
+      const rMid = (rc.rIn + rc.rOut) * 0.5;
+      // Inner base, ridge peak, outer base
+      pos.push(centerW.x + ca * rc.rIn, -0.05, centerW.z + sa * rc.rIn);
+      col.push(hillBaseCol.r, hillBaseCol.g, hillBaseCol.b);
+      pos.push(centerW.x + ca * rMid, hPeak, centerW.z + sa * rMid);
+      col.push(hillPeakCol.r, hillPeakCol.g, hillPeakCol.b);
+      pos.push(centerW.x + ca * rc.rOut, -0.05, centerW.z + sa * rc.rOut);
+      col.push(hillBaseCol.r, hillBaseCol.g, hillBaseCol.b);
+      if (i < hillSegs) {
+        const b0 = i * 3, b1 = (i + 1) * 3;
+        idx.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+        idx.push(b0 + 1, b1 + 1, b0 + 2, b0 + 2, b1 + 1, b1 + 2);
+      }
+    }
+    const hg = new THREE.BufferGeometry();
+    hg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    hg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    hg.setIndex(idx);
+    hg.computeVertexNormals();
+    hillGeos.push(hg);
+  }
+  if (hillGeos.length) {
+    const hillMesh = new THREE.Mesh(mergeGeos(hillGeos), makeStdMat(0xffffff, 0.96, 0.0, { vertexColors: true }));
+    hillMesh.receiveShadow = false;
+    hillMesh.castShadow = false;
+    group.add(hillMesh);
+  }
+
+  // 2. Catch-fencing posts + top rail above barriers
+  const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale);
+  const wallThick = Math.max(0.035, 0.36 * scale);
+  const wallHalfThickM = 0.5 * wallThick / scale;
+  const fenceH = Math.max(0.22, (isOval ? 2.4 : 2.1) * scale);
+  const fencePosts = [], fenceRails = [], boards = [], tireStacks = [];
+  const stepFence = Math.max(1, Math.floor(8 / Math.max(1, G.ds)));
+  const sides = isOval ? [-G.pitSide] : [-1, 1];
+  for (const side of sides) {
+    for (let i = 0; i < N; i += stepFence) {
+      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
+      if (isStreet && side === G.pitSide && profile.inPitCorridor(i * G.ds, G.pitSide, 6)) continue;
+      const vi = (i * vTrack.sub) % vTrack.N;
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dM = side * (dWall + wallHalfThickM);
+      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+      if (clearance.asphaltClearance(wx, wy) <= 0.4 || clearance.pitClearance(wx, wy) <= 1.6) continue;
+      if (isCamForeground(wx, wy)) continue;
+      const w = toWorld(wx, wy);
+      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]);
+      fencePosts.push({ x: w.x, y: yBase + wallH, z: w.z, yaw });
+      fenceRails.push({ x: w.x, y: yBase + wallH + fenceH * 0.55, z: w.z, yaw });
+
+      // Trackside sponsor / marshal boards every 3rd fence post on straights/approaches
+      if ((i / stepFence) % 3 === 0 && !isOval) {
+        const dBoard = side * (dWall + wallHalfThickM + 1.1);
+        const bx = vTrack.cx[vi] + vTrack.nx[vi] * dBoard;
+        const by = vTrack.cy[vi] + vTrack.ny[vi] * dBoard;
+        if (clearance.asphaltClearance(bx, by) > 1.5 && clearance.pitClearance(bx, by) > 2.2 && !overlapsBuilding(bx, by, 2) && !isCamForeground(bx, by)) {
+          const bw = toWorld(bx, by);
+          boards.push({ x: bw.x, y: yBase, z: bw.z, yaw, ci: (i + (side > 0 ? 1 : 0)) % 4 });
+        }
+      }
+    }
+  }
+
+  // 3. Tire barrier stacks at corner outsides
+  if (!isOval) {
+    const stepTire = Math.max(1, Math.floor(4 / Math.max(1, G.ds)));
+    for (let i = 0; i < N; i += stepTire) {
+      if ((G.cn[i] || 0) < 0.65) continue;
+      const side = G.signedK[i] >= 0 ? -1 : 1;
+      if (profile.inPitCorridor(i * G.ds, side, 10)) continue;
+      const vi = (i * vTrack.sub) % vTrack.N;
+      const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dM = side * (dWall - 0.35);
+      const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+      const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+      if (clearance.asphaltClearance(wx, wy) <= 0.8 || clearance.pitClearance(wx, wy) <= 1.6) continue;
+      if (isCamForeground(wx, wy)) continue;
+      const w = toWorld(wx, wy);
+      const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      tireStacks.push({ x: w.x, y: yBase, z: w.z, red: (Math.floor(i / stepTire) % 2) === 0 });
+    }
+  }
+
+  // 4. Floodlight / timing towers around circuit perimeter
+  const towers = [];
+  const towerStep = Math.max(1, Math.floor(N / 8));
+  for (let i = 0; i < N; i += towerStep) {
+    const side = (i % 2 === 0) ? 1 : -1;
+    const vi = (i * vTrack.sub) % vTrack.N;
+    const dWall = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+    const dM = side * (dWall + 6.5);
+    const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
+    const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
+    if (clearance.asphaltClearance(wx, wy) <= G.hw * 1.5 || clearance.pitClearance(wx, wy) <= 4.0) continue;
+    if (overlapsBuilding(wx, wy, 4) || isCamForeground(wx, wy)) continue;
+    const w = toWorld(wx, wy);
+    const yBase = profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+    const yaw = Math.atan2(-vTrack.ny[vi], vTrack.nx[vi]) + (side > 0 ? Math.PI : 0);
+    towers.push({ x: w.x, y: yBase, z: w.z, yaw });
+  }
+
+  const dummy = new THREE.Object3D();
+  if (fencePosts.length) {
+    const postGeo = new THREE.CylinderGeometry(0.03 * scale, 0.04 * scale, fenceH, 5);
+    postGeo.translate(0, fenceH * 0.5, 0);
+    const postInst = new THREE.InstancedMesh(postGeo, makeStdMat(0x8c949e, 0.5, 0.6), fencePosts.length);
+    for (let i = 0; i < fencePosts.length; i++) {
+      const p = fencePosts[i];
+      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      postInst.setMatrixAt(i, dummy.matrix);
+    }
+    group.add(postInst);
+
+    const railLen = Math.max(0.5, 8.2 * scale);
+    const railGeo = new THREE.BoxGeometry(0.02 * scale, fenceH * 0.72, railLen);
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x6f7985, roughness: 0.65, metalness: 0.45, transparent: true, opacity: 0.34, depthWrite: false });
+    const railInst = new THREE.InstancedMesh(railGeo, railMat, fenceRails.length);
+    for (let i = 0; i < fenceRails.length; i++) {
+      const p = fenceRails[i];
+      dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      railInst.setMatrixAt(i, dummy.matrix);
+    }
+    group.add(railInst);
+  }
+
+  if (boards.length) {
+    const bW = Math.max(0.35, 3.6 * scale), bH = Math.max(0.14, 1.05 * scale), bT = Math.max(0.03, 0.14 * scale);
+    const boardGeo = new THREE.BoxGeometry(bT, bH, bW);
+    boardGeo.translate(0, bH * 0.5, 0);
+    const boardInst = setShadow(new THREE.InstancedMesh(boardGeo, makeStdMat(0xffffff, 0.55, 0.1), boards.length), true, true);
+    const boardCols = [new THREE.Color(0xd93832), new THREE.Color(0x1f5ea8), new THREE.Color(0xe6b422), new THREE.Color(0x23272e)];
+    for (let i = 0; i < boards.length; i++) {
+      const b = boards[i];
+      dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, b.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      boardInst.setMatrixAt(i, dummy.matrix);
+      boardInst.setColorAt(i, boardCols[b.ci]);
+    }
+    if (boardInst.instanceColor) boardInst.instanceColor.needsUpdate = true;
+    group.add(boardInst);
+  }
+
+  if (tireStacks.length) {
+    const tR = Math.max(0.08, 0.36 * scale), tH = Math.max(0.14, 0.95 * scale);
+    const tireGeo = new THREE.CylinderGeometry(tR, tR * 1.04, tH, 8);
+    tireGeo.translate(0, tH * 0.5, 0);
+    const tireInst = setShadow(new THREE.InstancedMesh(tireGeo, makeStdMat(0xffffff, 0.85, 0.05), tireStacks.length), true, true);
+    const cRed = new THREE.Color(0xc8322c), cWhite = new THREE.Color(0xe9ecf0);
+    for (let i = 0; i < tireStacks.length; i++) {
+      const t = tireStacks[i];
+      dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      tireInst.setMatrixAt(i, dummy.matrix);
+      tireInst.setColorAt(i, t.red ? cRed : cWhite);
+    }
+    if (tireInst.instanceColor) tireInst.instanceColor.needsUpdate = true;
+    group.add(tireInst);
+  }
+
+  if (towers.length) {
+    const isKartT = G.type === 'kart';
+    const towH = Math.max(0.75, (isKartT ? 5.5 : 10.5) * scale), poleR = Math.max(0.03, (isKartT ? 0.11 : 0.16) * scale);
+    const poleGeo = new THREE.CylinderGeometry(poleR * 0.7, poleR, towH, 6);
+    poleGeo.translate(0, towH * 0.5, 0);
+    const poleInst = setShadow(new THREE.InstancedMesh(poleGeo, makeStdMat(0x525a63, 0.55, 0.5), towers.length), true, true);
+    const headGeo = new THREE.BoxGeometry(Math.max(0.08, 0.30 * scale), Math.max(0.07, 0.38 * scale), Math.max(0.18, (isKartT ? 0.95 : 1.35) * scale));
+    const headInst = new THREE.InstancedMesh(headGeo, makeStdMat(0xf5f7fa, 0.3, 0.2, { emissive: 0xfff3d6, emissiveIntensity: 0.45 }), towers.length);
+    for (let i = 0; i < towers.length; i++) {
+      const t = towers[i];
+      dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      poleInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(t.x, t.y + towH, t.z); dummy.rotation.set(0, t.yaw, 0.25); dummy.updateMatrix();
+      headInst.setMatrixAt(i, dummy.matrix);
+    }
+    ctx.markOccluder(poleInst);
+    ctx.markOccluder(headInst);
+    group.add(poleInst);
+    group.add(headInst);
+  }
+}
+
 function buildMonacoHarbor(ctx, osmBuildingsBox) {
   const { T, toWorld, scale, group } = ctx;
   if (T.id !== 'monaco') return null;
@@ -2628,7 +2689,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
     asphaltMap, asphaltBump, grassBump, getGravelMat,
-    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1 }),
+    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false }),
   };
 
   const { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
@@ -2638,6 +2699,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
+  buildChaseScenery(ctx, osmBuildingsBox);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
 
   function setPitTeams(cars) {

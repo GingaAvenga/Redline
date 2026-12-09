@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { geo, pose } from '../js/geometry.js';
+import { geo, pose, kerbHeightAt, kerbColliderAt } from '../js/geometry.js';
+import { newRace, grid, step, addSpill, querySpill, deploySafetyCar } from '../js/sim.js';
+import { playerStats, driverTraits } from '../js/skills.js';
 import {
   RHO, GRAV, SURFACE, VEH,
   buildSpec, maxCornerSpeed, stepVehicle,
@@ -553,6 +555,460 @@ test('35. Pit-wall nose end-cap near d=wallAbs stops longitudinally without popp
   assert(Math.hypot(c.x - ps.x, c.y - ps.y) < 0.2, `expected bounded end-cap displacement, moved ${Math.hypot(c.x - ps.x, c.y - ps.y)}m`);
   const latDisp = Math.abs((c.x - ps.x) * nx + (c.y - ps.y) * ny);
   assert(latDisp < 0.02, `expected no lateral pop at pit-wall nose, latDisp=${latDisp}m`);
+});
+
+test('36. Load-proportionate differential prevents false inside-rear wheelSpin during normal cornering', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 45, in: { thr: 0.65, brk: 0, str: 0.11 } });
+  for (let i = 0; i < 40; i++) stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  assert(c.fz[2] < c.fz[3] * 0.85, `expected inside rear (2) unloaded relative to outside (3), fz=${c.fz}`);
+  assert(c.wheelSpin[2] === false && c.wheelSpin[3] === false, `expected no false rear wheelSpin, got ${c.wheelSpin}`);
+  assert(c.slipPower[2] < spec.mass * 12, `expected low inside-rear slipPower, got ${c.slipPower[2]}`);
+});
+
+test('37. Open-wheel multi-subshape contact keeps simultaneous overlaps & yawResist acts inside solver', () => {
+  const a = makeCar({ x: 0, y: 0, theta: 0, vx: 30, vy: 0 });
+  const b = makeCar({ x: 0, y: 1.35, theta: 0, vx: 30, vy: -2.0 });
+  const col = collectCarContacts(a, b, 2.5, 1.05, 800, 1150, 800, 1150, { openWheel: true, carKind: 'gp' });
+  assert(col && col.points.length >= 2, `expected multi-point manifold across sub-shapes, got ${col?.points?.length}`);
+  const a1 = makeCar({ x: 0, y: 0, theta: 0, vx: 25, vy: 0 }), b1 = makeCar({ x: 4.1, y: 1.5, theta: 0.15, vx: 15, vy: 0 });
+  const a2 = makeCar({ x: 0, y: 0, theta: 0, vx: 25, vy: 0 }), b2 = makeCar({ x: 4.1, y: 1.5, theta: 0.15, vx: 15, vy: 0 });
+  resolveCarCarCollision(a1, b1, 2.3, 1.0, 1320, 1800, 1320, 1800, { yawResist: 1 });
+  resolveCarCarCollision(a2, b2, 2.3, 1.0, 1320, 1800, 1320, 1800, { yawResist: 3 });
+  assert(Math.abs(b2.omega) < Math.abs(b1.omega) * 0.75, `expected yawResist inside solver to reduce omega (${b2.omega} vs ${b1.omega})`);
+});
+
+test('38. No 2cm global airborne cutoff: pitched 2.5cm hop keeps grounded rear tires active', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 35, z: 0.025, pitch: 0.03, vz: 0, in: { thr: 0.7, brk: 0, str: 0.2 } });
+  stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+  assert(c.fz[2] > 0 && c.fz[3] > 0, `expected rear wheels grounded during pitched 2.5cm hop, fz=${c.fz}`);
+  assert(c.isAirborne === false, 'car with grounded rear wheels must not be marked airborne');
+  assert(c.axLon > 1.0, `expected active drive acceleration from grounded rear wheels, got axLon=${c.axLon}`);
+});
+
+test('39. Soft touchdown populates grounded fz and spring droop keeps flat 2.5cm GT/stock hop grounded', () => {
+  const gpSpec = buildSpec(TIER.gp);
+  for (const [z0, vz0] of [[0.0005, -0.3], [0.0022, -0.25]]) {
+    const soft = makeCar({ vx: 30, z: z0, vz: vz0, in: { thr: 0.5, brk: 0, str: 0.1 } });
+    stepVehicle(soft, gpSpec, 0.01, { surface: 'asphalt' });
+    assert(soft.z <= 0, `soft landing (${z0}, ${vz0}) must reach z<=0, got ${soft.z}`);
+    assert(soft.isAirborne === false, `soft landing (${z0}, ${vz0}) must not stay airborne`);
+    assert(soft.fz.every(f => f > 0), `soft landing (${z0}, ${vz0}) must populate grounded fz, got ${soft.fz}`);
+  }
+  for (const tier of [TIER.gt3, TIER.cup]) {
+    const spec = buildSpec(tier);
+    const hop = makeCar({ vx: 35, z: 0.025, vz: 0, pitch: 0, roll: 0, in: { thr: 0.4, brk: 0, str: 0.2 } });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    stepVehicle(hop, spec, 0.01, { surface: 'asphalt' });
+    assert(hop.fz.every(f => f > 0), `${tier.id} flat 2.5cm hop must keep droop load on all 4 corners, got ${hop.fz}`);
+    assert(hop.isAirborne === false, `${tier.id} flat 2.5cm hop must stay grounded`);
+    assert(Math.abs(hop.ayLat) > 1.0, `${tier.id} flat 2.5cm hop must keep lateral grip, got ayLat=${hop.ayLat}`);
+  }
+});
+
+test('40. kerbHeightAt returns 0 on asphalt/straights, >0.04m on apex kerb with sawtooth ribs', () => {
+  const G = geo(TRACKS.monza);
+  let apexIdx = -1, apexSide = 1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 && G.kerbEndL[i] === 255) { apexIdx = i; apexSide = -1; break; }
+    if (G.kerbR[i] === 1 && G.kerbEndR[i] === 255) { apexIdx = i; apexSide = 1; break; }
+  }
+  assert(apexIdx >= 0, 'Monza must have a full-height apex kerb');
+  const sApex = apexIdx * G.ds;
+  assert.equal(kerbHeightAt(G, sApex, 0, apexIdx), 0, 'asphalt center must have 0 kerb height');
+  const hs = [0, 0.2125, 0.425, 0.6375].map(off => kerbHeightAt(G, sApex + off, apexSide * (G.hw + 0.55), apexIdx));
+  assert(Math.min(...hs) > 0.032, `apex kerb crest must be > 0.032m, got ${Math.min(...hs)}`);
+  assert(Math.max(...hs) - Math.min(...hs) > 0.005, `sawtooth kerb ribs must vary along s, got ${hs.join(', ')}`);
+  const straightIdx = G.kerbL.findIndex((v, i) => v === 0 && G.kerbR[i] === 0);
+  assert(straightIdx >= 0);
+  assert.equal(kerbHeightAt(G, straightIdx * G.ds, G.hw + 0.55, straightIdx), 0, 'straight without kerb must be 0');
+});
+
+test('41. Asymmetric raised kerb climb compresses inside suspension and induces roll', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 40, theta: 0, in: { thr: 0.5, brk: 0, str: 0, rev: false } });
+  let maxCompDiff = 0;
+  for (let i = 0; i < 12; i++) {
+    stepVehicle(c, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['kerb', 'asphalt', 'kerb', 'asphalt'],
+      wheelZ: [0.065, 0, 0.065, 0],
+    });
+    maxCompDiff = Math.max(maxCompDiff, c.comp[0] - c.comp[1]);
+  }
+  assert(maxCompDiff > 0.02, `left suspension must compress more than right on kerb climb (maxDiff=${maxCompDiff.toFixed(4)})`);
+  assert(Math.abs(c.roll) > 0.005, `asymmetric kerb must induce chassis roll, got ${c.roll}`);
+});
+
+test('42. Split-surface gravel drag pulls yaw toward gravel side', () => {
+  const spec = buildSpec(TIER.gp);
+  const c = makeCar({ vx: 45, theta: 0, in: { thr: 0.3, brk: 0, str: 0, rev: false } });
+  for (let i = 0; i < 20; i++) {
+    stepVehicle(c, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['asphalt', 'gravel', 'asphalt', 'gravel'],
+    });
+  }
+  assert(c.omega < -0.02, `right-side gravel drag must induce negative omega, got ${c.omega}`);
+});
+
+test('43. Gravel off-track picks up tireDirt, deposits spill on track, and traffic sweeps it', () => {
+  let seed = 17;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const grvIdx = G.gravelSide.findIndex(v => v !== 0);
+  assert(grvIdx >= 0, 'Monza must have a gravelSide section');
+  const side = G.gravelSide[grvIdx];
+  const sGrv = grvIdx * G.ds;
+  const c = R.cars[0];
+  // Place car in gravel moving back toward asphalt
+  const pGrv = pose(G, sGrv, side * (G.hw + 2.5));
+  c.s = sGrv; c.d = side * (G.hw + 2.5); c.segIdx = grvIdx;
+  c.x = pGrv.x; c.y = pGrv.y; c.theta = pGrv.a - side * 0.35;
+  c.vx = Math.cos(c.theta) * 28; c.vy = Math.sin(c.theta) * 28; c.v = 28;
+  c.inCmd = { thr: 0.4, brk: 0, str: 0, rev: false };
+  for (let k = 0; k < 25; k++) step(R, 0.05, rng);
+  assert(R.spills.length > 0, 'off-track car rejoining from gravel must deposit at least one spill');
+  const sp = R.spills[0];
+  assert(Math.abs(sp.d) <= G.hw + 0.6, `spill must land on racing surface (|d| <= ${G.hw + 0.6}), got ${sp.d}`);
+
+  // Sweep test: car driving directly over a fresh centerline spill sweeps sp.amount down
+  const sTest = (sGrv + 120) % G.L;
+  const sp2 = addSpill(R, sTest, 0, 'gravel', 0.8, 2.5);
+  assert(sp2, 'addSpill must create centerline spill');
+  const amtBefore = sp2.amount;
+  const c2 = R.cars[1];
+  const sSweep = ((sTest - 1.5) % G.L + G.L) % G.L;
+  const pSp = pose(G, sSweep, R.veh.trackW * 0.5);
+  c2.p = sSweep / G.L; c2.s = sSweep; c2.d = R.veh.trackW * 0.5; c2.segIdx = Math.floor(sSweep / G.ds) % G.N;
+  c2.x = pSp.x; c2.y = pSp.y; c2.theta = pSp.a;
+  c2.vx = Math.cos(pSp.a) * 45; c2.vy = Math.sin(pSp.a) * 45; c2.v = 45;
+  for (let k = 0; k < 4; k++) step(R, 0.05, rng);
+  assert(sp2.amount < amtBefore, `traffic driving over spill must sweep amount down (${amtBefore} -> ${sp2.amount})`);
+});
+
+test('44. Monza GP cars actively ride apex/exit kerbs cleanly without retiring', () => {
+  let seed = 31;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Aggressive', rng);
+  const ai = Array.from({ length: 9 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'push' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  // Place cars approaching the first apex kerb
+  let firstKerbIdx = -1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 || G.kerbR[i] === 1) { firstKerbIdx = i; break; }
+  }
+  assert(firstKerbIdx >= 0, 'Monza must have an apex kerb');
+  const sStart = ((firstKerbIdx * G.ds - 95) % G.L + G.L) % G.L;
+  const p0 = pose(G, sStart, 0);
+  for (let i = 0; i < 4; i++) {
+    const c = R.cars[i];
+    const si = ((sStart - i * 14) % G.L + G.L) % G.L;
+    const pi = pose(G, si, 0);
+    c.p = 1 + si / G.L; c.s = si; c.d = 0; c.segIdx = Math.floor(si / G.ds) % G.N;
+    c.x = pi.x; c.y = pi.y; c.theta = pi.a;
+    c.vx = Math.cos(pi.a) * 65; c.vy = Math.sin(pi.a) * 65; c.v = 65;
+  }
+  let sawKerbWheel = false, maxKerbZ = 0;
+  for (let k = 0; k < 400; k++) {
+    step(R, 0.05, rng);
+    for (let i = 0; i < 4; i++) {
+      const c = R.cars[i];
+      if (c.wheelSurf && c.wheelSurf.includes('kerb')) {
+        sawKerbWheel = true;
+        maxKerbZ = Math.max(maxKerbZ, ...(c.wheelGroundZ || [0]));
+      }
+    }
+  }
+  assert(sawKerbWheel, 'at least one car must ride its wheels onto a kerb');
+  assert(maxKerbZ > 0.015, `expected wheelGroundZ > 0.015m on kerb, got ${maxKerbZ}`);
+  for (let i = 0; i < 4; i++) assert(!R.cars[i].out, `car ${i} must stay in race after kerb riding`);
+});
+
+test('45. 3D kerb collider generates bevel slopes, lateral deflection, and underbody floor scrape', () => {
+  const G = geo(TRACKS.monza);
+  let apexIdx = -1, apexSide = 1;
+  for (let i = 0; i < G.N; i++) {
+    if (G.kerbL[i] === 1 && G.kerbEndL[i] === 255) { apexIdx = i; apexSide = -1; break; }
+    if (G.kerbR[i] === 1 && G.kerbEndR[i] === 255) { apexIdx = i; apexSide = 1; break; }
+  }
+  assert(apexIdx >= 0, 'Monza must have a full-height apex kerb');
+  const sApex = apexIdx * G.ds;
+
+  const inner = kerbColliderAt(G, sApex, apexSide * (G.hw - 0.15 + 0.18), apexIdx);
+  assert(inner.active && inner.h > 0.01, `inner bevel must be active, got h=${inner.h}`);
+  assert(Math.sign(inner.dhDd) === apexSide, `inner bevel dhDd must point outward (sign=${apexSide}), got ${inner.dhDd}`);
+
+  const crestA = kerbColliderAt(G, sApex, apexSide * (G.hw + 0.55), apexIdx);
+  const crestB = kerbColliderAt(G, sApex + 0.425, apexSide * (G.hw + 0.55), apexIdx);
+  assert.equal(crestA.dhDd, 0, 'crest plateau must have 0 lateral slope');
+  assert(Math.abs(crestA.dhDs) > 0.01 && Math.sign(crestA.dhDs) !== Math.sign(crestB.dhDs),
+    `crest rumble dhDs must oscillate along s, got ${crestA.dhDs}, ${crestB.dhDs}`);
+
+  const outer = kerbColliderAt(G, sApex, apexSide * (G.hw - 0.15 + 1.38), apexIdx);
+  assert(Math.sign(outer.dhDd) === -apexSide, `outer bevel dhDd must point inward (sign=${-apexSide}), got ${outer.dhDd}`);
+
+  // Left inner kerb bevel pushes car away from +d (negative vy when theta=0, trackNx=0, trackNy=1; coasting isolates bevel force from LSD torque steer)
+  const spec = buildSpec(TIER.gp);
+  const cRamp = makeCar({ vx: 35, theta: 0, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  for (let i = 0; i < 16; i++) {
+    stepVehicle(cRamp, spec, 0.01, {
+      surface: 'asphalt',
+      wheelSurf: ['kerb', 'asphalt', 'kerb', 'asphalt'],
+      wheelZ: [0.028, 0, 0.028, 0],
+      wheelSlopeD: [0.13, 0, 0.13, 0],
+      wheelSlopeS: [0, 0, 0, 0],
+      trackTx: 1, trackTy: 0, trackNx: 0, trackNy: 1,
+    });
+  }
+  assert(!cRamp.isAirborne, 'car climbing 0.028m kerb bevel must stay grounded');
+  assert(cRamp.vy < -0.02, `left inner kerb bevel must deflect car toward track center (vy < -0.02), got ${cRamp.vy}`);
+
+  // Low GP car under aero load straddling a 0.06m kerb crest triggers underbody floor scrape & extra drag
+  const cScrape = makeCar({ vx: 65, z: -0.015, theta: 0, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  const cCtrl = makeCar({ vx: 65, z: -0.015, theta: 0, in: { thr: 0, brk: 0, str: 0, rev: false } });
+  let maxScrape = 0;
+  for (let i = 0; i < 8; i++) {
+    stepVehicle(cScrape, spec, 0.01, {
+      surface: 'asphalt',
+      floorKerbH: [0.060, 0.060, 0],
+    });
+    stepVehicle(cCtrl, spec, 0.01, { surface: 'asphalt' });
+    maxScrape = Math.max(maxScrape, cScrape.kerbScrape || 0);
+  }
+  assert(Number.isFinite(cScrape.v) && !cScrape.isAirborne, 'floor scrape must stay finite and grounded');
+  assert(maxScrape > 0.2, `expected kerbScrape > 0.2 on low GP plank hit, got ${maxScrape}`);
+  assert(cScrape.v < cCtrl.v - 0.02, `floor scrape must slow car vs control (${cScrape.v} vs ${cCtrl.v})`);
+});
+
+test('46. Vehicles driving through a spill clean their driven line while off-line dirt remains', () => {
+  let seed = 23;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const G = R.G;
+  const sTest = 260;
+  const sp = addSpill(R, sTest, 0, 'gravel', 0.9, 3.2);
+  assert(sp && Array.isArray(sp.bins) && sp.bins.length === 8, 'spill must initialize 8 lateral sweep bins');
+
+  // Drive a car repeatedly so its left wheels pass over +dLine while symmetric -dLine stays untouched
+  const dCar = 0.8;
+  const dLine = dCar + R.veh.trackW * 0.5;
+  const c = R.cars[0];
+  for (let pass = 0; pass < 8; pass++) {
+    const sStart = ((sTest - 3.5) % G.L + G.L) % G.L;
+    const p0 = pose(G, sStart, dCar);
+    c.p = sStart / G.L; c.s = sStart; c.d = dCar; c.segIdx = Math.floor(sStart / G.ds) % G.N;
+    c.x = p0.x; c.y = p0.y; c.theta = p0.a;
+    c.vx = Math.cos(p0.a) * 45; c.vy = Math.sin(p0.a) * 45; c.v = 45;
+    c.inCmd = { thr: 0.5, brk: 0, str: 0, rev: false };
+    for (let k = 0; k < 4; k++) step(R, 0.04, rng);
+  }
+
+  const qDriven = querySpill(R, sTest, dLine);
+  const qUntouched = querySpill(R, sTest, -dLine);
+  const drivenDensity = qDriven ? qDriven.density : 0;
+  const untouchedDensity = qUntouched ? qUntouched.density : 0;
+  assert(untouchedDensity > 0.2, `off-line untouched side must remain dirty, got ${untouchedDensity}`);
+  assert(drivenDensity < untouchedDensity * 0.65, `driven line (${drivenDensity.toFixed(3)}) must be cleaner than untouched side (${untouchedDensity.toFixed(3)})`);
+});
+
+test('47. High-speed sideways slide into gravel creates emergent dig-in roll torque and flips car', () => {
+  const sSpec = buildSpec({ car: 'stock', vmax: 300 });
+  const c = makeCar({ x: 0, y: 0, theta: 0, vx: 0, vy: 26, v: 26 });
+  let maxAbsRoll = 0;
+  let flipped = false;
+  for (let i = 0; i < 180; i++) {
+    stepVehicle(c, sSpec, 0.01, { surface: 'gravel', wheelSurf: ['gravel', 'gravel', 'gravel', 'gravel'] });
+    if (Math.abs(c.roll) > maxAbsRoll) maxAbsRoll = Math.abs(c.roll);
+    if (Math.cos(c.roll) < 0.25) flipped = true;
+  }
+  assert(flipped, `stock car sliding sideways at 26 m/s on gravel should flip emergently, maxAbsRoll=${maxAbsRoll.toFixed(3)}`);
+});
+
+test('48. Normal asphalt cornering stays stable with zero false flips', () => {
+  const sSpec = buildSpec({ car: 'stock', vmax: 300 });
+  const c = makeCar({ x: 0, y: 0, theta: 0, vx: 42, vy: 0, v: 42, in: { thr: 0.6, brk: 0, str: 0.45, rev: false } });
+  let maxAbsRoll = 0;
+  for (let i = 0; i < 250; i++) {
+    stepVehicle(c, sSpec, 0.01, { surface: 'asphalt', wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] });
+    if (Math.abs(c.roll) > maxAbsRoll) maxAbsRoll = Math.abs(c.roll);
+    assert(Math.cos(c.roll) > 0.85, `asphalt cornering must stay upright, got roll=${c.roll.toFixed(3)}`);
+  }
+  assert(maxAbsRoll < 0.25, `asphalt cornering roll should stay small, got ${maxAbsRoll.toFixed(3)}`);
+});
+
+test('49. Roll/roof impacts and wing/axle breaks emit rollImpact and partBreak events', () => {
+  const rng = () => 0.5;
+  const st = playerStats(TIER.gp, {});
+  const drv = driverTraits(TIER.gp, st, 'Balanced', rng);
+  const ai = [{ name: 'AI0', num: 2, c1: '#333', c2: '#fff', team: 'T', st, drv }];
+  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv, mode: 'normal' }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const c = R.cars[0];
+  // 1) Inverted roof impact
+  c.roll = Math.PI;
+  c.z = 0.8;
+  c.vz = -3.0;
+  let sawRollImpact = false;
+  let sawBodyBreak = false;
+  for (let k = 0; k < 20; k++) {
+    const ev = step(R, 0.02, rng);
+    for (const e of ev) {
+      if (e.type === 'rollImpact' && e.c === c) sawRollImpact = true;
+      if (e.type === 'partBreak' && e.part === 'body' && e.c === c) sawBodyBreak = true;
+    }
+  }
+  assert(sawRollImpact, 'inverted ground contact must emit rollImpact event');
+  assert(sawBodyBreak, 'heavy inverted roof impact must emit body partBreak event');
+});
+
+test('50. Rebound damper symmetry, front-first brake balance, and kart tight-corner stability', () => {
+  for (const tid of ['kart', 'f4', 'gp', 'indy', 'gt3', 'cup']) {
+    const spec = buildSpec(TIER[tid]);
+    const v0 = spec.vmax * 0.85;
+    let firstLock = 'none';
+    for (let b = 0.2; b <= 1.001 && firstLock === 'none'; b += 0.05) {
+      const c = makeCar({ vx: v0, vLon: v0, v: v0 });
+      for (let k = 0; k < 20; k++) stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+      c.in.brk = b;
+      for (let k = 0; k < 30; k++) {
+        stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+        if (k === 10) {
+          const sumFz = c.fz[0] + c.fz[1] + c.fz[2] + c.fz[3];
+          assert(sumFz > spec.mass * GRAV * 0.88, `${tid} lost vertical load under braking: sumFz=${sumFz.toFixed(0)} vs mg=${(spec.mass * GRAV).toFixed(0)}`);
+        }
+        const rL = c.wheelLock[2] || c.wheelLock[3];
+        const fL = c.wheelLock[0] || c.wheelLock[1];
+        if (rL || fL) { firstLock = rL && !fL ? 'rear' : 'front'; break; }
+      }
+    }
+    assert.notEqual(firstLock, 'rear', `${tid} locked rear wheels before front under straight-line braking`);
+  }
+
+  for (const trk of ['newcastle', 'southgarda']) {
+    let seed = 42;
+    const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const st = playerStats(TIER.kart, {});
+    const drv = driverTraits(TIER.kart, st, 'Balanced', rng);
+    const ai = Array.from({ length: 7 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+    const R = newRace(TIER.kart, TRACKS[trk], { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+    grid(R, rng);
+    R.state = 'racing';
+    let sevOff = 0, tot = 0, walls = 0;
+    for (let k = 0; k < 4000 && R.state === 'racing'; k++) {
+      for (const e of step(R, 0.01, rng)) if (e.type === 'wall') walls++;
+      for (const c of R.cars) {
+        if (c.out || c.ghost || c.pitState !== 'none') continue;
+        tot++;
+        if (Math.abs(c.d) > R.G.hw + R.W * 0.5) sevOff++;
+      }
+    }
+    const sevPct = 100 * sevOff / Math.max(1, tot);
+    assert(sevPct < 3.0, `kart @ ${trk} severe off-track rate too high: ${sevPct.toFixed(2)}%`);
+    assert.equal(walls, 0, `kart @ ${trk} should have 0 wall hits, got ${walls}`);
+  }
+});
+
+test('51. Safety Car IRL pit-entry restart procedure on Spa', () => {
+  let seed = 101;
+  const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const st = playerStats(TIER.f4, {});
+  const drv = driverTraits(TIER.f4, st, 'Balanced', rng);
+  const ai = Array.from({ length: 7 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.f4, TRACKS.spa, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  for (let k = 0; k < 50; k++) step(R, 0.02, rng);
+  deploySafetyCar(R);
+  assert(R.sc > 0 && R.scCar, 'SC should deploy with a physical scCar');
+  // Mid-lap in 'in' phase: must NOT pit or end SC early
+  R.scPhase = 'in';
+  R.scInT = 3.0;
+  R.scCar.s = R.G.L * 0.45;
+  const mp = pose(R.G, R.scCar.s, 0);
+  R.scCar.x = mp.x; R.scCar.y = mp.y; R.scCar.theta = mp.a; R.scCar.d = 0;
+  for (let k = 0; k < 30; k++) step(R, 0.02, rng);
+  assert.equal(R.scPhase, 'in', 'SC must stay in phase mid-lap instead of pitting early');
+  // Move SC to pit-entry approach: must transition to pitting, peel into pit lane, and emit scEnd
+  const appS = ((R.G.pit.entryStartS - 60) % R.G.L + R.G.L) % R.G.L;
+  R.scCar.s = appS;
+  const ap = pose(R.G, appS, 0);
+  R.scCar.x = ap.x; R.scCar.y = ap.y; R.scCar.theta = ap.a; R.scCar.d = 0;
+  let sawPitting = false, sawScEnd = false;
+  for (let k = 0; k < 500; k++) {
+    const evs = step(R, 0.05, rng);
+    if (R.scPhase === 'pitting') sawPitting = true;
+    if (evs.some(e => e.type === 'scEnd')) { sawScEnd = true; break; }
+  }
+  assert(sawPitting, 'SC must enter pitting phase on pit-entry approach');
+  assert(sawScEnd && R.sc === 0, 'SC must emit scEnd once it peels into pit lane');
+});
+
+test('52. Tow truck physical hookup, non-colliding tow, and pit delivery without extra lap', () => {
+  let seed = 202;
+  const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const st = playerStats(TIER.f4, {});
+  const drv = driverTraits(TIER.f4, st, 'Balanced', rng);
+  const ai = Array.from({ length: 5 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv }));
+  const R = newRace(TIER.f4, TRACKS.silverstone, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv }, ai, rng);
+  grid(R, rng);
+  R.state = 'racing';
+  // Place a wrecked car near the end of the lap so tow distance to pit entry is short
+  const wreck = R.cars[1];
+  const wreckS = ((R.G.pit.entryStartS - 180) % R.G.L + R.G.L) % R.G.L;
+  const wp = pose(R.G, wreckS, R.G.pitSide * R.G.hw * 0.7);
+  wreck.out = true; wreck.rec = 'wait'; wreck.s = wreckS; wreck.d = R.G.pitSide * R.G.hw * 0.7;
+  wreck.x = wp.x; wreck.y = wp.y; wreck.theta = wp.a; wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
+  deploySafetyCar(R);
+  let sawDispatch = false, sawTowed = false, sawDone = false, towedContacts = 0;
+  // Position truck close to wreck once dispatched so test finishes fast
+  for (let k = 0; k < 900; k++) {
+    const evs = step(R, 0.05, rng);
+    for (const e of evs) {
+      if (e.type === 'truckDispatch' && e.c === wreck) {
+        sawDispatch = true;
+        const tr = R.trucks[0];
+        if (tr) { tr.s = ((wreckS - 25) % R.G.L + R.G.L) % R.G.L; }
+      }
+      if (e.type === 'contact' && (e.a === wreck || e.b === wreck) && wreck.rec === 'towed') towedContacts++;
+    }
+    if (wreck.rec === 'towed') sawTowed = true;
+    if (wreck.rec === 'done') { sawDone = true; break; }
+  }
+  assert(sawDispatch, 'tow truck must dispatch for a waiting wreck');
+  assert(sawTowed, 'tow truck must hook and transition wreck to towed state');
+  assert.equal(towedContacts, 0, 'towed wreck must not collide with racing cars');
+  assert(sawDone && R.trucks.length === 0, 'tow truck must deliver wreck to pit and finish without looping an extra lap');
+});
+
+test('53. Replay start/finish wrap and angle interpolation math', () => {
+  const L = 5891;
+  const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+  const s0 = L - 6, s1 = 4, a = 0.5;
+  let ds = s1 - s0;
+  if (ds < -L * 0.5) ds += L; else if (ds > L * 0.5) ds -= L;
+  const sMid = ((s0 + ds * a) % L + L) % L;
+  assert(Math.abs(sMid - (L - 1)) < 1e-6, `expected sMid=${L - 1}, got ${sMid}`);
+  const angMid = (Math.PI - 0.1) + wrapAngDiff(Math.PI - 0.1, -Math.PI + 0.1) * 0.5;
+  assert(Math.abs(angMid - Math.PI) < 1e-6, `expected angle wrap across PI, got ${angMid}`);
 });
 
 console.log(`\nAll ${passed} physics unit tests passed!`);

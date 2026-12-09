@@ -11,7 +11,7 @@ const STALE_SHOT = 2.5; // once the current shot has gone dull for this long, cu
 const CUT_MARGIN = 1.35;
 
 export function createDirector() {
-  return { id: null, shotT: 0, dullT: 0, label: '' };
+  return { id: null, shotT: 0, dullT: 0, label: '', focusIds: [] };
 }
 
 // Excitement of following car c, with o the car directly ahead of it on the road (or null).
@@ -57,6 +57,24 @@ export function directShot(d, R, dt) {
     curWhy = best ? bestWhy : '';
   }
   d.label = shotLabel(order, R.cars[d.id], curWhy);
+  const focusIds = [];
+  const focusCar = R.cars[d.id];
+  if (focusCar) {
+    focusIds.push(focusCar.id);
+    const idx = order.indexOf(focusCar);
+    if (idx >= 0) {
+      for (let step = 1; step < n && focusIds.length < 4; step++) {
+        for (const j of [idx - step, idx + step]) {
+          if (j < 0 || j >= n || focusIds.length >= 4) continue;
+          const o = order[j];
+          if (o && !o.out && !o.done && o.pitState === 'none') {
+            if (Math.abs((o.p - focusCar.p) * R.base) < 0.9) focusIds.push(o.id);
+          }
+        }
+      }
+    }
+  }
+  d.focusIds = focusIds;
   return d.id;
 }
 

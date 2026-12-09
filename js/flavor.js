@@ -191,7 +191,7 @@ const protoCar = {
   ],
 };
 
-export const FLAVOR = {
+const FLAVOR = {
   // ---------------- karting ----------------
   kart: {
     ...kartDriver,
