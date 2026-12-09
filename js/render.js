@@ -25,6 +25,11 @@ const AZIMUTH = ISO_DEFAULT_YAW;
 const ELEVATION = ISO_DEFAULT_PITCH;
 const CAM_DIST = 175;
 const GLOW_HEX = { DRS: 0x35c27a, OT: 0x8b7bff, P2P: 0xff4f4f, HYB: 0xf5c518, DRAFT: 0xffffff };
+// Linear-space tints for contact-patch ribbon vertex colours: charcoal rubber and carried-on mud / grass / gravel
+const _s2l = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+const _lin = hex => [_s2l(((hex >> 16) & 255) / 255), _s2l(((hex >> 8) & 255) / 255), _s2l((hex & 255) / 255)];
+const RUBBER_RGB = _lin(0x111317);
+const TIRE_MUD_RGB = { dark_mud: _lin(0x3c2918), grass_clippings: _lin(0x4b5724), gravel: _lin(0x9e8c6e), dirt: _lin(0x5c4329) };
 
 
 function disposeObject(obj) {
@@ -379,6 +384,7 @@ export function makeView(cv) {
     toWorld,
     carWorldPose,
     getCarMeshes: () => carMeshes,
+    getSunDir: () => sunDir,
   });
 
   const hudOverlay = createHudOverlay(hg, {
@@ -1033,8 +1039,11 @@ export function makeView(cv) {
 
         // Live tire smoke, gravel dust, and fire FX
         if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
+        if (!entry.wheelSmokeAcc) entry.wheelSmokeAcc = [0, 0, 0, 0];
+        if (!entry.prevWheelXY) entry.prevWheelXY = [null, null, null, null];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          const steerRad = (c.in?.str || 0) * (R.veh?.maxSteer || 0.42);
           const lf = R.veh ? R.veh.lf : R.L * 0.30;
           const lr = R.veh ? R.veh.lr : R.L * 0.30;
           const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
@@ -1043,10 +1052,12 @@ export function makeView(cv) {
           const mass = R.veh ? R.veh.mass : 800;
           const fzNom = mass * 9.81 * 0.25;
           const markW = Math.max(0.24, carW * 0.17);
-          const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
           for (let i = 0; i < 4; i++) {
             if (c.cornerDmg?.[i]?.detached) {
               entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+              entry.wheelSmokeAcc[i] = 0;
+              entry.prevWheelXY[i] = null;
+              fxSys.addWheelRibbon(c.id + '_' + i, null);
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
@@ -1055,41 +1066,113 @@ export function makeView(cv) {
             const ws = c.wheelSurf?.[i];
             const td = c.tireDirt?.[i] || 0;
             const hasSurfFx = ws === 'gravel' || ws === 'grass' || ws === 'dirt' || (ws === 'asphalt' && td > 0.35 && c.v > 6);
-            if (!fx.mark && fx.smokeRate <= 0 && !hasSurfFx) continue;
             const wx = wq.x + cosA * _lx[i] - sinA * _ly[i];
             const wy = wq.y + sinA * _lx[i] + cosA * _ly[i];
+            const prevW = entry.prevWheelXY[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
-            if (fx.mark) {
-              fxSys.addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+            // Contact-patch ribbon: width and alpha follow this tire's vertical load, slip power, and slip angle
+            const onPave = ws === 'asphalt' || ws === 'kerb';
+            const lockedW = !!(c.wheelLock && c.wheelLock[i]);
+            const spinningW = !!(c.wheelSpin && c.wheelSpin[i]);
+            const slipP = (c.slipPower && c.slipPower[i]) || 0;
+            const fzN = Math.min(2.2, fz / Math.max(1, fzNom));
+            const slipAng = Math.abs((c.alpha && c.alpha[i]) || 0);
+            let rubA = 0;
+            if (onPave && fzN >= 0.16 && (lockedW || slipP > mass * 6)) {
+              rubA = lockedW ? 0.6 : Math.min(1, (slipP - mass * 6) / (mass * 34)) * 0.62 + 0.06;
+              rubA *= 0.45 + 0.55 * Math.min(1, fzN);
+              // Wheel-hop chatter: light-load tires lay rubber in broken dashes
+              if (fzN < 0.6) rubA *= 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(fxT * 70 + i * 1.7 + c.id));
             }
-            if (fx.smokeRate > 0 && chance(fx.smokeRate)) {
-              const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
-            }
-            if (ws === 'gravel' && Math.random() < 0.40) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.12, 0xc8b28e, 0.42, 'smoke');
-              if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
-            } else if (ws === 'grass' && Math.random() < 0.34) {
-              const torn = (c.wheelGrassWear?.[i] || 0) >= 0.5;
-              const backSpd = Math.min(4.5, c.v * 0.12);
-              const pVx = -cosA * backSpd + (Math.random() - 0.5) * carW * 0.45;
-              const pVy = -sinA * backSpd + (Math.random() - 0.5) * carW * 0.45;
-              fxSys.emit(wx, wy, c.s, pVx, pVy, carW * (torn ? 0.11 : 0.10), torn ? 0x3b2c1d : 0x5d8232, 0.38, 'smoke');
-              if (Math.random() < 0.28) {
-                fxSys.spawnDebris(wx, wy, c.s, pVx * 1.3, pVy * 1.3, 'rubber', torn ? '#2f2216' : '#4f7628', carW * 0.34);
+            const mudA = onPave && td > 0.06 && c.v > 3 ? Math.min(0.85, td * 0.9) * 0.7 : 0;
+            const ribA = 1 - (1 - rubA) * (1 - mudA);
+            if (ribA > 0.03) {
+              const mk = TIRE_MUD_RGB[c.tireDirtKind?.[i]] || TIRE_MUD_RGB.dirt;
+              // Earthy brown fades back to charcoal rubber as the tire cleans off (td -> 0)
+              const mx = mudA / (mudA + rubA * 0.8 + 1e-4);
+              const rubW = markW * (0.7 + 0.35 * Math.min(1.4, fzN) + 0.5 * Math.min(1, slipAng / 0.3)) * (lockedW ? 1.15 : 1);
+              const widthM = Math.max(rubA > 0 ? rubW : 0, mudA > 0 ? carW * 0.15 * (0.6 + 0.4 * td) : 0);
+              fxSys.addWheelRibbon(c.id + '_' + i, {
+                active: true, wx, wy, s: c.s, d: c.d, vx: vWx, vy: vWy, ang: skidAng, widthM, alpha: Math.min(0.9, ribA),
+                r: RUBBER_RGB[0] + (mk[0] - RUBBER_RGB[0]) * mx, g: RUBBER_RGB[1] + (mk[1] - RUBBER_RGB[1]) * mx, b: RUBBER_RGB[2] + (mk[2] - RUBBER_RGB[2]) * mx,
+              });
+            } else fxSys.addWheelRibbon(c.id + '_' + i, null);
+            // Continuous distance-interpolated tire smoke driven by slip velocity, normal load, and friction heat
+            const p0x = prevW ? prevW.x : wx, p0y = prevW ? prevW.y : wy;
+            if (fx.smokeRate > 0) {
+              const tAng = i < 2 ? ang + steerRad : ang;
+              const tCos = Math.cos(tAng), tSin = Math.sin(tAng);
+              const tLatX = -tSin, tLatY = tCos;
+              const vLatW = vWx * tLatX + vWy * tLatY;
+              const slipInt = Math.min(1, slipP / Math.max(1, mass * 32));
+              const sideSign = i % 2 === 0 ? 1 : -1;
+              let ejVx = vWx * 0.34, ejVy = vWy * 0.34;
+              if (spinningW) {
+                const jet = 5.0 + 9.0 * slipInt;
+                ejVx = vWx * 0.30 - tCos * jet;
+                ejVy = vWy * 0.30 - tSin * jet;
+              } else if (lockedW) {
+                ejVx = vWx * 0.35 + tLatX * sideSign * 0.55;
+                ejVy = vWy * 0.35 + tLatY * sideSign * 0.55;
+              } else {
+                ejVx = vWx * 0.35 - tLatX * vLatW * 0.45;
+                ejVy = vWy * 0.35 - tLatY * vLatW * 0.45;
               }
-            } else if (ws === 'dirt' && Math.random() < 0.30) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.38, (Math.random() - 0.5) * carW * 0.38, carW * 0.10, 0x7d6847, 0.38, 'smoke');
-            } else if (ws === 'asphalt' && td > 0.35 && c.v > 6 && Math.random() < 0.20) {
+              const r0M = Math.max(0.09, carW * 0.082) * (0.85 + 0.28 * Math.min(1.5, fzN));
+              const heat = lockedW ? 0.92 : spinningW ? 0.82 : Math.min(0.95, 0.38 + slipInt * 0.55);
+              const pMass = Math.min(1.25, 0.62 + 0.50 * Math.max(slipInt, lockedW ? 0.85 : 0) * Math.min(1.4, fzN));
+              const lifeSec = 8.5 + 5.0 * Math.max(slipInt, lockedW ? 0.85 : 0);
+              const stepM = Math.max(0.16, r0M * 1.45);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, stepM, ejVx, ejVy, r0M, fx.color, lifeSec, 'tire', 0, { heat, mass: pMass, lifeSec });
+            }
+            if (!prevW) entry.prevWheelXY[i] = { x: wx, y: wy };
+            else { prevW.x = wx; prevW.y = wy; }
+            if (!fx.mark && fx.smokeRate <= 0 && !hasSurfFx) continue;
+            if (ws === 'gravel') {
+              const rDust = Math.max(0.11, carW * 0.11);
+              const bSpd = Math.min(5.5, c.v * 0.14);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0xc8b28e, 8.2, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 8.2 });
+              if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
+            } else if (ws === 'grass') {
+              // Carving through grass: continuous wispy dirt/grass cloud + flying tuft/clod debris
+              const wearG = c.wheelGrassWear?.[i] || 0;
+              const slipG = Math.min(1, slipAng * 3);
+              const kick = 0.34 + 0.5 * Math.min(1, wearG) + 0.4 * slipG + (c.wheelSpin?.[i] ? 0.35 : 0) + (lockedW ? 0.25 : 0);
+              const torn = wearG >= 0.45;
+              const backSpd = Math.min(6.5, c.v * 0.14 + slipG * 4);
+              const pVx = -cosA * backSpd + vWx * 0.20;
+              const pVy = -sinA * backSpd + vWy * 0.20;
+              const rDust = Math.max(0.10, carW * (torn ? 0.115 : 0.095));
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), pVx, pVy, rDust, torn ? 0x4a3826 : 0x627c38, 6.8 + slipG * 3.0, 'dust', 0, { heat: 0.10, mass: 0.80, lifeSec: 6.8 + slipG * 3.0 });
+              if (Math.random() < Math.min(0.95, kick)) {
+                const nTuft = kick > 0.85 ? 3 : kick > 0.6 ? 2 : 1;
+                for (let k = 0; k < nTuft; k++) {
+                  if (Math.random() < 0.55) {
+                    const clod = Math.random() < (torn ? 0.65 : 0.2);
+                    fxSys.spawnDebris(wx, wy, c.s, pVx * 1.4 + (Math.random() - 0.5) * carW * 0.5, pVy * 1.4 + (Math.random() - 0.5) * carW * 0.5, 'rubber', clod ? '#2a1c11' : '#4a7524', carW * 0.34);
+                  }
+                }
+              }
+            } else if (ws === 'dirt') {
+              const rDust = Math.max(0.10, carW * 0.10);
+              const bSpd = Math.min(5.0, c.v * 0.13);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0x826c4c, 7.8, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 7.8 });
+            } else if (ws === 'asphalt' && td > 0.35 && c.v > 6) {
               const dk = c.tireDirtKind?.[i];
-              const shedCol = dk === 'dark_mud' ? 0x3b2c1d : dk === 'grass_clippings' ? 0x5d8232 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.28, (Math.random() - 0.5) * carW * 0.28, carW * 0.08, shedCol, 0.30, 'smoke');
+              const shedCol = dk === 'dark_mud' ? 0x4a3826 : dk === 'grass_clippings' ? 0x627c38 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
+              const rDust = Math.max(0.08, carW * 0.08);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), vWx * 0.25, vWy * 0.25, rDust, shedCol, 6.0, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 6.0 });
             }
           }
         } else {
-          for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+          for (let i = 0; i < 4; i++) {
+            entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+            entry.wheelSmokeAcc[i] = 0;
+            entry.prevWheelXY[i] = null;
+            fxSys.addWheelRibbon(c.id + '_' + i, null);
+          }
         }
         if (entry.wheels && c.cornerDmg) {
           let cosA = 0, sinA = 0, trigInit = false;
@@ -1108,10 +1191,22 @@ export function makeView(cv) {
             }
           }
         }
+        const prevC = entry.prevCarXY;
+        const c0x = prevC ? prevC.x : wq.x, c0y = prevC ? prevC.y : wq.y;
         if (c.fire > 0) {
-          if (chance(38)) fxSys.emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
-          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
+          const cvx = (c.vx || 0) * 0.38, cvy = (c.vy || 0) * 0.38;
+          const rSm = carW * (0.16 + c.fire * 0.18);
+          const lifeSm = 10.0 + Math.min(4.0, c.fire * 3.5);
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.24, rSm * 1.4), cvx, cvy, rSm, 0x20232a, lifeSm, 'wreck', Math.min(1, c.fire * 2.2), { heat: 1.20, mass: 1.15, lifeSec: lifeSm });
+          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, cvx * 0.6, cvy * 0.6, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
+        } else if (!c.out && c.pitT <= 0 && (c.damage || 0) > 0.65 && c.v > 4) {
+          // Heavily damaged engine/radiator smoke trail
+          const cvx = (c.vx || 0) * 0.35, cvy = (c.vy || 0) * 0.35;
+          const rEng = carW * 0.12;
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 10.5, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 10.5 });
         }
+        if (!prevC) entry.prevCarXY = { x: wq.x, y: wq.y };
+        else { prevC.x = wq.x; prevC.y = wq.y; }
       }
 
       // Safety car (remains visible while physically driving back into pit lane)
@@ -1240,7 +1335,7 @@ export function makeView(cv) {
           const eA = elevAt(tr.s + R.L * 0.5), eB = elevAt(tr.s - R.L * 0.5);
           const trPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (tr.pitch || 0);
           const trRoll = G.pitSide * bankAt(tr.s) - (tr.roll || 0);
-          if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) fxSys.emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'smoke');
+          if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) fxSys.emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'tire');
           tm.mesh.position.set(tw.x, tw.y + 0.008, tw.z);
           tm.mesh.rotation.set(trRoll, -tq.a, trPitch);
           tm.mesh.visible = !useDotAssist;

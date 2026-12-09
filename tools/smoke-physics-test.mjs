@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as geometryMod from '../js/geometry.js';
+
+globalThis.document = {
+  createElement() {
+    const grad = { addColorStop() {} };
+    return {
+      width: 128, height: 128,
+      getContext: () => ({
+        createRadialGradient: () => grad, createLinearGradient: () => grad,
+        createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, quadraticCurveTo() {},
+        stroke() {}, save() {}, restore() {}, translate() {}, rotate() {}, ellipse() {}, fill() {},
+      }),
+    };
+  },
+};
+
+function createThreeMock() {
+  class Vector2 { constructor(x = 0, y = 0) { this.x = x; this.y = y; } set(x, y) { this.x = x; this.y = y; return this; } }
+  class Vector3 {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+    setScalar(s) { this.x = this.y = this.z = s; return this; }
+    copy(v) { this.x = v.x; this.y = v.y; this.z = v.z; return this; }
+    normalize() { const l = Math.hypot(this.x, this.y, this.z) || 1; this.x /= l; this.y /= l; this.z /= l; return this; }
+  }
+  class Vector4 { constructor(x = 0, y = 0, z = 0, w = 0) { this.x = x; this.y = y; this.z = z; this.w = w; } set(x, y, z, w) { this.x = x; this.y = y; this.z = z; this.w = w; return this; } }
+  class Matrix4 { constructor() { this.elements = new Float32Array(16); } makeScale() { return this; } }
+  class Euler { constructor() { this.x = 0; this.y = 0; this.z = 0; } set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } }
+  class Color {
+    constructor(c = 0xffffff) { this.set(c); }
+    set(c) {
+      if (typeof c === 'number') { this.r = ((c >> 16) & 255) / 255; this.g = ((c >> 8) & 255) / 255; this.b = (c & 255) / 255; }
+      else { this.r = this.g = this.b = 1; }
+      return this;
+    }
+    setHex(h) { return this.set(h); }
+  }
+  class BufferAttribute { constructor(array, itemSize) { this.array = array; this.itemSize = itemSize; this.needsUpdate = false; } setUsage() { return this; } }
+  class InstancedBufferAttribute extends BufferAttribute {}
+  class BufferGeometry {
+    constructor() { this.attributes = {}; this.userData = {}; }
+    setAttribute(n, a) { this.attributes[n] = a; return this; }
+    setIndex(i) { this.index = i; return this; }
+    setDrawRange() {}
+    rotateX() { return this; }
+    clone() { return new BufferGeometry(); }
+  }
+  class PlaneGeometry extends BufferGeometry {}
+  class CircleGeometry extends BufferGeometry {}
+  class RingGeometry extends BufferGeometry {}
+  class BoxGeometry extends BufferGeometry {}
+  class Material { constructor(o = {}) { Object.assign(this, o); } }
+  class MeshBasicMaterial extends Material {}
+  class MeshStandardMaterial extends Material {}
+  class ShaderMaterial extends Material {}
+  class Object3D {
+    constructor() { this.children = []; this.position = new Vector3(); this.rotation = new Euler(); this.scale = new Vector3(1, 1, 1); this.matrix = new Matrix4(); }
+    add(...a) { this.children.push(...a); return this; }
+    remove() {}
+    lookAt() {}
+    updateMatrix() {}
+  }
+  class Group extends Object3D {}
+  class Mesh extends Object3D { constructor(g, m) { super(); this.geometry = g; this.material = m; } }
+  class InstancedMesh extends Mesh {
+    constructor(g, m, c) { super(g, m); this.count = c; this.instanceMatrix = { needsUpdate: false }; this.instanceColor = { needsUpdate: false }; }
+    setMatrixAt() {}
+    setColorAt() {}
+  }
+  class PointLight extends Object3D { constructor(c, i = 0, d = 10) { super(); this.color = c; this.intensity = i; this.distance = d; } }
+  class CanvasTexture { constructor(img) { this.image = img; this.userData = {}; } }
+  return {
+    Vector2, Vector3, Vector4, Matrix4, Euler, Color,
+    BufferAttribute, InstancedBufferAttribute, BufferGeometry,
+    PlaneGeometry, CircleGeometry, RingGeometry, BoxGeometry,
+    MeshBasicMaterial, MeshStandardMaterial, ShaderMaterial,
+    Object3D, Group, Mesh, InstancedMesh, PointLight, CanvasTexture,
+    DoubleSide: 2, AdditiveBlending: 2, NormalBlending: 1,
+    ClampToEdgeWrapping: 2, RepeatWrapping: 1, SRGBColorSpace: 'srgb', DynamicDrawUsage: 35048,
+  };
+}
+
+function loadRenderFx(THREE) {
+  let src = readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8')
+    .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
+    .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/geometry\.js['"];\s*$/gm, 'const {$1} = __geo;')
+    .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/cars3d\.js['"];\s*$/gm, 'const {$1} = __cars3d;')
+    .replace(/^export\s+function\s+createFxSystem/gm, 'function createFxSystem');
+  const __cars3d = { getDebrisGeometry: () => new THREE.BoxGeometry(), buildDebrisPartMesh: () => new THREE.Group() };
+  return new Function('THREE', '__geo', '__cars3d', `${src}\nreturn { createFxSystem };`)(THREE, geometryMod, __cars3d);
+}
+
+const THREE = createThreeMock();
+const { createFxSystem } = loadRenderFx(THREE);
+
+function makeFx(scale = 1) {
+  const scene = new THREE.Group();
+  const G = { L: 1000, hw: 6, bounds: [-200, -200, 200, 200] };
+  const carMeshes = new Map();
+  const fx = createFxSystem(scene, {
+    getG: () => G,
+    getScale: () => scale,
+    toWorld: (x, y) => ({ x: x * scale, y: 0, z: y * scale }),
+    carWorldPose: c => ({ x: c.x, y: c.y, a: c.theta || 0 }),
+    getCarMeshes: () => carMeshes,
+  });
+  return { fx, G };
+}
+
+// 1. Mass conservation, smooth radius growth, and thermal buoyancy (hot > cool dust)
+{
+  const { fx } = makeFx(1);
+  fx.setWind(0, 0);
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 2.8, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [], spills: [], debris: [] };
+  fx.emit(0, 0, 0, -8, 0, 0.20, 0xf2f4f7, 1.0, 'tire', 0, { heat: 0.95, mass: 1.0 });
+  fx.emit(0, 5, 0, -8, 0, 0.20, 0x9b8669, 1.0, 'dust', 0, { heat: 0.12, mass: 1.0 });
+  fx.update(R, 0.02);
+  const st0 = fx.getVolStats();
+  const rStart = st0.r[0], dStart = st0.dens[0];
+  for (let i = 0; i < 60; i++) fx.update(R, 0.025);
+  const st1 = fx.getVolStats();
+  assert.ok(st1.r[0] > rStart * 2.5, `smoke radius must billow aggressively (${rStart} -> ${st1.r[0]})`);
+  assert.ok(st1.dens[0] < dStart * 0.85 && st1.dens[0] > 0.15, `long plateau must hold airy haze while expanding (${dStart} -> ${st1.dens[0]})`);
+  assert.ok(st1.y[0] > st1.y[1], `hot tire smoke (y=${st1.y[0]}) must rise faster than cool dust (y=${st1.y[1]})`);
+  console.log('PASS: 1. Physical growth, mass conservation, and thermal buoyancy');
+}
+
+// 2. Ambient wind advection & stronger dilution in higher wind
+{
+  const { fx: fxLow } = makeFx(1);
+  const { fx: fxHigh } = makeFx(1);
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 2.8, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [], spills: [], debris: [] };
+  fxLow.setWind(0, 1.0);
+  fxHigh.setWind(0, 10.0);
+  fxLow.emit(0, 0, 0, 0, 0, 0.22, 0xf2f4f7, 1.2, 'tire', 0, { heat: 0.5, mass: 1.0 });
+  fxHigh.emit(0, 0, 0, 0, 0, 0.22, 0xf2f4f7, 1.2, 'tire', 0, { heat: 0.5, mass: 1.0 });
+  for (let i = 0; i < 40; i++) { fxLow.update(R, 0.025); fxHigh.update(R, 0.025); }
+  const sL = fxLow.getVolStats(), sH = fxHigh.getVolStats();
+  assert.ok(sH.x[0] > sL.x[0] + 2.0, `stronger wind must advect smoke farther downwind (${sH.x[0]} vs ${sL.x[0]})`);
+  assert.ok(sH.dilute[0] > sL.dilute[0], `stronger wind must dilute smoke faster (${sH.dilute[0]} vs ${sL.dilute[0]})`);
+  console.log('PASS: 2. Ambient wind advection and wind-scaled dilution');
+}
+
+// 3. Car aerodynamic wake: bow wave, rear slipstream suction, trailing vortices, and Formula > Kart wake
+{
+  const runWake = (ClA, W) => {
+    const { fx } = makeFx(1);
+    fx.setWind(0, 0);
+    const car = { id: 0, x: 0, y: 0, theta: 0, s: 0, d: 0, v: 45, z: 0 };
+    const R = { L: 4.8, W, veh: { mass: 800, ClA, lf: 1.5, lr: 1.5, trackW: W * 0.8 }, cars: [car], spills: [], debris: [] };
+    // Particle 0: front-right bow zone (along=+2.8, across=+0.6)
+    fx.emit(2.8, 0.6, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
+    // Particle 1: rear centerline slipstream (along=-4.0, across=+0.2)
+    fx.emit(-4.0, 0.2, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
+    // Particle 2 & 3: rear trailing vortex outer edges (along=-5.0, across=+1.8 and -1.8)
+    fx.emit(-5.0, 1.8, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
+    fx.emit(-5.0, -1.8, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
+    fx.update(R, 0.03);
+    const st = fx.getVolStats();
+    return {
+      bowLat: st.vz[0],
+      slipFwd: st.vx[1],
+      vortRightY: st.vy[2],
+      vortLeftY: st.vy[3],
+    };
+  };
+  const gp = runWake(3.4, 2.0);
+  const kart = runWake(0.1, 1.3);
+  assert.ok(gp.bowLat > 0.5, `bow wave must push front-right smoke laterally outward (vz=${gp.bowLat})`);
+  assert.ok(gp.slipFwd > 1.0, `slipstream must pull rear smoke forward along car velocity (vx=${gp.slipFwd})`);
+  assert.ok(gp.vortRightY > 0 && gp.vortLeftY > 0, `outer trailing vortex edges must receive upwash (${gp.vortRightY}, ${gp.vortLeftY})`);
+  assert.ok(gp.slipFwd > kart.slipFwd * 1.4, `Formula/GP wake (${gp.slipFwd}) must exceed Kart wake (${kart.slipFwd})`);
+  console.log('PASS: 3. Car bow wave, slipstream suction, trailing vortices, and aero scaling');
+}
+
+// 4. Distance-interpolated emitTrail, crash impact clouds, unified dust wake, and 4096 pool recycling
+{
+  const { fx } = makeFx(1);
+  fx.setWind(0, 6.0);
+  const car = { id: 0, x: 0, y: 0, theta: 0, s: 0, d: 0, v: 45, z: 0 };
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 2.8, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [car], spills: [], debris: [] };
+  const stCap = fx.getVolStats();
+  assert.ok(stCap.maxVol >= 4096, `shared volumetric pool must hold >= 4096 instances (got ${stCap.maxVol})`);
+
+  // Distance-interpolated sub-stepping along a 2.0m fast-moving tire segment
+  fx.emitTrail(0, 0, 2.0, 0, 0, 0.35, 0, 0, 0.14, 0xf2f4f7, 5.5, 'tire', 0, { heat: 0.8, mass: 1.0, lifeSec: 5.5 });
+  assert.ok(fx.getVolStats().count >= 5, `emitTrail must spawn continuous overlapping micro-puffs (got ${fx.getVolStats().count})`);
+
+  // Crash impact radial cloud (4-8s lingering dust)
+  const beforeImp = fx.getVolStats().count;
+  fx.emitImpactCloud(-4.0, 0.2, 0, 1.2, 0xb8b2a6, 2.0, true);
+  const afterImp = fx.getVolStats().count;
+  assert.ok(afterImp - beforeImp >= 10, `emitImpactCloud must spawn radial multi-puff burst (got ${afterImp - beforeImp})`);
+  assert.ok(fx.getVolStats().life[beforeImp] >= 7.5 && fx.getVolStats().life[beforeImp] <= 12.5, 'impact cloud lifetime must be 7.5-12.5s');
+
+  // Verify dust particles in rear slipstream also respond to car wake
+  fx.update(R, 0.03);
+  const stW = fx.getVolStats();
+  let dustPulled = false;
+  for (let i = beforeImp; i < stW.count; i++) {
+    if (stW.kind[i] === 3 && stW.vx[i] > 1.5) dustPulled = true;
+  }
+  assert.ok(dustPulled, 'dust clouds must react to car aerodynamic wake just like tire smoke');
+
+  // Stress-fill past 4096 and confirm graceful O(1) recycling without overflow
+  for (let i = 0; i < stCap.maxVol + 40; i++) {
+    fx.emit(i * 0.01, 0, 0, 0, 0, 0.12, 0xf2f4f7, 5.0, 'tire', 0, { lifeSec: 5.0 });
+  }
+  assert.equal(fx.getVolStats().count, stCap.maxVol, 'pool must recycle gracefully at maxVol');
+  console.log('PASS: 4. emitTrail, emitImpactCloud, unified dust wake, and 4096 O(1) pool recycling');
+}
+
+console.log('smoke-physics-test: all assertions passed');

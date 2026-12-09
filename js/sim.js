@@ -676,14 +676,23 @@ function stepCar(R, c, pace, act, h, rng, ev) {
         const vWy = c.vy + c.omega * dxW;
         const vW = Math.hypot(vWx, vWy);
         if (vW > 0.5 && !c.cornerDmg?.[i]?.detached && (c.z || 0) < 0.25) {
+          const vLonW = cosT * vWx + sinT * vWy;
           const vLatW = Math.abs(-sinT * vWx + cosT * vWy);
-          const slipBoost = 1 + Math.min(4.0, vLatW * 0.45) + (c.wheelSpin?.[i] ? 1.8 : 0) + (c.wheelLock?.[i] ? 1.4 : 0);
-          const tearDelta = h * Math.min(1.5, vW / 28) * 0.35 * slipBoost;
-          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.45, R.W * 0.28));
+          const slipAngle = Math.atan2(vLatW, Math.max(2.0, Math.abs(vLonW)));
+          // Weight scaling: heavier cars and loaded corners dig deeper
+          const mass = Math.max(150, R.veh.mass + (c.massDelta || 0));
+          const fzNom = mass * 9.81 * 0.25;
+          const massScale = clamp(mass / 800, 0.55, 2.2);
+          const fzScale = c.fz ? clamp((c.fz[i] || fzNom) / Math.max(1, fzNom), 0.25, 2.0) : 1.0;
+          const weightScale = massScale * (0.5 + 0.5 * fzScale);
+          // Light roll flattens; sideways slide, wheelspin, or lockup tears deep ruts on the first pass
+          const slipMult = 1.0 + Math.min(6.0, slipAngle * 8.0) + (c.wheelSpin?.[i] ? 2.4 : 0) + (c.wheelLock?.[i] ? 2.2 : 0);
+          const tearDelta = clamp(h * (1.0 + vW * 0.06) * 1.2 * slipMult * weightScale, 0, 0.95);
+          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.52, R.W * 0.32));
         }
         c.wheelGrassWear[i] = wearNow;
-        pickKind = wearBefore >= 0.5 ? 'dark_mud' : 'grass_clippings';
-        loadRate = pickKind === 'dark_mud' ? 0.95 : 0.70;
+        pickKind = (wearBefore >= 0.45 || wearNow >= 0.55) ? 'dark_mud' : 'grass_clippings';
+        loadRate = pickKind === 'dark_mud' ? 2.6 : 1.5;
         if (wearNow > 0.05) {
           muMult *= 1 - wearNow * 0.16;
           crrAdd += wearNow * 0.055;
@@ -712,7 +721,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
           c.spillCool = 0.03 + rng() * rng() * 0.32;
           if (sp) ev.push({ type: 'spill', kind: dk, s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
         }
-        c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
+        c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.09 + 0.0045 * c.v));
       }
       const q = R.spills && R.spills.length ? querySpill(R, s_i, d_i, _spillOut) : null;
       if (q) {

@@ -341,4 +341,34 @@ test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud)
   assert(spM.amount < amtM0, 'driving over dark_mud spill must sweep/reduce its amount');
 });
 
+test('8. Grass wear scales with slip angle and weight: light roll flattens, sideways slide tears dark ruts on the first pass', () => {
+  const passOnGrass = (slipYaw, sStart, mass) => {
+    const { R, rng } = makeRace('gp', 'monza', 1, 91);
+    const G = R.G, c = R.cars[0];
+    const dGrass = G.hw + 3.5;
+    let sTest = sStart;
+    for (let s = sStart; s < G.L - 100; s += 20) {
+      const seg = Math.floor(s / G.ds) % G.N;
+      if (surfaceAt(G, s, dGrass, seg, false) === 'grass') { sTest = s; break; }
+    }
+    const seg = Math.floor(sTest / G.ds) % G.N;
+    const p = pose(G, sTest, dGrass);
+    if (mass) c.massDelta = mass - R.veh.mass;
+    c.s = sTest; c.d = dGrass; c.segIdx = seg; c.p = sTest / G.L; c.x = p.x; c.y = p.y; c.theta = p.a;
+    c._syncP = c.p; c._syncD = c.d; c._syncV = 18;
+    c.v = 18; c.vx = Math.cos(p.a - slipYaw) * 18; c.vy = Math.sin(p.a - slipYaw) * 18; c.omega = 0;
+    c.tireDirt = [0, 0, 0, 0]; c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
+    step(R, 0.05, rng);
+    return { wear: Math.max(...c.wheelGrassWear), kinds: c.tireDirtKind.slice() };
+  };
+  const roll = passOnGrass(0, 300);
+  const slide = passOnGrass(0.6, 300);
+  assert(roll.wear > 0.05, `light roll must flatten grass (wear ${roll.wear})`);
+  assert(roll.kinds.every(k => k !== 'dark_mud'), 'light straight roll must not tear up mud');
+  assert(slide.wear > roll.wear * 2, `sideways slide must wear far more than roll (${slide.wear} vs ${roll.wear})`);
+  assert(slide.wear >= 0.5 && slide.kinds.some(k => k === 'dark_mud'), `one sideways pass must tear dark ruts (wear ${slide.wear})`);
+  const heavy = passOnGrass(0.3, 300, 1600), light = passOnGrass(0.3, 300, 400);
+  assert(heavy.wear > light.wear, `heavier car must dig deeper (${heavy.wear} vs ${light.wear})`);
+});
+
 console.log(`\nAll ${passed} damage & debris unit tests passed!`);
