@@ -120,10 +120,10 @@ function makeFx(scale = 1) {
   fx.update(R, 0.02);
   const st0 = fx.getVolStats();
   const rStart = st0.r[0], dStart = st0.dens[0];
-  for (let i = 0; i < 30; i++) fx.update(R, 0.02);
+  for (let i = 0; i < 60; i++) fx.update(R, 0.025);
   const st1 = fx.getVolStats();
-  assert.ok(st1.r[0] > rStart * 1.3, `smoke radius must grow smoothly (${rStart} -> ${st1.r[0]})`);
-  assert.ok(st1.dens[0] < dStart * 0.75, `mass conservation must reduce density as radius grows (${dStart} -> ${st1.dens[0]})`);
+  assert.ok(st1.r[0] > rStart * 2.5, `smoke radius must billow aggressively (${rStart} -> ${st1.r[0]})`);
+  assert.ok(st1.dens[0] < dStart * 0.85 && st1.dens[0] > 0.15, `long plateau must hold airy haze while expanding (${dStart} -> ${st1.dens[0]})`);
   assert.ok(st1.y[0] > st1.y[1], `hot tire smoke (y=${st1.y[0]}) must rise faster than cool dust (y=${st1.y[1]})`);
   console.log('PASS: 1. Physical growth, mass conservation, and thermal buoyancy');
 }
@@ -194,7 +194,7 @@ function makeFx(scale = 1) {
   fx.emitImpactCloud(-4.0, 0.2, 0, 1.2, 0xb8b2a6, 2.0, true);
   const afterImp = fx.getVolStats().count;
   assert.ok(afterImp - beforeImp >= 10, `emitImpactCloud must spawn radial multi-puff burst (got ${afterImp - beforeImp})`);
-  assert.ok(fx.getVolStats().life[beforeImp] >= 4.0 && fx.getVolStats().life[beforeImp] <= 8.5, 'impact cloud lifetime must be 4-8s');
+  assert.ok(fx.getVolStats().life[beforeImp] >= 7.5 && fx.getVolStats().life[beforeImp] <= 12.5, 'impact cloud lifetime must be 7.5-12.5s');
 
   // Verify dust particles in rear slipstream also respond to car wake
   fx.update(R, 0.03);

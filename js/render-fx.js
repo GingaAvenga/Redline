@@ -359,11 +359,13 @@ export function createFxSystem(scene, view) {
       float n2v = fbm(sp * 2.1 - warp * 0.6 + flow * 1.35 + 3.7);
       float dist = sqrt(r2) + (n - 0.5) * 0.92 + (n2v - 0.5) * 0.34;
       float body = (1.0 - smoothstep(0.20, 0.96, dist)) * smoothstep(0.16, 0.72, n * 0.7 + n2v * 0.3);
-      float ageIn = smoothstep(0.0, 0.08, age);
+      float ageIn = smoothstep(0.0, 0.06, age);
       float ground = smoothstep(-0.20, 0.45, (vWorld.y - gY) / max(0.02, vRadius));
       float dens = isFire ? 1.0 : isWreck ? 0.96 : isDust ? 0.82 : 0.90;
       float a = body * ageIn * vDens * dens * ground;
       if (a < 0.008) discard;
+      float tailDither = smoothstep(0.62, 1.0, age);
+      if (!isFire && tailDither > 0.01 && a * 1.4 < bayer4(gl_FragCoord.xy) * tailDither * 0.45) discard;
       float microDither = (bayer4(gl_FragCoord.xy) - 0.5) * 0.025;
 
       // Procedural spherical normal perturbed by 3-octave FBM, lifted to world space via camera axes
@@ -406,9 +408,9 @@ export function createFxSystem(scene, view) {
         float rim = pow(clamp(1.0 - zz, 0.0, 1.0), 2.0) * sun * 0.16;
         col = base * (lit + rim) * (isDust ? 1.08 : 1.05);
       }
-      // Low per-puff alpha so overlapping micro-puffs accumulate into soft volumetric clouds
-      float maxA = isFire ? 0.84 : isWreck ? 0.28 : isDust ? 0.21 : 0.20;
-      float outA = clamp(a * (isFire ? 1.1 : 0.36) + microDither, 0.0, maxA);
+      // Low per-puff alpha so much larger overlapping clouds stay airy and translucent
+      float maxA = isFire ? 0.84 : isWreck ? 0.22 : isDust ? 0.16 : 0.15;
+      float outA = clamp(a * (isFire ? 1.1 : 0.28) + microDither, 0.0, maxA);
       gl_FragColor = vec4(col, outA);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -461,9 +463,9 @@ export function createFxSystem(scene, view) {
     fxGroup.add(l);
     return l;
   });
-  const VOL_LIFE_MUL = [6.5, 9.0, 1.0, 5.0];
+  const VOL_LIFE_MUL = [11.5, 14.0, 1.0, 8.5];
   const VOL_DEF_HEAT = [0.68, 1.15, 1.50, 0.11];
-  const VOL_R_CAP = [5.2, 5.8, 1.4, 4.5];
+  const VOL_R_CAP = [14.5, 16.5, 1.5, 12.5];
   const sparkPool = makeInstPool(sparkGeo, sparkMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
   const sparkGlowPool = sparkGlowMat ? makeInstPool(glowGeo, sparkGlowMat, MAX_PARTS, { hasAlpha: true, hasColor: true }) : null;
   const ringPool = makeInstPool(ringGeo, ringMat, MAX_RINGS, { hasAlpha: true, hasColor: true });
@@ -694,7 +696,7 @@ export function createFxSystem(scene, view) {
       const ringF = 0.45 + (i % 3) * 0.28;
       const sp = baseSp * ringF;
       const ox = Math.cos(a) * r0 * 1.4, oy = Math.sin(a) * r0 * 1.4;
-      const lifeSec = (isHeavy ? 5.2 : 4.2) + (i % 4) * 0.7;
+      const lifeSec = (isHeavy ? 9.5 : 7.5) + (i % 4) * 0.8;
       emit(wx + ox, wy + oy, s, Math.cos(a) * sp, Math.sin(a) * sp, r0, col, lifeSec, 'dust', 0, {
         heat: isHeavy ? 0.32 : 0.18,
         mass: isHeavy ? 0.95 : 0.80,
@@ -876,7 +878,7 @@ export function createFxSystem(scene, view) {
         const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
         const nPuff = e.type === 'spill' ? 3 : 2;
         for (let i = 0; i < nPuff; i++) {
-          emit(wx, wy, e.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.10, col, 4.0, 'dust', 0, { heat: 0.10, mass: 0.78, lifeSec: 3.6 + i * 0.5 });
+          emit(wx, wy, e.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.10, col, 7.2, 'dust', 0, { heat: 0.10, mass: 0.78, lifeSec: 6.8 + i * 0.8 });
         }
         if (Math.random() < (e.type === 'spill' ? 0.65 : 0.35)) {
           const a = Math.random() * 6.28, sp = carW * (0.45 + Math.random() * 0.95);
@@ -1253,7 +1255,7 @@ export function createFxSystem(scene, view) {
       const windWx = Math.cos(windDir) * windSpdW;
       const windWz = Math.sin(windDir) * windSpdW;
       const curlK = 0.28 / Math.max(0.05, scale);
-      const curlAmp = (0.55 + 0.16 * windMps) * scale;
+      const curlAmp = (1.15 + 0.30 * windMps) * scale;
 
       let smokeCount = 0;
       for (let i = volActive - 1; i >= 0; i--) {
@@ -1281,11 +1283,15 @@ export function createFxSystem(scene, view) {
         const r0 = vpR0[i];
         let r = vpR[i];
 
-        // Analytical 2D divergence-free curl-noise turbulence
+        // Analytical 2D divergence-free curl-noise turbulence + outward radial diffusion (blooms trails into broad clouds)
+        const ageTur = 0.55 + 0.95 * ageNorm;
         const cx1 = px * curlK + volTime * 0.45, cz1 = pz * curlK - volTime * 0.32;
         const cx2 = px * curlK * 2.1 - volTime * 0.72, cz2 = pz * curlK * 1.9 + volTime * 0.51;
-        const turbX = (-Math.sin(cx1) * Math.sin(cz1) - 0.5 * 1.9 * Math.sin(cx2) * Math.sin(cz2)) * curlAmp;
-        const turbZ = (-Math.cos(cx1) * Math.cos(cz1) - 0.5 * 2.1 * Math.cos(cx2) * Math.cos(cz2)) * curlAmp;
+        const spreadAng = vpSeed[i] * 2.13;
+        const spreadSpd = k === 2 ? 0 : (0.45 + 0.85 * ageNorm) * scale;
+        const turbX = (-Math.sin(cx1) * Math.sin(cz1) - 0.5 * 1.9 * Math.sin(cx2) * Math.sin(cz2)) * curlAmp * ageTur + Math.cos(spreadAng) * spreadSpd;
+        const turbZ = (-Math.cos(cx1) * Math.cos(cz1) - 0.5 * 2.1 * Math.cos(cx2) * Math.cos(cz2)) * curlAmp * ageTur + Math.sin(spreadAng) * spreadSpd;
+        const turbY = k === 2 ? 0 : Math.sin(cx1 * 1.3 + cz2) * curlAmp * 0.30 * ageTur;
         const airX = windWx + turbX;
         const airZ = windWz + turbZ;
 
@@ -1295,8 +1301,8 @@ export function createFxSystem(scene, view) {
         vx += (airX - vx) * dragBlend;
         vz += (airZ - vz) * dragBlend;
 
-        // Thermal buoyancy: hotter lockup/engine/fire smoke rises faster than cool ground-hugging dust
-        const targetVy = vpHeat[i] * 1.45 * scale * Math.exp(-ageNorm * 1.35);
+        // Thermal buoyancy + gentle vertical billow: clouds rise and roll as they widen
+        const targetVy = vpHeat[i] * 2.05 * scale * Math.exp(-ageNorm * 0.95) + (k === 3 ? 0.22 * scale * Math.exp(-ageNorm * 1.1) : 0) + turbY;
         vy += (targetVy - vy) * (1 - Math.exp(-2.6 * dt));
 
         // Car aerodynamic wake interaction: bow wave, slipstream suction, and counter-rotating trailing vortices
@@ -1361,15 +1367,15 @@ export function createFxSystem(scene, view) {
         py += vy * dt;
         pz += vz * dt;
 
-        // Air entrainment/diffusion growth (3x-5x rapid expansion) & mass-conserved density dilution
+        // Aggressive air-entrainment billowing (tight core -> 12x-16x broad cloud) & slow wind dilution
         const relSpd = Math.hypot(vx - airX, vz - airZ) / Math.max(1e-4, scale);
         if (k === 2) {
           r = r0 * (ageNorm < 0.38 ? 0.75 + ageNorm * 0.9 : 1.1 - (ageNorm - 0.38) * 0.75);
         } else {
-          const entrain = (0.65 + 0.22 * Math.min(20, relSpd) + 0.12 * windMps + wakeShear / Math.max(1e-4, scale) * 0.10);
+          const entrain = (1.35 + 0.34 * Math.min(20, relSpd) + 0.20 * windMps + wakeShear / Math.max(1e-4, scale) * 0.14);
           const rCap = r0 * VOL_R_CAP[k];
-          r = Math.min(rCap, r + (entrain * r0 * dt) / (1 + 0.45 * Math.max(0, r / r0 - 1)));
-          vpDilute[i] = Math.min(1, vpDilute[i] + (0.055 + 0.016 * windMps) * (0.35 + 0.65 * ageNorm) * dt);
+          r = Math.min(rCap, r + (entrain * r0 * dt) / (1 + 0.22 * Math.max(0, r / r0 - 1)));
+          vpDilute[i] = Math.min(1, vpDilute[i] + (0.022 + 0.006 * windMps) * (0.25 + 0.75 * ageNorm) * dt);
         }
         const minY = vpGroundY[i] + r * 0.30;
         if (py < minY) { py = minY; if (vy < 0) vy *= -0.15; }
@@ -1378,11 +1384,11 @@ export function createFxSystem(scene, view) {
         vpVx[i] = vx; vpVy[i] = vy; vpVz[i] = vz;
         vpR[i] = r;
 
-        // Mass conservation: density drops proportionally as radius expands, plus atmospheric dilution
-        const tailFade = ageNorm > 0.72 ? (1 - ageNorm) / 0.28 : 1;
+        // Long soft plateau: hold airy translucent haze across middle 60% of life, taper gradually over final 35%
+        const plateau = ageNorm <= 0.65 ? 1.0 : Math.pow(Math.max(0, (1 - ageNorm) / 0.35), 1.35);
         const massDens = k === 2
           ? Math.max(0, 1 - ageNorm * 0.85)
-          : Math.min(1.3, vpMass[i] * Math.pow(r0 / Math.max(r0, r), 1.15) * (1 - vpDilute[i]) * tailFade);
+          : Math.min(1.25, vpMass[i] * Math.pow(r0 / Math.max(r0, r), 0.58) * (1 - vpDilute[i]) * plateau);
 
         const o = smokeCount * 4;
         const vO = smokeCount * 3;

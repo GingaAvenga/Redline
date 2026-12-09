@@ -1119,7 +1119,7 @@ export function makeView(cv) {
               const r0M = Math.max(0.09, carW * 0.082) * (0.85 + 0.28 * Math.min(1.5, fzN));
               const heat = lockedW ? 0.92 : spinningW ? 0.82 : Math.min(0.95, 0.38 + slipInt * 0.55);
               const pMass = Math.min(1.25, 0.62 + 0.50 * Math.max(slipInt, lockedW ? 0.85 : 0) * Math.min(1.4, fzN));
-              const lifeSec = 4.2 + 2.6 * Math.max(slipInt, lockedW ? 0.85 : 0);
+              const lifeSec = 8.5 + 5.0 * Math.max(slipInt, lockedW ? 0.85 : 0);
               const stepM = Math.max(0.16, r0M * 1.45);
               fxSys.emitTrail(p0x, p0y, wx, wy, c.s, stepM, ejVx, ejVy, r0M, fx.color, lifeSec, 'tire', 0, { heat, mass: pMass, lifeSec });
             }
@@ -1129,7 +1129,7 @@ export function makeView(cv) {
             if (ws === 'gravel') {
               const rDust = Math.max(0.11, carW * 0.11);
               const bSpd = Math.min(5.5, c.v * 0.14);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0xc8b28e, 4.4, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 4.4 });
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0xc8b28e, 8.2, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 8.2 });
               if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
             } else if (ws === 'grass') {
               // Carving through grass: continuous wispy dirt/grass cloud + flying tuft/clod debris
@@ -1141,7 +1141,7 @@ export function makeView(cv) {
               const pVx = -cosA * backSpd + vWx * 0.20;
               const pVy = -sinA * backSpd + vWy * 0.20;
               const rDust = Math.max(0.10, carW * (torn ? 0.115 : 0.095));
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), pVx, pVy, rDust, torn ? 0x4a3826 : 0x627c38, 3.6 + slipG * 1.8, 'dust', 0, { heat: 0.10, mass: 0.80, lifeSec: 3.6 + slipG * 1.8 });
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), pVx, pVy, rDust, torn ? 0x4a3826 : 0x627c38, 6.8 + slipG * 3.0, 'dust', 0, { heat: 0.10, mass: 0.80, lifeSec: 6.8 + slipG * 3.0 });
               if (Math.random() < Math.min(0.95, kick)) {
                 const nTuft = kick > 0.85 ? 3 : kick > 0.6 ? 2 : 1;
                 for (let k = 0; k < nTuft; k++) {
@@ -1154,12 +1154,12 @@ export function makeView(cv) {
             } else if (ws === 'dirt') {
               const rDust = Math.max(0.10, carW * 0.10);
               const bSpd = Math.min(5.0, c.v * 0.13);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0x826c4c, 4.2, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 4.2 });
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0x826c4c, 7.8, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 7.8 });
             } else if (ws === 'asphalt' && td > 0.35 && c.v > 6) {
               const dk = c.tireDirtKind?.[i];
               const shedCol = dk === 'dark_mud' ? 0x4a3826 : dk === 'grass_clippings' ? 0x627c38 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
               const rDust = Math.max(0.08, carW * 0.08);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), vWx * 0.25, vWy * 0.25, rDust, shedCol, 3.2, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 3.2 });
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), vWx * 0.25, vWy * 0.25, rDust, shedCol, 6.0, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 6.0 });
             }
           }
         } else {
@@ -1192,14 +1192,14 @@ export function makeView(cv) {
         if (c.fire > 0) {
           const cvx = (c.vx || 0) * 0.38, cvy = (c.vy || 0) * 0.38;
           const rSm = carW * (0.16 + c.fire * 0.18);
-          const lifeSm = 6.5 + Math.min(3.5, c.fire * 3.0);
+          const lifeSm = 10.0 + Math.min(4.0, c.fire * 3.5);
           fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.24, rSm * 1.4), cvx, cvy, rSm, 0x20232a, lifeSm, 'wreck', Math.min(1, c.fire * 2.2), { heat: 1.20, mass: 1.15, lifeSec: lifeSm });
           if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, cvx * 0.6, cvy * 0.6, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
         } else if (!c.out && c.pitT <= 0 && (c.damage || 0) > 0.65 && c.v > 4) {
           // Heavily damaged engine/radiator smoke trail
           const cvx = (c.vx || 0) * 0.35, cvy = (c.vy || 0) * 0.35;
           const rEng = carW * 0.12;
-          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 6.2, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 6.2 });
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 10.5, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 10.5 });
         }
         if (!prevC) entry.prevCarXY = { x: wq.x, y: wq.y };
         else { prevC.x = wq.x; prevC.y = wq.y; }
