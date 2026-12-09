@@ -5,8 +5,8 @@ import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 384, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
-  let parts = [], wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
+  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 480, MAX_SCORCH = 64, MAX_PARTS = 260, MAX_DEBRIS = 140, MAX_RINGS = 16;
+  let wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
@@ -279,16 +279,19 @@ export function createFxSystem(scene, view) {
     attribute vec4 aCenterSize;
     attribute vec4 aState;
     attribute vec4 aColorGlow;
+    attribute float aDens;
     varying vec2 vUv;
     varying vec4 vState;
     varying vec4 vColorGlow;
     varying vec3 vWorld;
     varying float vRadius;
+    varying float vDens;
     void main() {
       vUv = position.xy;
       vState = aState;
       vColorGlow = aColorGlow;
       vRadius = aCenterSize.w;
+      vDens = aDens;
       vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
       vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
       vWorld = aCenterSize.xyz + (camRight * position.x + camUp * position.y) * aCenterSize.w;
@@ -310,6 +313,7 @@ export function createFxSystem(scene, view) {
     varying vec4 vColorGlow;
     varying vec3 vWorld;
     varying float vRadius;
+    varying float vDens;
 
     float h21(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -340,11 +344,10 @@ export function createFxSystem(scene, view) {
       float n2v = fbm(sp * 1.9 + flow * 1.4 + 3.7);
       float dist = sqrt(r2) + (n - 0.5) * 0.62;
       float body = 1.0 - smoothstep(0.46, 0.90, dist);
-      float ageIn = smoothstep(0.0, 0.10, age);
-      float ageOut = pow(max(0.0, 1.0 - age), isFire ? 0.7 : 0.9);
+      float ageIn = smoothstep(0.0, 0.08, age);
       float ground = smoothstep(-0.20, 0.45, (vWorld.y - gY) / max(0.02, vRadius));
-      float dens = isFire ? 1.0 : isWreck ? 0.97 : isDust ? 0.78 : 0.92;
-      float a = body * ageIn * ageOut * dens * ground;
+      float dens = isFire ? 1.0 : isWreck ? 0.97 : isDust ? 0.80 : 0.94;
+      float a = body * ageIn * vDens * dens * ground;
       if (a < 0.015) discard;
       float microDither = (bayer4(gl_FragCoord.xy) - 0.5) * 0.04;
 
@@ -400,11 +403,12 @@ export function createFxSystem(scene, view) {
   });
   volMat.customProgramCacheKey = () => 'redline-fx-vol-v1';
   const volGeo = new THREE.PlaneGeometry(2, 2);
-  const volA = new Float32Array(MAX_VOL * 4), volB = new Float32Array(MAX_VOL * 4), volC = new Float32Array(MAX_VOL * 4);
+  const volA = new Float32Array(MAX_VOL * 4), volB = new Float32Array(MAX_VOL * 4), volC = new Float32Array(MAX_VOL * 4), volD = new Float32Array(MAX_VOL);
   const volAttrs = {
     aCenterSize: new THREE.InstancedBufferAttribute(volA, 4),
     aState: new THREE.InstancedBufferAttribute(volB, 4),
     aColorGlow: new THREE.InstancedBufferAttribute(volC, 4),
+    aDens: new THREE.InstancedBufferAttribute(volD, 1),
   };
   for (const k in volAttrs) { if (THREE.DynamicDrawUsage) volAttrs[k].setUsage(THREE.DynamicDrawUsage); volGeo.setAttribute(k, volAttrs[k]); }
   const volMesh = new THREE.InstancedMesh(volGeo, volMat, MAX_VOL);
@@ -412,14 +416,35 @@ export function createFxSystem(scene, view) {
   volMesh.frustumCulled = false;
   volMesh.renderOrder = 22;
   fxGroup.add(volMesh);
+  // Fixed-size zero-GC SoA pool for physically advected volumetric smoke/fire
+  const vpX = new Float32Array(MAX_VOL), vpY = new Float32Array(MAX_VOL), vpZ = new Float32Array(MAX_VOL), vpGroundY = new Float32Array(MAX_VOL);
+  const vpVx = new Float32Array(MAX_VOL), vpVy = new Float32Array(MAX_VOL), vpVz = new Float32Array(MAX_VOL);
+  const vpR0 = new Float32Array(MAX_VOL), vpR = new Float32Array(MAX_VOL), vpMass = new Float32Array(MAX_VOL), vpHeat = new Float32Array(MAX_VOL);
+  const vpAge = new Float32Array(MAX_VOL), vpLife = new Float32Array(MAX_VOL), vpDilute = new Float32Array(MAX_VOL), vpSeed = new Float32Array(MAX_VOL);
+  const vpCR = new Float32Array(MAX_VOL), vpCG = new Float32Array(MAX_VOL), vpCB = new Float32Array(MAX_VOL), vpGlow = new Float32Array(MAX_VOL);
+  const vpKind = new Uint8Array(MAX_VOL);
+  let volActive = 0, volSeq = 0;
+  // Track-level ambient wind (deterministic direction & speed per track, with low-frequency gusting)
+  let windDir = 0.65, windBaseMps = 4.2;
+  function seedWindFromTrack() {
+    const G = view.getG && view.getG();
+    const h = G && G.bounds ? Math.abs(Math.round(G.bounds[0] * 13 + G.bounds[1] * 31 + (G.L || 0) * 7)) : 17;
+    windDir = ((h % 360) * Math.PI) / 180;
+    windBaseMps = 3.8 + (h % 18) * 0.1;
+  }
+  const MAX_WAKE_CARS = 32;
+  const wakeCars = Array.from({ length: MAX_WAKE_CARS }, () => ({
+    x: 0, y: 0, z: 0, fx: 1, fz: 0, rx: 0, rz: 1,
+    halfL: 1, halfW: 0.5, speedW: 0, speedFrac: 0, wakeStr: 1, boundR2: 1,
+  }));
   // Flickering warm point lights around burning wrecks (always in the scene so lit materials never recompile)
   const fireLights = [0, 1].map(() => {
     const l = new THREE.PointLight(0xff7a22, 0, 10, 2);
     fxGroup.add(l);
     return l;
   });
-  const VOL_LIFE_MUL = [1.8, 2.2, 1.0, 1.25];
-  const VOL_RISE = [1.4, 1.9, 2.6, 0.8];
+  const VOL_LIFE_MUL = [2.4, 2.8, 1.0, 1.5];
+  const VOL_DEF_HEAT = [0.68, 1.10, 1.50, 0.14];
   const sparkPool = makeInstPool(sparkGeo, sparkMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
   const sparkGlowPool = sparkGlowMat ? makeInstPool(glowGeo, sparkGlowMat, MAX_PARTS, { hasAlpha: true, hasColor: true }) : null;
   const ringPool = makeInstPool(ringGeo, ringMat, MAX_RINGS, { hasAlpha: true, hasColor: true });
@@ -555,20 +580,21 @@ export function createFxSystem(scene, view) {
     for (const obj of trackDebrisMeshes.values()) { fxGroup.remove(obj); disposeDebrisMesh(obj); }
     spillMeshes.clear();
     trackDebrisMeshes.clear();
-    debris = []; parts = []; sparks = []; rings = [];
+    debris = []; volActive = 0; sparks = []; rings = [];
   }
 
   function resetFx() {
     clearFxGroup();
+    seedWindFromTrack();
     shake = 0; flashT = 0;
   }
 
-  function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke', glow = 0) {
+  function emit(wx, wy, s, vx, vy, rMeters, col, life, kind = 'smoke', glow = 0, opts = null) {
     const scale = view.getScale();
     const isSpark = kind === 'spark';
     const isFire = kind === 'fire';
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.025, rMeters * scale * (isSpark ? 0.6 : 1.9));
+    const sz = Math.max(0.02, rMeters * scale * (isSpark ? 0.6 : 1.05));
     if (isSpark) {
       if (sparks.length >= MAX_PARTS) sparks.shift();
       _dummy.position.set(w.x, w.y + sz * 0.5, w.z);
@@ -587,17 +613,33 @@ export function createFxSystem(scene, view) {
       });
       return;
     }
-    if (parts.length >= MAX_VOL) parts.shift();
+    let idx = volActive;
+    if (volActive >= MAX_VOL) {
+      // Evict the oldest slot in-place (zero allocation)
+      let oldI = 0, oldFrac = -1;
+      for (let i = 0; i < MAX_VOL; i++) {
+        const f = vpAge[i] / Math.max(1e-3, vpLife[i]);
+        if (f > oldFrac) { oldFrac = f; oldI = i; }
+      }
+      idx = oldI;
+    } else {
+      volActive++;
+    }
     _col.set(col);
     // 0 = tire smoke, 1 = wreck smoke, 2 = fire, 3 = dust/mud; untyped 'smoke' is classified by colour
     const lum = 0.2126 * _col.r + 0.7152 * _col.g + 0.0722 * _col.b;
     const k = kind === 'tire' ? 0 : kind === 'wreck' ? 1 : isFire ? 2 : kind === 'dust' ? 3 : (lum < 0.08 ? 1 : 0);
-    parts.push({
-      x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y,
-      vx: vx * scale, vy: sz * VOL_RISE[k] * (0.7 + Math.random() * 0.6), vz: vy * scale,
-      s: sz, t: 0, life: life * VOL_LIFE_MUL[k], k, seed: Math.random() * 64, glow,
-      r: _col.r, g: _col.g, b: _col.b,
-    });
+    const heat = opts && Number.isFinite(opts.heat) ? opts.heat : VOL_DEF_HEAT[k];
+    const mass = opts && Number.isFinite(opts.mass) ? opts.mass : (k === 1 ? 1.1 : k === 2 ? 1.2 : k === 3 ? 0.65 : 0.9);
+    const initVy = opts && Number.isFinite(opts.vyMps) ? opts.vyMps * scale : (0.35 + heat * 0.65) * scale;
+    const r0 = Math.max(0.018, sz);
+    vpX[idx] = w.x; vpY[idx] = w.y + r0 * 0.45; vpZ[idx] = w.z; vpGroundY[idx] = w.y;
+    vpVx[idx] = vx * scale; vpVy[idx] = initVy; vpVz[idx] = vy * scale;
+    vpR0[idx] = r0; vpR[idx] = r0; vpMass[idx] = mass; vpHeat[idx] = heat;
+    vpAge[idx] = 0; vpLife[idx] = Math.max(0.15, life * VOL_LIFE_MUL[k]); vpDilute[idx] = 0;
+    vpSeed[idx] = ((++volSeq * 0.61803398875) % 1) * 64;
+    vpKind[idx] = k;
+    vpCR[idx] = _col.r; vpCG[idx] = _col.g; vpCB[idx] = _col.b; vpGlow[idx] = glow;
   }
 
   function addMark(m) {
@@ -695,9 +737,11 @@ export function createFxSystem(scene, view) {
           const ly = i === 0 ? halfT : -halfT;
           const wx = wq.x + cosA * lf - sinA * ly;
           const wy = wq.y + sinA * lf + cosA * ly;
-          for (let k = 0; k < 2; k++) {
-            emit(wx, wy, e.s, (Math.random() - 0.5) * u * 1.1, (Math.random() - 0.5) * u * 1.1, carW * (0.18 + Math.random() * 0.12), 0xf0f2f5, 0.72, 'tire');
-          }
+          const vWx = (c?.vx || 0) - (c?.omega || 0) * (wy - wq.y);
+          const vWy = (c?.vy || 0) + (c?.omega || 0) * (wx - wq.x);
+          const sideSign = i === 0 ? 1 : -1;
+          const r0 = Math.max(0.11, carW * 0.095);
+          emit(wx, wy, e.s, vWx * 0.34 - sinA * sideSign * 0.6, vWy * 0.34 + cosA * sideSign * 0.6, r0, 0xf2f4f7, 0.72, 'tire', 0, { heat: 0.92, mass: 1.05 });
         }
       } else if (e.type === 'rub') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
@@ -1101,22 +1145,187 @@ export function createFxSystem(scene, view) {
       for (let i = nFire; i < 2; i++) fireLights[i].intensity = 0;
       flushRibbon();
 
+      // Populate zero-GC car wake descriptors (active cars, safety car, and moving recovery trucks)
+      const carW_W = carW * scale;
+      const halfL_W = carLW * 0.5;
+      const halfW_W = carW_W * 0.5;
+      const baseWakeStr = 0.55 + Math.min(1.65, ((R.veh?.ClA || 0.6) * 0.35) + carW * 0.28);
+      const boundR = carLW * 3.6;
+      const boundR2 = boundR * boundR;
+      let wakeCount = 0;
+      const pushWake = (cx, cy, sPos, dPos, ang, vMps, wStr, hL, hW) => {
+        if (wakeCount >= MAX_WAKE_CARS || vMps <= 3) return;
+        const cw = toWorld(cx, cy, sPos, dPos);
+        const wc = wakeCars[wakeCount++];
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        wc.x = cw.x; wc.y = cw.y; wc.z = cw.z;
+        wc.fx = ca; wc.fz = sa;
+        wc.rx = -sa; wc.rz = ca;
+        wc.halfL = hL; wc.halfW = hW;
+        wc.speedW = vMps * scale;
+        wc.speedFrac = Math.min(1.5, vMps / 40);
+        wc.wakeStr = wStr;
+        wc.boundR2 = boundR2;
+      };
+      for (let ci = 0; ci < R.cars.length; ci++) {
+        const c = R.cars[ci];
+        if (!c || c.v <= 3 || (c.z || 0) >= 1.5) continue;
+        const wq = carWorldPose(c);
+        const ang = Number.isFinite(c.theta) ? wq.a : wq.a + (c.yaw || 0);
+        pushWake(wq.x, wq.y, c.s, c.d, ang, c.v, baseWakeStr, halfL_W, halfW_W);
+      }
+      if (R.scCar && R.scCar.v > 3) {
+        pushWake(R.scCar.x, R.scCar.y, R.scCar.s, R.scCar.d, R.scCar.theta, R.scCar.v, 1.45, halfL_W * 1.05, halfW_W * 1.05);
+      }
+      if (R.trucks && R.trucks.length) {
+        for (let ti = 0; ti < R.trucks.length; ti++) {
+          const tr = R.trucks[ti];
+          if (tr && tr.v > 3) pushWake(tr.x, tr.y, tr.s, tr.d, tr.theta || 0, tr.v, 1.65, halfL_W * 1.15, halfW_W * 1.15);
+        }
+      }
+
+      // Ambient wind with low-frequency gusting + analytical curl-noise turbulence
+      const gust = 1.0 + 0.36 * Math.sin(volTime * 0.41) + 0.20 * Math.sin(volTime * 0.97 + 1.8);
+      const windMps = windBaseMps * gust;
+      const windSpdW = windMps * scale;
+      const windWx = Math.cos(windDir) * windSpdW;
+      const windWz = Math.sin(windDir) * windSpdW;
+      const curlK = 0.28 / Math.max(0.05, scale);
+      const curlAmp = (0.55 + 0.16 * windMps) * scale;
+
       let smokeCount = 0;
-      for (let i = parts.length - 1; i >= 0; i--) {
-        const p = parts[i]; p.t += dt;
-        if (p.t >= p.life) { parts.splice(i, 1); continue; }
-        const drag = p.k === 2 ? 1 : Math.max(0, 1 - 1.8 * dt);
-        p.vx *= drag; p.vz *= drag;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.z += p.vz * dt;
-        const age = p.t / p.life;
-        const grow = p.k === 0 ? 0.7 + age * 2.2 : p.k === 1 ? 0.8 + age * 2.6
-          : p.k === 2 ? (age < 0.4 ? 0.7 + age : 1.1 - (age - 0.4) * 0.9) : 0.7 + age * 1.4;
+      for (let i = volActive - 1; i >= 0; i--) {
+        const ageSec = vpAge[i] + dt;
+        const lifeSec = vpLife[i];
+        const ageNorm = ageSec / lifeSec;
+        if (ageNorm >= 1 || vpDilute[i] >= 0.995) {
+          // O(1) swap-remove into fixed SoA pool
+          volActive--;
+          if (i < volActive) {
+            const last = volActive;
+            vpX[i] = vpX[last]; vpY[i] = vpY[last]; vpZ[i] = vpZ[last]; vpGroundY[i] = vpGroundY[last];
+            vpVx[i] = vpVx[last]; vpVy[i] = vpVy[last]; vpVz[i] = vpVz[last];
+            vpR0[i] = vpR0[last]; vpR[i] = vpR[last]; vpMass[i] = vpMass[last]; vpHeat[i] = vpHeat[last];
+            vpAge[i] = vpAge[last]; vpLife[i] = vpLife[last]; vpDilute[i] = vpDilute[last]; vpSeed[i] = vpSeed[last];
+            vpCR[i] = vpCR[last]; vpCG[i] = vpCG[last]; vpCB[i] = vpCB[last]; vpGlow[i] = vpGlow[last];
+            vpKind[i] = vpKind[last];
+          }
+          continue;
+        }
+        vpAge[i] = ageSec;
+        const k = vpKind[i];
+        let px = vpX[i], py = vpY[i], pz = vpZ[i];
+        let vx = vpVx[i], vy = vpVy[i], vz = vpVz[i];
+        const r0 = vpR0[i];
+        let r = vpR[i];
+
+        // Analytical 2D divergence-free curl-noise turbulence
+        const cx1 = px * curlK + volTime * 0.45, cz1 = pz * curlK - volTime * 0.32;
+        const cx2 = px * curlK * 2.1 - volTime * 0.72, cz2 = pz * curlK * 1.9 + volTime * 0.51;
+        const turbX = (-Math.sin(cx1) * Math.sin(cz1) - 0.5 * 1.9 * Math.sin(cx2) * Math.sin(cz2)) * curlAmp;
+        const turbZ = (-Math.cos(cx1) * Math.cos(cz1) - 0.5 * 2.1 * Math.cos(cx2) * Math.cos(cz2)) * curlAmp;
+        const airX = windWx + turbX;
+        const airZ = windWz + turbZ;
+
+        // Exponential aerodynamic drag pulling puff velocity toward ambient air (stronger as puff ages)
+        const dragK = k === 2 ? 0.9 : (2.2 + 2.2 * ageNorm);
+        const dragBlend = 1 - Math.exp(-dragK * dt);
+        vx += (airX - vx) * dragBlend;
+        vz += (airZ - vz) * dragBlend;
+
+        // Thermal buoyancy: hotter lockup/engine/fire smoke rises faster than cool dust
+        const targetVy = vpHeat[i] * 1.45 * scale * Math.exp(-ageNorm * 1.35);
+        vy += (targetVy - vy) * (1 - Math.exp(-2.6 * dt));
+
+        // Car aerodynamic wake interaction: bow wave, slipstream suction, and counter-rotating trailing vortices
+        let wakeShear = 0;
+        if (k !== 2 && wakeCount > 0) {
+          for (let wi = 0; wi < wakeCount; wi++) {
+            const wc = wakeCars[wi];
+            const dx = px - wc.x, dz = pz - wc.z;
+            if (dx * dx + dz * dz > wc.boundR2) continue;
+            const relY = py - wc.y;
+            if (relY > carLW * 0.95) continue;
+            const along = dx * wc.fx + dz * wc.fz;
+            const across = dx * wc.rx + dz * wc.rz;
+            const absAcross = Math.abs(across);
+            const hL = wc.halfL, hW = wc.halfW;
+            const wGain = wc.wakeStr * wc.speedFrac;
+
+            // 1. Bow Wave (front): push smoke outward laterally and slightly upward away from the nose
+            if (along > hL * 0.2 && along < hL * 2.1 && absAcross < hW * 2.4) {
+              const fAlong = 1 - Math.abs(along - hL * 1.05) / (hL * 1.05);
+              const fLat = 1 - absAcross / (hW * 2.4);
+              const bow = Math.max(0, fAlong) * fLat * wGain * wc.speedW * 0.55;
+              const side = across >= 0 ? 1 : -1;
+              vx += wc.rx * side * bow * dt * 5.0;
+              vz += wc.rz * side * bow * dt * 5.0;
+              vy += bow * 0.22 * dt * 4.0;
+              wakeShear += bow * 0.4;
+            }
+            // 2. Slipstream Suction (rear): pull smoke inward toward centerline and forward along car velocity
+            if (along < -hL * 0.4 && along > -hL * 5.2 && absAcross < hW * 2.2) {
+              const fAlong = 1 - Math.abs(along + hL * 2.2) / (hL * 3.0);
+              const fLat = 1 - absAcross / (hW * 2.2);
+              const slip = Math.max(0, fAlong) * fLat * wGain;
+              const pullFwd = slip * wc.speedW * 0.65;
+              const pullIn = -Math.sign(across || 1) * Math.min(1, absAcross / Math.max(1e-4, hW)) * slip * wc.speedW * 0.32;
+              vx += (wc.fx * pullFwd + wc.rx * pullIn) * dt * 4.2;
+              vz += (wc.fz * pullFwd + wc.rz * pullIn) * dt * 4.2;
+              wakeShear += slip * wc.speedW * 0.35;
+            }
+            // 3. Trailing Vortices (rear edges): opposing swirl on left/right edges (downwash inboard, upwash outboard)
+            if (along < -hL * 0.6 && along > -hL * 5.8 && absAcross > hW * 0.35 && absAcross < hW * 2.8) {
+              const side = across >= 0 ? 1 : -1;
+              const coreAcross = side * hW * 1.15;
+              const coreY = wc.y + carLW * 0.18;
+              const dLat = across - coreAcross;
+              const dUp = py - coreY;
+              const distV = Math.hypot(dLat, dUp) + hW * 0.35;
+              const fAlong = Math.max(0, 1 - Math.abs(along + hL * 2.8) / (hL * 3.0));
+              const vort = fAlong * wGain * wc.speedW * 0.38 / (1 + distV / (hW * 0.9));
+              // Tangent around vortex core: right core (+1) gives upwash outboard (+dLat -> +vy) and curl inward above (+dUp -> -vLat)
+              const tLat = -side * (dUp / distV) * vort;
+              const tUp = side * (dLat / distV) * vort;
+              vx += wc.rx * tLat * dt * 4.5;
+              vz += wc.rz * tLat * dt * 4.5;
+              vy += tUp * dt * 4.5;
+              wakeShear += vort * 0.5;
+            }
+          }
+        }
+
+        px += vx * dt;
+        py += vy * dt;
+        pz += vz * dt;
+
+        // Air entrainment/diffusion growth & mass-conserved density dilution
+        const relSpd = Math.hypot(vx - airX, vz - airZ) / Math.max(1e-4, scale);
+        if (k === 2) {
+          r = r0 * (ageNorm < 0.38 ? 0.75 + ageNorm * 0.9 : 1.1 - (ageNorm - 0.38) * 0.75);
+        } else {
+          const entrain = (0.42 + 0.18 * Math.min(20, relSpd) + 0.10 * windMps + wakeShear / Math.max(1e-4, scale) * 0.08);
+          r += (entrain * r0 * dt) / (1 + 0.65 * Math.max(0, r / r0 - 1));
+          vpDilute[i] = Math.min(1, vpDilute[i] + (0.14 + 0.042 * windMps) * (0.45 + 0.55 * ageNorm) * dt);
+        }
+        const minY = vpGroundY[i] + r * 0.32;
+        if (py < minY) { py = minY; if (vy < 0) vy *= -0.15; }
+
+        vpX[i] = px; vpY[i] = py; vpZ[i] = pz;
+        vpVx[i] = vx; vpVy[i] = vy; vpVz[i] = vz;
+        vpR[i] = r;
+
+        // Mass conservation: density drops proportionally as radius expands, plus atmospheric dilution
+        const tailFade = ageNorm > 0.75 ? (1 - ageNorm) / 0.25 : 1;
+        const massDens = k === 2
+          ? Math.max(0, 1 - ageNorm * 0.85)
+          : Math.min(1.25, vpMass[i] * Math.pow(r0 / Math.max(r0, r), 1.25) * (1 - vpDilute[i]) * tailFade);
+
         const o = smokeCount * 4;
-        volA[o] = p.x; volA[o + 1] = p.y; volA[o + 2] = p.z; volA[o + 3] = p.s * 0.62 * grow;
-        volB[o] = age; volB[o + 1] = p.seed; volB[o + 2] = p.k; volB[o + 3] = p.groundY;
-        volC[o] = p.r; volC[o + 1] = p.g; volC[o + 2] = p.b; volC[o + 3] = p.glow;
+        volA[o] = px; volA[o + 1] = py; volA[o + 2] = pz; volA[o + 3] = r;
+        volB[o] = ageNorm; volB[o + 1] = vpSeed[i]; volB[o + 2] = k; volB[o + 3] = vpGroundY[i];
+        volC[o] = vpCR[i]; volC[o + 1] = vpCG[i]; volC[o + 2] = vpCB[i]; volC[o + 3] = vpGlow[i];
+        volD[smokeCount] = massDens;
         smokeCount++;
       }
       volMesh.count = smokeCount;
@@ -1184,5 +1393,12 @@ export function createFxSystem(scene, view) {
     tickShakeFlash,
     getShake: () => shake,
     getFlash: () => flashT,
+    getWind: () => ({ dir: windDir, speedMps: windBaseMps }),
+    setWind: (dirRad, speedMps) => { if (Number.isFinite(dirRad)) windDir = dirRad; if (Number.isFinite(speedMps)) windBaseMps = Math.max(0, speedMps); },
+    getVolStats: () => ({
+      count: volActive,
+      x: vpX, y: vpY, z: vpZ, vx: vpVx, vy: vpVy, vz: vpVz,
+      r0: vpR0, r: vpR, dens: volD, dilute: vpDilute,
+    }),
   };
 }
