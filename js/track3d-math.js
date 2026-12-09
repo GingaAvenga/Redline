@@ -534,7 +534,46 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-const SHADOW_TIERS = [10, 18, 36, 72, 136];
+export const ISO_DEFAULT_YAW_DEG = 28;
+export const ISO_DEFAULT_YAW = (ISO_DEFAULT_YAW_DEG * Math.PI) / 180;
+export const ISO_DEFAULT_PITCH_DEG = 52;
+export const ISO_MIN_PITCH_DEG = 20;
+export const ISO_MAX_PITCH_DEG = 80;
+export const ISO_DEFAULT_PITCH = (ISO_DEFAULT_PITCH_DEG * Math.PI) / 180;
+export const ISO_MIN_PITCH = (ISO_MIN_PITCH_DEG * Math.PI) / 180;
+export const ISO_MAX_PITCH = (ISO_MAX_PITCH_DEG * Math.PI) / 180;
+
+export function shortestAngleDelta(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 0;
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+export function clampIsoPitch(rad) {
+  if (!Number.isFinite(rad)) return ISO_DEFAULT_PITCH;
+  return Math.max(ISO_MIN_PITCH, Math.min(ISO_MAX_PITCH, rad));
+}
+
+export function computeIsoCamOffset(azimuth, pitch, dist, out = { x: 0, y: 0, z: 0 }) {
+  const p = clampIsoPitch(pitch);
+  const cosP = Math.cos(p), sinP = Math.sin(p);
+  out.x = Math.sin(azimuth) * cosP * dist;
+  out.y = sinP * dist;
+  out.z = Math.cos(azimuth) * cosP * dist;
+  return out;
+}
+
+export function screenToGroundIso(dxPx, dyPx, worldPerPx, azimuth, pitch) {
+  const cosA = Math.cos(azimuth), sinA = Math.sin(azimuth);
+  const sinE = Math.sin(clampIsoPitch(pitch));
+  const rx = cosA, rz = -sinA;
+  const fx = -sinA / sinE, fz = -cosA / sinE;
+  return {
+    wx: (dxPx * rx - dyPx * fx) * worldPerPx,
+    wz: (dxPx * rz - dyPx * fz) * worldPerPx,
+  };
+}
+
+const SHADOW_TIERS = [10, 18, 36, 72, 136, 240];
 
 export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048, targetY = 0) {
   const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;

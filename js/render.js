@@ -5,13 +5,24 @@ import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh } from './cars3d.js';
 import { buildTrackScene } from './models3d.js';
-import { computeShadowFrustum, evalWheelFx } from './track3d-math.js';
+import {
+  computeShadowFrustum,
+  evalWheelFx,
+  ISO_DEFAULT_YAW,
+  ISO_DEFAULT_PITCH,
+  ISO_MIN_PITCH,
+  ISO_MAX_PITCH,
+  clampIsoPitch,
+  shortestAngleDelta,
+  computeIsoCamOffset,
+  screenToGroundIso,
+} from './track3d-math.js';
 import { createFxSystem } from './render-fx.js';
 import { createHudOverlay } from './render-hud.js';
 
 const WORLD_SPAN = 160;
-const AZIMUTH = 28 * Math.PI / 180;
-const ELEVATION = 52 * Math.PI / 180;
+const AZIMUTH = ISO_DEFAULT_YAW;
+const ELEVATION = ISO_DEFAULT_PITCH;
 const CAM_DIST = 175;
 const GLOW_HEX = { DRS: 0x35c27a, OT: 0x8b7bff, P2P: 0xff4f4f, HYB: 0xf5c518, DRAFT: 0xffffff };
 
@@ -198,7 +209,7 @@ export function makeView(cv) {
   rim.position.set(-70, 38, -60);
   scene.add(rim);
 
-  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
+  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.08, 2200);
   let camMode = 'iso';
   try {
@@ -208,11 +219,11 @@ export function makeView(cv) {
   } catch { }
   let activeCamera = camMode === 'ground' ? perspCamera : camera;
   let shadowExtent = 0;
-  const camOffset = new THREE.Vector3(
-    Math.sin(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST,
-    Math.sin(ELEVATION) * CAM_DIST,
-    Math.cos(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST
-  );
+  let camPitch = ELEVATION, targetPitch = ELEVATION;
+  let camYaw = AZIMUTH, targetYaw = AZIMUTH;
+  const camOffset = new THREE.Vector3();
+  const syncCamOffset = () => computeIsoCamOffset(camYaw, camPitch, CAM_DIST, camOffset);
+  syncCamOffset();
 
   // Sibling 2D HUD overlay canvas (position tags, minimap, markers, floaters, overview LOD dots)
   const hud = document.createElement('canvas');
@@ -316,7 +327,7 @@ export function makeView(cv) {
   };
   const _hudState = {
     G: null, W: 1, H: 1, dpr: 1, cx0: 0, cy0: 0, scale: 1, cam: null,
-    camMode: 'iso', elevation: ELEVATION, showAcousticOverlay: false, audioDbg: null, flashT: 0,
+    camMode: 'iso', azimuth: AZIMUTH, elevation: ELEVATION, showAcousticOverlay: false, audioDbg: null, flashT: 0,
   };
 
   function surfaceYAt(s, d = 0) {
@@ -377,7 +388,7 @@ export function makeView(cv) {
     getState: () => {
       _hudState.G = G; _hudState.W = W; _hudState.H = H; _hudState.dpr = dpr;
       _hudState.cx0 = cx0; _hudState.cy0 = cy0; _hudState.scale = scale; _hudState.cam = cam;
-      _hudState.camMode = camMode; _hudState.showAcousticOverlay = showAcousticOverlay;
+      _hudState.camMode = camMode; _hudState.azimuth = camYaw; _hudState.elevation = camPitch; _hudState.showAcousticOverlay = showAcousticOverlay;
       _hudState.audioDbg = audioDbg; _hudState.flashT = fxSys.getFlash();
       return _hudState;
     },
@@ -404,9 +415,34 @@ export function makeView(cv) {
     return Math.max(1, Math.min(maxZoom(), z));
   }
 
+  function setPitch(rad) {
+    targetPitch = clampIsoPitch(rad);
+    if (calm) { camPitch = targetPitch; syncCamOffset(); }
+  }
+  function setPitchDeg(deg) {
+    setPitch((deg * Math.PI) / 180);
+  }
+  function resetPitch() {
+    setPitch(ELEVATION);
+  }
+  function setYaw(rad) {
+    if (!Number.isFinite(rad)) return;
+    targetYaw = rad;
+    if (calm) { camYaw = targetYaw; syncCamOffset(); }
+  }
+  function setYawDeg(deg) {
+    setYaw((deg * Math.PI) / 180);
+  }
+  function resetAngle() {
+    targetPitch = ELEVATION;
+    targetYaw = camYaw + shortestAngleDelta(camYaw, AZIMUTH);
+    if (calm) { camPitch = targetPitch; camYaw = targetYaw; syncCamOffset(); }
+  }
+
   function resetCam() {
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
     cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false; lookDirInit = false;
+    resetAngle();
   }
 
   function setFollow(on) {
@@ -443,13 +479,7 @@ export function makeView(cv) {
   function screenToGroundOffset(dxPx, dyPx, zoom) {
     const worldPerPx = (baseHalfH * 2) / Math.max(1, H * zoom);
     if (camMode === 'top') return { wx: dxPx * worldPerPx, wz: dyPx * worldPerPx };
-    const cosA = Math.cos(AZIMUTH), sinA = Math.sin(AZIMUTH), sinE = Math.sin(ELEVATION);
-    const rx = cosA, rz = -sinA;
-    const fx = -sinA / sinE, fz = -cosA / sinE;
-    return {
-      wx: (dxPx * rx - dyPx * fx) * worldPerPx,
-      wz: (dxPx * rz - dyPx * fz) * worldPerPx,
-    };
+    return screenToGroundIso(dxPx, dyPx, worldPerPx, camYaw, camPitch);
   }
 
   cv.addEventListener('wheel', e => {
@@ -470,7 +500,15 @@ export function makeView(cv) {
     }
   }, { passive: false });
 
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+
   cv.addEventListener('pointerdown', e => {
+    if ((e.button === 2 || e.button === 1) && camMode === 'iso') {
+      e.preventDefault();
+      drag = { kind: 'orbit', x: e.clientX, y: e.clientY, pitch: targetPitch, yaw: targetYaw, pointerId: e.pointerId };
+      cv.setPointerCapture(e.pointerId);
+      return;
+    }
     if (e.button !== 0) return;
     const miniRect = hudOverlay.getMiniRect();
     if (miniRect && cam.zoom > 1.35 && G) {
@@ -495,18 +533,32 @@ export function makeView(cv) {
         return;
       }
     }
-    drag = { x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY };
+    drag = { kind: 'pan', x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY, pointerId: e.pointerId };
     cv.setPointerCapture(e.pointerId);
   });
 
   cv.addEventListener('pointermove', e => {
     if (!drag) return;
+    if (drag.kind === 'orbit') {
+      const pitchRadPerPx = (ISO_MAX_PITCH - ISO_MIN_PITCH) / Math.max(180, H * 0.45);
+      const yawRadPerPx = (Math.PI * 1.5) / Math.max(320, W * 0.75);
+      setPitch(drag.pitch + (e.clientY - drag.y) * pitchRadPerPx);
+      setYaw(drag.yaw - (e.clientX - drag.x) * yawRadPerPx);
+      return;
+    }
     cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
     const off = screenToGroundOffset(e.clientX - drag.x, e.clientY - drag.y, cam.zoom);
     cam.panX = drag.px - off.wx;
     cam.panY = drag.py - off.wz;
   });
-  cv.addEventListener('pointerup', () => { drag = null; });
+  function endDrag(e) {
+    if (drag && e?.pointerId !== undefined && cv.hasPointerCapture?.(e.pointerId)) {
+      cv.releasePointerCapture(e.pointerId);
+    }
+    drag = null;
+  }
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
   cv.addEventListener('dblclick', resetCam);
 
 
@@ -611,7 +663,8 @@ export function makeView(cv) {
   }
 
   function updateDynamicShadows(targetX, targetZ, halfW, halfH, targetY = 0) {
-    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048, targetY);
+    const shElev = camMode === 'top' ? Math.PI / 2 : camPitch;
+    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, shElev, shadowExtent, 2048, targetY);
     shadowExtent = sh.extent;
     sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
     sun.position.set(sh.snapX + sunDir.x * sh.sunDist, sh.snapY + sunDir.y * sh.sunDist, sh.snapZ + sunDir.z * sh.sunDist);
@@ -633,6 +686,20 @@ export function makeView(cv) {
   }
 
   function updateCameraAndShadows(R, tgt, dt) {
+    const needPitch = Math.abs(targetPitch - camPitch) > 1e-4;
+    const needYaw = Math.abs(targetYaw - camYaw) > 1e-4;
+    if (needPitch || needYaw) {
+      const ap = calm ? 1 : 1 - Math.exp(-12 * dt);
+      if (needPitch) {
+        camPitch = clampIsoPitch(camPitch + (targetPitch - camPitch) * ap);
+        if (Math.abs(targetPitch - camPitch) < 1e-4) camPitch = targetPitch;
+      }
+      if (needYaw) {
+        camYaw += (targetYaw - camYaw) * ap;
+        if (Math.abs(targetYaw - camYaw) < 1e-4) camYaw = targetYaw;
+      }
+      syncCamOffset();
+    }
     if (cam.follow && tgt && G) {
       const wq = carWorldPoseInto(tgt, _wqOut);
       const w = toWorldInto(wq.x, wq.y, tgt.s, tgt.d, _wOut);
@@ -677,7 +744,7 @@ export function makeView(cv) {
         const visHalfH = baseHalfH / Math.max(1, curZ);
         const visHalfW = visHalfH * aspect;
         const maxDx = visHalfW * 1.25;
-        const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(ELEVATION));
+        const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(camPitch));
         // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
         _keptX[0] = w.x; _keptZ[0] = w.z;
         let keptN = 1;
@@ -700,12 +767,12 @@ export function makeView(cv) {
           if (!manualZoom) {
             const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
             const spanX = (maxX - minX) + margin;
-            const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(ELEVATION));
+            const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(camPitch));
             const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
             const nextZ = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
             const fHalfH = baseHalfH / nextZ, fHalfW = fHalfH * aspect;
             // Only shift focal point to midpoint if every kept car stays inside the central viewport
-            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) {
+            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / (camMode === 'top' ? 1 : Math.sin(camPitch))) {
               wantX = midX + lookDirX * aheadM * 0.45 * scale;
               wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
               targetZoom = nextZ;
@@ -1258,6 +1325,12 @@ export function makeView(cv) {
     cutTo,
     setFocusGroup,
     zoomBy,
+    setPitch,
+    setPitchDeg,
+    resetPitch,
+    setYaw,
+    setYawDeg,
+    resetAngle,
     resetCam,
     setCamMode: mode => {
       const next = mode === 'ground' ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
@@ -1265,7 +1338,19 @@ export function makeView(cv) {
       camMode = next;
       layout();
     },
-    getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
+    getCam: () => ({
+      ...cam,
+      mode: camMode,
+      maxZoom: maxZoom(),
+      pitch: camPitch,
+      targetPitch,
+      pitchDeg: (camPitch * 180) / Math.PI,
+      targetPitchDeg: (targetPitch * 180) / Math.PI,
+      yaw: camYaw,
+      targetYaw,
+      yawDeg: (camYaw * 180) / Math.PI,
+      targetYawDeg: (targetYaw * 180) / Math.PI,
+    }),
     getListener: () => listenerPose,
     setAcousticOverlay: on => { showAcousticOverlay = !!on; },
     setAudioDebug: dbg => { audioDbg = dbg; },

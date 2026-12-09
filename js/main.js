@@ -400,9 +400,16 @@ $('fig').addEventListener('click', e => {
     else if (a === 'iso' || a === 'top' || a === 'ground') setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
+    else if (a === 'reset-angle') view.resetAngle();
     else if (a === 'reset') { setTv(false); view.resetCam(); }
     hud();
   }
+});
+$('cam-tilt')?.addEventListener('input', e => {
+  const deg = +e.target.value;
+  view.setPitchDeg(deg);
+  const vl = $('cam-tilt-val');
+  if (vl) vl.textContent = `${Math.round(deg)}°`;
 });
 $('board').addEventListener('click', e => {
   const li = e.target.closest('li[data-car]'); if (!li) return;
@@ -624,6 +631,15 @@ function hud() {
   document.querySelector('[data-cam="iso"]')?.setAttribute('aria-pressed', cm.mode === 'iso');
   document.querySelector('[data-cam="ground"]')?.setAttribute('aria-pressed', cm.mode === 'ground');
   document.querySelector('[data-cam="top"]')?.setAttribute('aria-pressed', cm.mode === 'top');
+  const tiltBox = $('camtilt');
+  if (tiltBox) {
+    tiltBox.hidden = cm.mode !== 'iso';
+    const deg = Math.round(cm.targetPitchDeg ?? 52);
+    const sl = $('cam-tilt');
+    if (sl && document.activeElement !== sl) sl.value = String(deg);
+    const vl = $('cam-tilt-val');
+    if (vl) vl.textContent = `${deg}°`;
+  }
   $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }

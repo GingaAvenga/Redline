@@ -11,6 +11,14 @@ import {
   unfoldOffsetPolyline,
   buildVisualTrackSamples,
   computeShadowFrustum,
+  ISO_DEFAULT_YAW,
+  ISO_DEFAULT_PITCH,
+  ISO_MIN_PITCH,
+  ISO_MAX_PITCH,
+  clampIsoPitch,
+  shortestAngleDelta,
+  computeIsoCamOffset,
+  screenToGroundIso,
   findFallbackGarage,
   findFallbackGrandstand,
   evalWheelFx,
@@ -288,7 +296,7 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   for (const [tx, tz] of [[0, 0], [65, 65], [-70, 55], [1000, -1000], [-1000, 1000]]) {
     for (const hw of [4, 18, 42, 90]) {
       const sh = computeShadowFrustum(tx, tz, hw, hw * 0.65, tx === 1000 ? unnormSunDir : sunDir, elev, 0, 2048, 0);
-      assert.ok([10, 18, 36, 72, 136].includes(sh.extent), `extent must belong to discrete tiers, got ${sh.extent}`);
+      assert.ok([10, 18, 36, 72, 136, 240].includes(sh.extent), `extent must belong to discrete tiers, got ${sh.extent}`);
       assert.ok(Math.hypot(sh.snapX - tx, sh.snapY, sh.snapZ - tz) <= sh.texelSize * 1.05, `snapped shadow center at (${tx},${tz}) must stay within 1 texel of target`);
       assert.ok(Math.abs(sh.snapY) <= sh.texelSize * 1.05, `snapY at (${tx},${tz}) must stay near y=0, got ${sh.snapY}`);
       // Verify y=0 ground corners and y=2 car top at ±extent stay strictly inside [near, far]
@@ -318,7 +326,7 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(renderSrc.includes('scene.fog = null;'), 'iso mode must disable scene.fog');
   assert.ok(renderSrc.includes('horizonFog.color.setHex('), 'horizonFog color must update on track load');
   assert.ok(renderSrc.includes('updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);'), 'ground mode must push shadow frustum 20 units ahead with halfW=36, halfH=36');
-  assert.ok(renderSrc.includes('new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500)'), 'ortho camera near/far must be 10..500');
+  assert.ok(renderSrc.includes('new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000)'), 'ortho camera near/far must be -350..1000');
   const projCalls = renderSrc.match(/^\s*camera\.updateProjectionMatrix\(\)/gm) || [];
   assert.equal(projCalls.length, 1, 'camera.updateProjectionMatrix() must not be duplicated');
   assert.ok(renderSrc.includes("if (camMode === 'top') {"), 'top-down 2D camera mode must be handled');
@@ -453,6 +461,85 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   } finally {
     globalThis.document = prevDoc;
   }
+}
+
+// 9. Isometric orbit/yaw & pitch/tilt math, screen-to-ground accuracy, shadow frustum, and clipping bounds
+{
+  const az = ISO_DEFAULT_YAW;
+  const dist = 175;
+  assert.equal(clampIsoPitch(NaN), ISO_DEFAULT_PITCH, 'non-finite pitch must fall back to default 52 deg');
+  assert.equal(clampIsoPitch(0), ISO_MIN_PITCH, 'pitch below 20 deg must clamp to min');
+  assert.equal(clampIsoPitch(Math.PI / 2), ISO_MAX_PITCH, 'pitch above 80 deg must clamp to max');
+
+  const d1 = shortestAngleDelta((350 * Math.PI) / 180, az);
+  assert.ok(Math.abs((d1 * 180) / Math.PI - 38) < 1e-6, 'shortestAngleDelta 350->28 must be +38 deg');
+  const d2 = shortestAngleDelta((10 * Math.PI) / 180, (350 * Math.PI) / 180);
+  assert.ok(Math.abs((d2 * 180) / Math.PI - (-20)) < 1e-6, 'shortestAngleDelta 10->350 must be -20 deg');
+
+  for (const yawDeg of [-135, 28, 120, 245]) {
+    const yaw = (yawDeg * Math.PI) / 180;
+    for (const deg of [20, 35, 52, 68, 80]) {
+      const p = (deg * Math.PI) / 180;
+      const off = computeIsoCamOffset(yaw, p, dist);
+      assert.ok(Math.abs(Math.hypot(off.x, off.y, off.z) - dist) < 1e-6, `offset distance must equal ${dist} at yaw=${yawDeg}, pitch=${deg}`);
+      const gotYaw = Math.atan2(off.x, off.z);
+      assert.ok(Math.abs(shortestAngleDelta(gotYaw, yaw)) < 1e-6, `azimuth must match ${yawDeg} deg at pitch=${deg}`);
+
+      // Verify screenToGroundIso is the exact inverse of orthographic view projection onto y=0
+      const offLen = Math.hypot(off.x, off.y, off.z);
+      const fx = -off.x / offLen, fy = -off.y / offLen, fz = -off.z / offLen;
+      // right = normalize(fwd x up(0,1,0)) = normalize(-fz, 0, fx)
+      const rLen = Math.hypot(-fz, fx);
+      const rx = -fz / rLen, rz = fx / rLen;
+      // upCam = right x fwd
+      const ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy;
+
+      for (const worldPerPx of [0.25, 0.002]) {
+        const dxPx = 140, dyPx = -95;
+        const g = screenToGroundIso(dxPx, dyPx, worldPerPx, yaw, p);
+        const projX = g.wx * rx + g.wz * rz;
+        const projY = g.wx * ux + g.wz * uz;
+        assert.ok(Math.abs(projX - dxPx * worldPerPx) < 1e-6, `screen X round-trip failed at yaw=${yawDeg}, pitch=${deg}, wpp=${worldPerPx}`);
+        assert.ok(Math.abs(projY - (-dyPx * worldPerPx)) < 1e-6, `screen Y round-trip failed at yaw=${yawDeg}, pitch=${deg}, wpp=${worldPerPx}`);
+      }
+    }
+  }
+
+  // Shadow frustum & orthographic near/far clipping across min/max pitch and min/max zoom
+  const sLen = Math.hypot(0.65, 0.82, 0.76);
+  const sunDir = { x: 0.65 / sLen, y: 0.82 / sLen, z: 0.76 / sLen };
+  const near = -350, far = 1000;
+  for (const deg of [20, 80]) {
+    const p = (deg * Math.PI) / 180;
+    const off = computeIsoCamOffset(az, p, dist);
+    const len = Math.hypot(off.x, off.y, off.z);
+    const fx = -off.x / len, fy = -off.y / len, fz = -off.z / len;
+    const sinP = Math.sin(p);
+    for (const halfH of [90, 1]) {
+      const halfW = halfH * 1.6;
+      const sh = computeShadowFrustum(0, 0, halfW, halfH, sunDir, p, 0, 2048, 0);
+      const sunX = sh.snapX + sunDir.x * sh.sunDist;
+      const sunY = sh.snapY + sunDir.y * sh.sunDist;
+      const sunZ = sh.snapZ + sunDir.z * sh.sunDist;
+      for (const [ox, oy, oz] of [[0, 0, 0], [0, 2, 0], [halfW * 0.8, 0, (halfH / sinP) * 0.8], [-halfW * 0.8, 0, -(halfH / sinP) * 0.8]]) {
+        const shDepth = (sunX - ox) * sunDir.x + (sunY - oy) * sunDir.y + (sunZ - oz) * sunDir.z;
+        assert.ok(shDepth > sh.near && shDepth < sh.far, `shadow depth ${shDepth.toFixed(1)} out of [${sh.near.toFixed(1)}, ${sh.far.toFixed(1)}] at ${deg} deg`);
+      }
+      // Ortho view-space depth along camera forward vector for foreground/background ground and y=15 scenery
+      const spanZ = halfH / sinP;
+      for (const [wx, wy, wz] of [[0, 0, 0], [0, 15, 0], [halfW, 0, spanZ], [-halfW, 15, -spanZ]]) {
+        const camDepth = (wx - off.x) * fx + (wy - off.y) * fy + (wz - off.z) * fz;
+        assert.ok(camDepth > near && camDepth < far, `ortho depth ${camDepth.toFixed(1)} clipped at ${deg} deg, halfH=${halfH}`);
+      }
+    }
+  }
+
+  const renderJs = fs.readFileSync(new URL('../js/render.js', import.meta.url), 'utf8');
+  const mainJs = fs.readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(renderJs.includes("kind: 'orbit'") && renderJs.includes("addEventListener('contextmenu'"), 'render.js must wire right/middle orbit+tilt drag and block contextmenu');
+  assert.ok(mainJs.includes("a === 'reset-angle'") && mainJs.includes('view.resetAngle()') && mainJs.includes("$('cam-tilt')"), 'main.js must wire tilt slider and reset-angle button');
+  assert.ok(indexHtml.includes('id="cam-tilt"') && indexHtml.includes('min="20"') && indexHtml.includes('max="80"') && indexHtml.includes('data-cam="reset-angle"'), 'index.html must include tilt slider (20-80) and Reset Angle button');
 }
 
 console.log('render-env-test: all assertions passed');
