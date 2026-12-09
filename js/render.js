@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
-import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh } from './cars3d.js';
+import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh } from './cars3d.js';
 import { buildTrackScene } from './models3d.js';
 import {
   computeShadowFrustum,
@@ -237,7 +237,7 @@ export function makeView(cv) {
   let pitTeamN = -1, lastStartLights = -1;
   const pitTeamC1 = [], pitTeamC2 = [];
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
-  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [], marshalPostMeshes = [], marshalMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   const ovLightEls = ovLights ? Array.from(ovLights.querySelectorAll('i')) : null;
   let fxT = 0;
@@ -578,6 +578,10 @@ export function makeView(cv) {
       if (tm.hook) { scene.remove(tm.hook); tm.hook.geometry.dispose(); tm.hook.material.dispose(); }
     }
     truckMeshes = [];
+    for (const pm of marshalPostMeshes) { scene.remove(pm.group); disposeObject(pm.group); }
+    marshalPostMeshes = [];
+    for (const mm of marshalMeshes) { scene.remove(mm.group); disposeObject(mm.group); }
+    marshalMeshes = [];
   }
 
   function setTrack(t) {
@@ -1159,10 +1163,42 @@ export function makeView(cv) {
           for (const fw of scFrontWheels) fw.rotation.y = scSteer;
         }
         if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
-        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (R.sc > 0 && !sc?.pitting && (Math.floor(fxT * 8) % 2)) ? 3.5 : 0.25;
+        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (R.sc > 0 && !sc?.pitting && !sc?.standby && (Math.floor(fxT * 8) % 2)) ? 3.5 : 0.25;
       } else {
         if (scMesh) scMesh.visible = false;
         if (scShadow) scShadow.visible = false;
+      }
+
+      // Kart series trackside marshal posts and marshals (flag waving, jogging out, pushing the kart clear)
+      const mPosts = R.marshalPosts || [];
+      if (mPosts.length) {
+        while (marshalPostMeshes.length < mPosts.length) {
+          const pb = buildMarshalPostMesh(scale);
+          scene.add(pb.group);
+          marshalPostMeshes.push(pb);
+        }
+        let mi = 0;
+        for (let pi = 0; pi < mPosts.length; pi++) {
+          const post = mPosts[pi], pm = marshalPostMeshes[pi];
+          const pw = toWorldInto(post.x, post.y, post.s, post.d, _wOut);
+          pm.group.position.set(pw.x, pw.y, pw.z);
+          pm.group.rotation.set(0, -post.a, 0);
+          pm.group.visible = !useDotAssist;
+          pm.update(post.flag);
+          for (const m of post.marshals) {
+            if (marshalMeshes.length <= mi) {
+              const mb = buildMarshalMesh(scale);
+              scene.add(mb.group);
+              marshalMeshes.push(mb);
+            }
+            const mm = marshalMeshes[mi++];
+            const mw = toWorldInto(m.x, m.y, m.s, m.d, _wOut);
+            mm.group.position.set(mw.x, mw.y, mw.z);
+            mm.group.rotation.set(0, -m.theta, 0);
+            mm.group.visible = !useDotAssist;
+            mm.update(m, fxT);
+          }
+        }
       }
 
       // Recovery trucks (physically simulated, with steered wheels, workers & dynamic catenary tow cable)
@@ -1209,7 +1245,7 @@ export function makeView(cv) {
           tm.mesh.rotation.set(trRoll, -tq.a, trPitch);
           tm.mesh.visible = !useDotAssist;
           if (tm.updateTruck) tm.updateTruck(tr, fxT);
-          if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
+          if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * (tr.counterFlow ? 14 : 10)) % 2) ? 3.5 : 0.4;
 
           // Dynamic world-space tow cable (sags when slack, pulls straight under tension)
           const showCable = !useDotAssist && !!(tr.hooked || tr.state === 'tow');

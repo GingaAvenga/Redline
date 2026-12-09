@@ -243,19 +243,56 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   c.vFree = Math.min(vTerm, vPlan);
   vd = Math.min(vd, vPlan);
   if (c.offTrack) vd = Math.min(vd, Math.max(15, vPlan * 0.82));
+  // String-stable caution following: feedforward on the pace-car speed, blended 1- and 2-car lookahead,
+  // relative-velocity damping and a gap deadband so small errors are fixed by lifting, not braking.
+  c._scFollowing = false; c._scEmergencyBrake = false;
   if (R.sc > 0) {
-    const q = c === R.scLead ? R.scCar : c.scAhead;
-    const wantGap = R.L * 2.15;
-    if (q) {
-      const g = (q.p - c.p) * R.G.L;
-      if (g < wantGap && g > -R.L * 2) {
-        vd = Math.min(vd, Math.max(q.v * 0.65, q.v - (wantGap - g) * 1.2));
-      } else if (g >= wantGap) {
-        const aSc = R.veh.maxBrakeG * 9.81 * 0.28;
-        vd = Math.min(vd, Math.sqrt(q.v * q.v + 2 * aSc * (g - wantGap)));
+    const scOn = R.scCar && !R.scCar.standby ? R.scCar : null;
+    const phase = R.scPhase, isLead = c === R.scLead, Lg = G.L;
+    const wrapG = g => g - Math.round(g / Lg) * Lg;
+    const gapTo = q => (q === scOn ? sGapOf(G, q, c) : wrapG((q.p - c.p) * Lg));
+    const q1 = isLead ? scOn : c.scAhead;
+    const q2 = isLead ? null : (c.scAhead2 || scOn);
+    const catching = phase === 'DEPLOYING' || phase === 'CATCHING_LEADER';
+    c._scFollowing = true;
+    const g1 = q1 ? gapTo(q1) : 0;
+    if (isLead && (!q1 || (catching && (g1 <= 0 || g1 > Lg * 0.45)))) {
+      vd = Math.min(vd, R.scDeltaV || R.k * 0.52); // SC not yet in front: settle at the caution delta speed
+    } else if (q1) {
+      const paceV = R.scPaceV || R.k * 0.48;
+      const wantGap = R.L * 2.25 * (c.scGapPref || 1);
+      const vSC = scOn && phase !== 'DEPLOYING' ? clamp(scOn.v, 6, paceV * 1.15) : paceV;
+      const useQ2 = q2 && q2 !== q1;
+      const vRef = q1 === scOn ? vSC : 0.5 * q1.v + 0.25 * (useQ2 ? q2.v : vSC) + 0.25 * vSC;
+      const e1 = g1 - wantGap;
+      const eBlend = useQ2 ? 0.72 * e1 + 0.28 * (gapTo(q2) - wantGap * 2) : e1;
+      const dv1 = c.v - q1.v;
+      const db = R.L * 0.25;
+      const eEff = Math.abs(eBlend) <= db ? 0 : eBlend - Math.sign(eBlend) * db;
+      if (e1 > R.L * 3.0) {
+        const aCatch = Math.min(3.2, R.veh.maxBrakeG * 9.81 * 0.16);
+        let vCatch = Math.min(R.k * 0.85, vRef + Math.sqrt(2 * aCatch * (e1 - R.L * 1.2)));
+        if (catching) vCatch = Math.min(vCatch, R.scDeltaV || vCatch);
+        vd = Math.min(vd, vCatch);
+      } else {
+        const vFollow = Math.max(4, vRef + clamp(0.32 * eEff - 0.48 * dv1, -Math.max(4, vRef * 0.32), Math.max(4, vRef * 0.28)));
+        vd = Math.min(vd, vFollow);
       }
-    } else if (c === R.scLead) {
-      vd = Math.min(vd, R.k * .5);
+      if (g1 < R.L * 1.35 && g1 > -R.L) {
+        vd = Math.min(vd, Math.max(0, q1.v - (R.L * 1.35 - g1) * 1.4));
+        if (dv1 > 0.8) c._scEmergencyBrake = true;
+      }
+    }
+  } else if (c.restartReactT > 0) {
+    // Green flag: human reaction time before getting back on the power
+    vd = Math.min(vd, Math.max(c.v, (R.scPaceV || R.k * 0.48) * 1.02));
+  }
+  if (R.trucks && R.trucks.length && c.pitState === 'none') {
+    for (let ti = 0; ti < R.trucks.length; ti++) {
+      const tr = R.trucks[ti];
+      if (Math.abs(tr.d) > G.hw + R.W) continue;
+      const gT = sGapOf(G, tr, c);
+      if (gT > 0 && gT < Math.max(30, c.v * 2.2)) { vd = Math.min(vd, Math.max(10, (R.scPaceV || R.k * 0.45) * 0.85)); break; }
     }
   }
   c._backLift = c.back > 0;
@@ -266,7 +303,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       if (ds < -G.L * 0.5) ds += G.L;
       else if (ds > G.L * 0.5) ds -= G.L;
       if (ds > -yz.r * 0.5 && ds < yz.r) {
-        vd *= 0.88;
+        vd *= yz.source === 'marshal' ? 0.80 : 0.88;
         break;
       }
     }
@@ -316,7 +353,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       blkLatW = clamp(1 - (latEff - R.W * 0.85) / Math.max(0.05, sideClear - R.W * 0.85), 0, 1);
     }
   }
-  if (blk) {
+  // Under caution the string controller owns spacing to the car ahead; the racing block only handles close or stopped hazards
+  if (blk && !(R.sc > 0 && blk === c.scAhead && bg > R.L * 1.35 && blk.v > 4)) {
     const dv = c.v - blk.v;
     const ttcRaw = dv > 0.2 ? Math.max(0, bg - R.L * 1.0) / dv : 1e9;
     if (blk.v < 3.0 && c.recState === 'NORMAL') {
@@ -544,8 +582,17 @@ export function pedals(R, c, vd, pace, rng) {
     ? (c._trafficBrakeReq || leavingTrack || speedRatioHard > 1.18)
     : (c._trafficBrakeReq || speedRatioHard > 1.08 || (hardBrk && c.v > vdEff + 0.35));
 
+  // Caution following: lift-and-coast deadband, brakes only for real hazards or large overspeed
+  const scCoast = !!c._scFollowing && c.pitState === 'none' && c.recState === 'NORMAL';
   // Brief brake hysteresis: prevent 1-2 tick brake tapping on straights, release immediately mid-corner
-  if (c.brkActive) {
+  if (scCoast) {
+    if (c.brkActive) {
+      if (!c._brakeCurveReq && !c._scEmergencyBrake && !c._trafficBrakeReq && vErr > -0.7) c.brkActive = false;
+    } else if (c._brakeCurveReq || c._scEmergencyBrake || c._trafficBrakeReq || vErr < -2.4) {
+      c.brkActive = true;
+      c.brkHoldT = 0.14;
+    }
+  } else if (c.brkActive) {
     if (inCorner) {
       if (!c._trafficBrakeReq && !leavingTrack && speedRatioHard <= 1.18) c.brkActive = false;
     } else if (c.v <= vdEff || (c.brkHoldT <= 0 && (speedRatioHard <= 1.015 || (!hardBrk && speedRatioHard <= 1.05)))) {
@@ -558,7 +605,9 @@ export function pedals(R, c, vd, pace, rng) {
 
   if (!c.brkActive) {
     c.inCmd.brk = 0;
-    if (vErr > 0.55) {
+    if (scCoast) {
+      c.inCmd.thr = vErr < -0.25 ? 0 : vErr <= 0.35 ? clamp(0.18 + (vErr + 0.25) * 0.45, 0.08, 0.45) : clamp(0.45 + (vErr - 0.35) * 0.22, 0.45, 0.90);
+    } else if (vErr > 0.55) {
       c.inCmd.thr = 1.0;
     } else if (vErr >= 0) {
       c.inCmd.thr = clamp(0.60 + (vErr / 0.55) * 0.40, 0.60, 1.0);
@@ -1074,6 +1123,24 @@ export function think(R, c, act, rng, lim) {
     c.intent = 'CLEAN_AIR';
   } else if (R.sc > 0 || inLocalYellow) {
     c.intent = 'CLEAN_AIR'; // no overtaking under the safety car or local yellow
+    if (R.sc > 0 && c.pitState === 'none') {
+      // Human caution habits: offset sightline, plus tyre/brake warming weaves on clear straights
+      const stagger = (c.scSightSide || 1) * R.W * (c.scSightAmp || 0.30) * (1 - clamp(cnNow * 1.4, 0, 0.7));
+      let weave = 0;
+      const phaseSc = R.scPhase;
+      if (c.v > 10 && !beside && !haz && !R.scInCalled && phaseSc !== 'DEPLOYING' && phaseSc !== 'CATCHING_LEADER' && phaseSc !== 'RETURNING_TO_PITS') {
+        let farCn = best;
+        for (let k = 10; k <= 22; k += 4) farCn = Math.max(farCn, G.cn[idx(G, c.s + R.L * k)]);
+        const straightF = clamp(1 - farCn / 0.14, 0, 1) * clamp(1 - cnNow / 0.08, 0, 1);
+        const scOn = R.scCar && !R.scCar.standby ? R.scCar : null;
+        const qG = c === R.scLead ? (scOn ? sGapOf(G, scOn, c) : 99) : (c.scAhead ? gapOf(R, c.scAhead, c) : 99);
+        const truckNear = R.trucks.some(tr => Math.abs(sGapOf(G, tr, c)) < R.L * 14 && Math.abs(tr.d) < G.hw + R.W);
+        if (straightF > 0 && qG > R.L * 1.9 && !truckNear) {
+          weave = straightF * Math.sin(R.t * Math.PI * 2 * (c.scWeaveFreq || 0.55) + (c.scWeavePhase || 0)) * R.W * (0.40 + 0.85 * agg);
+        }
+      }
+      wantD = clamp(baseLine + stagger + weave, -lim * 0.85, lim * 0.85);
+    }
   } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && (ag <= pullOutGap || ttcA <= 2.2)))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (A && ag < passScan) {
@@ -1163,6 +1230,23 @@ export function think(R, c, act, rng, lim) {
     }
   }
 
+  // Give recovery trucks and working marshals a wide berth (opposite side, at least ~2 car widths)
+  if (c.pitState === 'none') {
+    const give = (o, clr, behind, ahead) => {
+      if (Math.abs(o.d) > G.hw + R.W * 1.5) return;
+      const g = sGapOf(G, o, c);
+      if (g < -behind || g > ahead) return;
+      const away = (hi - o.d) >= (o.d - lo) ? 1 : -1;
+      if (away > 0) { wantD = Math.max(wantD, o.d + clr); if (Math.abs(g) < R.L * 2.2) lo = Math.max(lo, o.d + clr * 0.9); }
+      else { wantD = Math.min(wantD, o.d - clr); if (Math.abs(g) < R.L * 2.2) hi = Math.min(hi, o.d - clr * 0.9); }
+    };
+    for (let ti = 0; ti < R.trucks.length; ti++) give(R.trucks[ti], R.W * 2.1, R.L * 2, Math.max(R.L * 10, c.v * 2.2));
+    if (R.marshalPosts && R.marshalPosts.length) {
+      for (const p of R.marshalPosts) for (const m of p.marshals) {
+        if (m.state === 'jog_out' || m.state === 'pulling' || m.state === 'jog_back') give(m, R.W * 2.2, R.L * 2, Math.max(R.L * 8, c.v * 2.0));
+      }
+    }
+  }
   if (c.pitReq && c.pitState === 'none') {
     const sRel = sRelOf(G, c.s);
     const approachWin = Math.max(160, c.v * 3.5);

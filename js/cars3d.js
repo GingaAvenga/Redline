@@ -8,9 +8,9 @@ import { registerProtoParts } from './cars3d-proto.js';
 import { registerHyperParts } from './cars3d-hyper.js';
 import { registerStockParts } from './cars3d-stock.js';
 import { registerTruckParts } from './cars3d-truck.js';
-import { buildSafetyCarRig, buildTruckMesh } from './cars3d-service.js';
+import { buildSafetyCarRig, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh } from './cars3d-service.js';
 
-export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh, mergeStaticMeshes };
+export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, mergeStaticMeshes };
 
 export const CLOSED_AERO_SLOTS = ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels'];
 export const OVAL_SLOTS = ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels'];

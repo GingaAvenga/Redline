@@ -214,3 +214,50 @@ export function buildTruckMesh(L) {
 
   return { group, beacon, frontWheels: wh.frontWheels, wheels: wh.wheels, updateTruck };
 }
+
+// Kart-series trackside marshal post: low-poly stand with a flag-light panel that mirrors the displayed flag.
+const FLAG_HEX = { green: 0x22c55e, yellow: 0xfacc15, double_yellow: 0xfacc15 };
+export function buildMarshalPostMesh(u) {
+  const group = new THREE.Group();
+  const baseMat = makeStdMat(0x4b5563, 0.8, 0.1), hutMat = makeStdMat(0xe5e7eb, 0.7, 0.05), roofMat = makeStdMat(0xdc2626, 0.6, 0.08);
+  const panelMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.6, roughness: 0.3 });
+  addBox(group, 1.5 * u, 0.12 * u, 1.9 * u, baseMat, 0, 0.06 * u, 0);
+  addBox(group, 0.8 * u, 1.35 * u, 0.9 * u, hutMat, -0.25 * u, 0.80 * u, 0.4 * u);
+  addBox(group, 1.0 * u, 0.08 * u, 1.1 * u, roofMat, -0.25 * u, 1.52 * u, 0.4 * u);
+  addBox(group, 0.06 * u, 1.6 * u, 0.06 * u, baseMat, 0.35 * u, 0.9 * u, -0.7 * u);
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.06 * u, 0.5 * u, 0.7 * u), panelMat);
+  panel.position.set(0.35 * u, 1.55 * u, -0.7 * u);
+  group.add(panel);
+  return { group, update: flag => { const hex = FLAG_HEX[flag] || FLAG_HEX.green; panelMat.color.setHex(hex); panelMat.emissive.setHex(hex); } };
+}
+
+// Low-poly marshal in a high-vis vest with a waving flag arm; legs bob with the jog/push stride.
+export function buildMarshalMesh(u) {
+  const group = new THREE.Group(), body = new THREE.Group();
+  const vestMat = makeStdMat(0xff6b00, 0.7, 0.05), pantMat = makeStdMat(0x1e242c, 0.85, 0.05), helmMat = makeStdMat(0xf8fafc, 0.35, 0.1), poleMat = makeStdMat(0x9ca3af, 0.5, 0.3);
+  const flagMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.7, side: THREE.DoubleSide });
+  addBox(body, 0.22 * u, 0.80 * u, 0.30 * u, pantMat, 0, 0.40 * u, 0);
+  addBox(body, 0.24 * u, 0.58 * u, 0.42 * u, vestMat, 0, 1.09 * u, 0);
+  addBox(body, 0.22 * u, 0.22 * u, 0.22 * u, helmMat, 0, 1.50 * u, 0);
+  const arm = new THREE.Group();
+  arm.position.set(0, 1.32 * u, 0.26 * u);
+  addBox(arm, 0.03 * u, 0.9 * u, 0.03 * u, poleMat, 0, 0.45 * u, 0);
+  const flag = new THREE.Mesh(new THREE.BoxGeometry(0.02 * u, 0.36 * u, 0.5 * u), flagMat);
+  flag.position.set(0, 0.74 * u, 0.25 * u);
+  arm.add(flag);
+  body.add(arm);
+  group.add(body);
+  return {
+    group,
+    update: (m, fxT) => {
+      const hex = FLAG_HEX[m.flag] || FLAG_HEX.green;
+      flagMat.color.setHex(hex);
+      const working = m.state === 'jog_out' || m.state === 'pulling' || m.state === 'jog_back';
+      arm.visible = !working;
+      const amp = m.flag === 'green' ? 0.25 : 0.7, rate = m.flag === 'green' ? 4 : 9;
+      arm.rotation.x = Math.sin(fxT * rate + m.id * 1.7) * amp;
+      arm.rotation.z = m.flag === 'double_yellow' ? -0.25 : 0;
+      body.position.y = working ? Math.abs(Math.sin((m.stride || 0) * 2)) * 0.05 * u : 0;
+    },
+  };
+}

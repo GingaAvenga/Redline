@@ -7,20 +7,20 @@ import { inPoly as inPolyRings } from './render-env.js';
 export const SPEED_OF_SOUND = 343;
 
 export const ENGINE_PROFILES = {
-  kart:  { cyl: 1, stroke: 2, idleRpm: 3200,  redlineRpm: 15200, gears: [1.0],                                   lope: 0.00, rasp: 0.72, turbo: 0.00, ers: 0.00, exhaustHz: 340, vol: 0.78 },
-  f4:    { cyl: 4, stroke: 4, idleRpm: 2200,  redlineRpm: 7200,  gears: [0.36, 0.50, 0.64, 0.78, 0.90, 1.0],     lope: 0.04, rasp: 0.52, turbo: 0.00, ers: 0.00, exhaustHz: 230, vol: 0.80 },
-  f2:    { cyl: 6, stroke: 4, idleRpm: 3400,  redlineRpm: 9200,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.03, rasp: 0.58, turbo: 0.45, ers: 0.00, exhaustHz: 265, vol: 0.86 },
-  gp:    { cyl: 6, stroke: 4, idleRpm: 4200,  redlineRpm: 12800, gears: [0.28, 0.39, 0.50, 0.61, 0.72, 0.82, 0.91, 1.0], lope: 0.02, rasp: 0.50, turbo: 0.65, ers: 0.55, exhaustHz: 310, vol: 0.90 },
-  nxt:   { cyl: 4, stroke: 4, idleRpm: 2600,  redlineRpm: 8200,  gears: [0.35, 0.49, 0.63, 0.77, 0.89, 1.0],     lope: 0.03, rasp: 0.55, turbo: 0.35, ers: 0.00, exhaustHz: 245, vol: 0.84 },
-  indy:  { cyl: 6, stroke: 4, idleRpm: 3600,  redlineRpm: 12000, gears: [0.32, 0.46, 0.60, 0.74, 0.87, 1.0],     lope: 0.02, rasp: 0.56, turbo: 0.55, ers: 0.35, exhaustHz: 295, vol: 0.90 },
-  late:  { cyl: 8, stroke: 4, idleRpm: 1100,  redlineRpm: 7200,  gears: [0.44, 0.64, 0.83, 1.0],                 lope: 0.28, rasp: 0.68, turbo: 0.00, ers: 0.00, exhaustHz: 155, vol: 0.94 },
-  truck: { cyl: 8, stroke: 4, idleRpm: 1150,  redlineRpm: 7800,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.26, rasp: 0.70, turbo: 0.00, ers: 0.00, exhaustHz: 165, vol: 0.96 },
-  cup:   { cyl: 8, stroke: 4, idleRpm: 1300,  redlineRpm: 9000,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.24, rasp: 0.74, turbo: 0.00, ers: 0.00, exhaustHz: 185, vol: 1.00 },
-  gt4:   { cyl: 6, stroke: 4, idleRpm: 1400,  redlineRpm: 7800,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.08, rasp: 0.54, turbo: 0.20, ers: 0.00, exhaustHz: 190, vol: 0.84 },
-  gt3:   { cyl: 8, stroke: 4, idleRpm: 1600,  redlineRpm: 8600,  gears: [0.33, 0.47, 0.61, 0.75, 0.88, 1.0],     lope: 0.14, rasp: 0.62, turbo: 0.00, ers: 0.00, exhaustHz: 215, vol: 0.90 },
-  lmp2:  { cyl: 8, stroke: 4, idleRpm: 2200,  redlineRpm: 9200,  gears: [0.32, 0.46, 0.60, 0.74, 0.88, 1.0],     lope: 0.06, rasp: 0.64, turbo: 0.00, ers: 0.00, exhaustHz: 255, vol: 0.90 },
-  hyper: { cyl: 6, stroke: 4, idleRpm: 2800,  redlineRpm: 9800,  gears: [0.27, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 1.0], lope: 0.04, rasp: 0.52, turbo: 0.50, ers: 0.70, exhaustHz: 245, vol: 0.88 },
-  tow_diesel: { cyl: 6, stroke: 4, idleRpm: 720, redlineRpm: 2800, gears: [0.22, 0.38, 0.56, 0.77, 1.0], lope: 0.24, rasp: 0.74, turbo: 0.44, ers: 0.00, exhaustHz: 110, vol: 0.94, diesel: true },
+  kart:  { cyl: 1, stroke: 2, idleRpm: 3200,  redlineRpm: 15200, gears: [1.0],                                   lope: 0.00, rasp: 0.72, turbo: 0.00, ers: 0.00, exhaustHz: 340, vol: 0.78, gearWhine: 0.06 },
+  f4:    { cyl: 4, stroke: 4, idleRpm: 2200,  redlineRpm: 7200,  gears: [0.36, 0.50, 0.64, 0.78, 0.90, 1.0],     lope: 0.04, rasp: 0.52, turbo: 0.00, ers: 0.00, exhaustHz: 230, vol: 0.80, gearWhine: 0.56 },
+  f2:    { cyl: 6, stroke: 4, idleRpm: 3400,  redlineRpm: 9200,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.03, rasp: 0.58, turbo: 0.45, ers: 0.00, exhaustHz: 265, vol: 0.86, gearWhine: 0.76 },
+  gp:    { cyl: 6, stroke: 4, idleRpm: 4200,  redlineRpm: 12800, gears: [0.28, 0.39, 0.50, 0.61, 0.72, 0.82, 0.91, 1.0], lope: 0.02, rasp: 0.50, turbo: 0.65, ers: 0.55, exhaustHz: 310, vol: 0.90, gearWhine: 0.90 },
+  nxt:   { cyl: 4, stroke: 4, idleRpm: 2600,  redlineRpm: 8200,  gears: [0.35, 0.49, 0.63, 0.77, 0.89, 1.0],     lope: 0.03, rasp: 0.55, turbo: 0.35, ers: 0.00, exhaustHz: 245, vol: 0.84, gearWhine: 0.74 },
+  indy:  { cyl: 6, stroke: 4, idleRpm: 3600,  redlineRpm: 12000, gears: [0.32, 0.46, 0.60, 0.74, 0.87, 1.0],     lope: 0.02, rasp: 0.56, turbo: 0.55, ers: 0.35, exhaustHz: 295, vol: 0.90, gearWhine: 0.80 },
+  late:  { cyl: 8, stroke: 4, idleRpm: 1100,  redlineRpm: 7200,  gears: [0.44, 0.64, 0.83, 1.0],                 lope: 0.28, rasp: 0.68, turbo: 0.00, ers: 0.00, exhaustHz: 155, vol: 0.94, gearWhine: 0.38 },
+  truck: { cyl: 8, stroke: 4, idleRpm: 1150,  redlineRpm: 7800,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.26, rasp: 0.70, turbo: 0.00, ers: 0.00, exhaustHz: 165, vol: 0.96, gearWhine: 0.40 },
+  cup:   { cyl: 8, stroke: 4, idleRpm: 1300,  redlineRpm: 9000,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.24, rasp: 0.74, turbo: 0.00, ers: 0.00, exhaustHz: 185, vol: 1.00, gearWhine: 0.46 },
+  gt4:   { cyl: 6, stroke: 4, idleRpm: 1400,  redlineRpm: 7800,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.08, rasp: 0.54, turbo: 0.20, ers: 0.00, exhaustHz: 190, vol: 0.84, gearWhine: 0.58 },
+  gt3:   { cyl: 8, stroke: 4, idleRpm: 1600,  redlineRpm: 8600,  gears: [0.33, 0.47, 0.61, 0.75, 0.88, 1.0],     lope: 0.14, rasp: 0.62, turbo: 0.00, ers: 0.00, exhaustHz: 215, vol: 0.90, gearWhine: 0.74 },
+  lmp2:  { cyl: 8, stroke: 4, idleRpm: 2200,  redlineRpm: 9200,  gears: [0.32, 0.46, 0.60, 0.74, 0.88, 1.0],     lope: 0.06, rasp: 0.64, turbo: 0.00, ers: 0.00, exhaustHz: 255, vol: 0.90, gearWhine: 0.86 },
+  hyper: { cyl: 6, stroke: 4, idleRpm: 2800,  redlineRpm: 9800,  gears: [0.27, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 1.0], lope: 0.04, rasp: 0.52, turbo: 0.50, ers: 0.70, exhaustHz: 245, vol: 0.88, gearWhine: 0.88 },
+  tow_diesel: { cyl: 6, stroke: 4, idleRpm: 720, redlineRpm: 2800, gears: [0.22, 0.38, 0.56, 0.77, 1.0], lope: 0.24, rasp: 0.74, turbo: 0.44, ers: 0.00, exhaustHz: 110, vol: 0.94, diesel: true, gearWhine: 0.08 },
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -41,6 +41,12 @@ export function createDrivetrain(tierId, vmaxMps = 65) {
     limiter: 0,
     firingHz: (prof.idleRpm / 60) * (prof.cyl / (prof.stroke === 2 ? 1 : 2)),
     running: 1,
+    speed: 0,
+    vNorm: 0,
+    thr: 0,
+    brk: 0,
+    shiftCount: 0,
+    lastShiftDir: 0,
   };
 }
 
@@ -70,6 +76,10 @@ export function stepDrivetrain(st, car, dt, opts = {}) {
     st.shiftCutT = 0;
     st.blipT = 0;
     st.firingHz = 0;
+    st.speed = 0;
+    st.vNorm = 0;
+    st.thr = 0;
+    st.brk = 0;
     return st;
   }
 
@@ -85,6 +95,10 @@ export function stepDrivetrain(st, car, dt, opts = {}) {
   }
 
   const vNorm = clamp(rawV / st.vmax, 0, 1.12);
+  st.speed = rawV;
+  st.vNorm = vNorm;
+  st.thr = thr;
+  st.brk = brk;
   const gTop = gears[st.gear - 1];
   const gLow = st.gear > 1 ? gears[st.gear - 2] : 0;
 
@@ -92,11 +106,15 @@ export function stepDrivetrain(st, car, dt, opts = {}) {
   if (nGears > 1 && st.shiftCool <= 0) {
     if (st.gear < nGears && vNorm > gTop * 0.935 && thr > 0.25) {
       st.gear += 1;
+      st.shiftCount += 1;
+      st.lastShiftDir = 1;
       st.shiftCool = 0.22;
       st.shiftCutT = 0.055;
       st.pop = 1.0;
     } else if (st.gear > 1 && vNorm < gLow * 0.78) {
       st.gear -= 1;
+      st.shiftCount += 1;
+      st.lastShiftDir = -1;
       st.shiftCool = 0.20;
       st.blipT = 0.11;
       if (brk > 0.15) st.pop = 0.65;

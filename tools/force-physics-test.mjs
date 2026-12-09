@@ -321,15 +321,21 @@ const baseSt = {
   for (let i = 0; i < 60; i++) step(R, 0.05, rng);
   deploySafetyCar(R);
   assert.ok(R.sc > 0 && R.scCar, 'Expected physical safety car to deploy');
-  let sawPitchOrRoll = false;
-  for (let i = 0; i < 360; i++) {
+  assert.equal(R.scPhase, 'DEPLOYING', 'Expected safety car to deploy from pits, not mid-track');
+  let sawPitchOrRoll = false, sawOnTrack = false;
+  for (let i = 0; i < 420; i++) {
     step(R, 0.05, rng);
     if (R.scCar) {
-      assert.ok(Math.abs(R.scCar.d) < R.G.hw + 1.0, `Safety car went off track on Suzuka: d=${R.scCar.d.toFixed(2)}`);
+      const inPitPhase = R.scPhase === 'DEPLOYING' || R.scPhase === 'STANDBY_IN_PITS' || R.scPhase === 'RETURNING_TO_PITS';
+      if (!inPitPhase) {
+        sawOnTrack = true;
+        assert.ok(Math.abs(R.scCar.d) < R.G.hw + 1.0, `Safety car went off track on Suzuka: d=${R.scCar.d.toFixed(2)}`);
+      }
       assert.ok(Math.abs(R.scCar.beta || 0) < 0.45, `Safety car spun on Suzuka: beta=${R.scCar.beta.toFixed(2)}`);
       if (Math.abs(R.scCar.pitch) > 0.001 || Math.abs(R.scCar.roll) > 0.001) sawPitchOrRoll = true;
     }
   }
+  assert.ok(sawOnTrack, 'Expected safety car to exit pits onto track');
   assert.ok(R.scCar && Number.isFinite(R.scCar.x) && Number.isFinite(R.scCar.v) && R.scCar.v > 5, 'Safety car should drive cleanly');
   assert.ok(sawPitchOrRoll, 'Safety car should have live 6-DOF pitch/roll');
   const train = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p);
@@ -700,24 +706,43 @@ const baseSt = {
   assert.ok(me.v > 1.0 || rammer.v < 18, `Active car must physically collide with retired kart on track, not noclip (me.v=${me.v.toFixed(2)}, rammer.v=${rammer.v.toFixed(2)})`);
   assert.ok(hitEvs.some(e => e.type === 'contact' || e.type === 'rub'), 'Collision with retired kart on track should emit contact/rub');
 
-  // After stopping and waiting >4s under green, marshals clear the retired kart behind the barrier
-  let cleared = false;
-  for (let i = 0; i < 200 && !cleared; i++) {
+  // After stopping, trackside marshals jog out and physically drag the retired kart behind the barrier (no SC / no truck)
+  assert.equal(R.incidentResponseMode, 'marshals', 'Kart series must use marshal incident response');
+  assert.equal(R.sc, 0, 'Kart series must never deploy Safety Car');
+  assert.equal(R.scCar, null, 'Kart series must have no Safety Car');
+  assert.equal(R.trucks.length, 0, 'Kart series must have no recovery trucks');
+  let cleared = false, maxStepMove = 0, prevX = me.x, prevY = me.y;
+  for (let i = 0; i < 600 && !cleared; i++) {
     const evs = step(R, 0.05, rng);
-    if (evs.some(e => e.type === 'truckClear' && e.c === me)) cleared = true;
+    if (me.rec === 'marshal_pull') {
+      const stepDist = Math.hypot(me.x - prevX, me.y - prevY);
+      if (stepDist > maxStepMove) maxStepMove = stepDist;
+    }
+    prevX = me.x; prevY = me.y;
+    if (evs.some(e => (e.type === 'marshalClear' || e.type === 'truckClear') && e.c === me)) cleared = true;
   }
-  assert.ok(cleared && me.rec === 'done' && Math.abs(me.d) > R.G.hw, `Expected retired kart cleared off track (cleared=${cleared}, rec=${me.rec}, d=${me.d.toFixed(2)})`);
+  assert.ok(cleared && me.rec === 'done' && Math.abs(me.d) > R.G.hw, `Expected retired kart cleared off track by marshals (cleared=${cleared}, rec=${me.rec}, d=${me.d.toFixed(2)})`);
+  assert.ok(maxStepMove > 0.01 && maxStepMove < 0.25, `Expected continuous marshal drag without teleporting (maxStepMove=${maxStepMove.toFixed(3)}m)`);
 
-  // Under Safety Car, a Mechanical DNF must dispatch a recovery truck and clear
-  R.scUsed = 0;
-  deploySafetyCar(R, []);
-  retire(R, follower, 'Mechanical', rng, []);
+  // Under Safety Car in a non-kart series, a Mechanical DNF must dispatch a recovery truck and clear
+  const f4Tier = TIERS.find(t => t.id === 'f4');
+  const Rf4 = newRace(f4Tier, TRACKS.monza, p, ai, rng);
+  Rf4.laps = 8;
+  grid(Rf4, rng);
+  Rf4.state = 'racing';
+  const f4Car = Rf4.cars[1];
+  f4Car.p = 0.05; f4Car.s = 0.05 * Rf4.G.L; f4Car.d = 0; f4Car.v = 0;
+  const psF4 = pose(Rf4.G, f4Car.s, 0);
+  f4Car.x = psF4.x; f4Car.y = psF4.y; f4Car.theta = psF4.a;
+  step(Rf4, 0.01, rng);
+  deploySafetyCar(Rf4, []);
+  retire(Rf4, f4Car, 'Mechanical', rng, []);
   let dispatched = false, scCleared = false;
-  for (let i = 0; i < 600 && !scCleared; i++) {
-    const evs = step(R, 0.05, rng);
-    if (evs.some(e => e.type === 'truckDispatch' && e.c === follower)) dispatched = true;
-    if (evs.some(e => e.type === 'truckClear' && e.c === follower)) scCleared = true;
+  for (let i = 0; i < 1200 && !scCleared; i++) {
+    const evs = step(Rf4, 0.05, rng);
+    if (evs.some(e => e.type === 'truckDispatch' && e.c === f4Car)) dispatched = true;
+    if (evs.some(e => e.type === 'truckClear' && e.c === f4Car)) scCleared = true;
   }
-  assert.ok(dispatched && scCleared && (follower.rec === 'towed' || follower.rec === 'done'), `Expected recovery truck dispatch & clear under SC (dispatched=${dispatched}, scCleared=${scCleared}, rec=${follower.rec})`);
+  assert.ok(dispatched && scCleared && (f4Car.rec === 'towed' || f4Car.rec === 'done'), `Expected recovery truck dispatch & clear under SC (dispatched=${dispatched}, scCleared=${scCleared}, rec=${f4Car.rec})`);
   console.log('22. Mechanical DNF pull-off, physical collision (no noclip), and truck/marshal clear: PASS');
 }

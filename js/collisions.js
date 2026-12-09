@@ -665,7 +665,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   }
 
   if (maxPen <= 0) {
-    return { hit: false, imp: 0, jn: 0, jt: 0, px: 0, py: 0, pen: 0, slot: null, slots: [] };
+    return { hit: false, imp: 0, jn: 0, jt: 0, px: 0, py: 0, pen: 0, slot: null, slots: [], bKind: null, relVn: 0, relVt: 0 };
   }
 
   // Identify struck CAR_SHAPES sub-shape slot(s) against the same wall/pit-wall limits
@@ -735,7 +735,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const vn = vxP * wnx + vyP * wny;
 
   if (vn >= 0) {
-    return { hit: true, imp: 0, jn: 0, jt: 0, px: hitX, py: hitY, nx: wnx, ny: wny, pen: maxPen, slot: struckRaw[0]?.slot || null, slots: [] };
+    return { hit: true, imp: 0, jn: 0, jt: 0, px: hitX, py: hitY, nx: wnx, ny: wny, pen: maxPen, slot: struckRaw[0]?.slot || null, slots: [], bKind: null, relVn: 0, relVt: 0 };
   }
 
   const BARRIER = {
@@ -796,6 +796,9 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     pen: maxPen,
     slot: slots[0]?.slot || null,
     slots,
+    bKind,
+    relVn: Math.abs(vn),
+    relVt: Math.abs(vt),
   };
 }
 

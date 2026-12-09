@@ -3,7 +3,7 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 
 export { evalPolicyMode, computePitRepairTime, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar };
@@ -36,6 +36,7 @@ function mkCar(o, me, id, st) {
     yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
     defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, interlockCool: 0, draftT: 0,
     intent: 'CLEAN_AIR', intentT: 0, reactT: 0,
+    scGapPref: 1, scSightSide: 1, scSightAmp: 0.30, scWeavePhase: 0, scWeaveFreq: 0.55, restartReactT: 0, _scFollowing: false, _scEmergencyBrake: false, scAhead: null, scAhead2: null,
     drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 },
     rivalId: o.rivalId || null, policy: null,
     x: 0, y: 0, theta: 0, vx: 0, vy: 0, omega: 0, segIdx: 0,
@@ -68,6 +69,8 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh,
     scCar: null, scSpec: buildSpec({ car: 'gt', vmax: 270 }),
+    incidentResponseMode: tier.incidentResponseMode || (tier.car === 'kart' ? 'marshals' : 'safety_car'), marshalPosts: [], scInCalled: false, scPickT: 0, scInT: 0,
+    scPaceV: Math.min(k * 0.48, 270 / 3.6 * 0.62), scDeltaV: Math.min(k * 0.56, Math.min(k * 0.48, 270 / 3.6 * 0.62) * 1.18),
     truckSpec: buildTruckSpec(), truckSeq: 0,
     telemetry: opts.telemetry ? createTelemetry(tier.car, veh) : null,
     wall: track.type === 'street' ? G.hw * 1.16 : track.type === 'oval' ? G.hw * 1.12 : track.type === 'kart' ? G.hw * 2.4 : G.hw * 2.8, trucks: [],
@@ -196,7 +199,17 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     c.adaptV = new Float32Array(ADAPT_BINS).fill(1.0);
     c.adaptD = new Float32Array(ADAPT_BINS).fill(0.0);
     c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (0.014 + c.st.noise * 0.4);
-    const day = rng(); if (day < .1) c.form *= .982; else if (day > .93) c.form *= 1.015; } // off weekends and hero weekends
+    const day = rng(); if (day < .1) c.form *= .982; else if (day > .93) c.form *= 1.015; // off weekends and hero weekends
+    // Persistent caution habits: following distance, sightline side and weave amplitude/rhythm
+    const agg = c.drv?.aggression ?? 0.55;
+    c.scGapPref = clamp(0.92 + (1 - agg) * 0.28 + (rng() - 0.5) * 0.24, 0.85, 1.35);
+    c.scSightSide = rng() < 0.5 ? -1 : 1;
+    c.scSightAmp = 0.22 + rng() * 0.22;
+    c.scWeavePhase = rng() * Math.PI * 2;
+    c.scWeaveFreq = 0.42 + rng() * 0.26;
+  }
+  if (R.incidentResponseMode === 'safety_car') { R.scPhase = 'STANDBY_IN_PITS'; initStandbySafetyCar(R); }
+  else initMarshalPosts(R);
   return R;
 }
 
@@ -267,8 +280,8 @@ function sub(R, h, rng, ev) {
   const act = R._act || (R._act = []);
   act.length = 0;
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
-  if (R.sc > 0 || R.scCar) scTick(R, act, h, ev);
-  if (R.sc > 0 || R.trucks.length > 0) trucksTick(R, h, rng, ev);
+  if (R.sc > 0 || R.scCar) scTick(R, act, h, ev, rng);
+  if (R.incidentResponseMode !== 'marshals' && (R.sc > 0 || R.trucks.length > 0)) trucksTick(R, h, rng, ev);
   for (let i = 0; i < act.length; i++) act[i].s = (((act[i].p % 1) + 1) % 1) * G.L;
 
   for (const c of R.cars) {
@@ -345,6 +358,7 @@ function sub(R, h, rng, ev) {
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
   resolve(R, act, rng, ev);
   stepDebris(R, act, h, rng, ev);
+  if (R.incidentResponseMode === 'marshals') marshalsTick(R, act, h, ev);
   if (R.telemetry) recordTelemetry(R, act);
 }
 
@@ -429,11 +443,12 @@ function tickTimers(c, h) {
   if (c.errCool > 0) c.errCool = Math.max(0, c.errCool - h);
   if (c.passSideT > 0) c.passSideT = Math.max(0, c.passSideT - h);
   if (c.brkHoldT > 0) c.brkHoldT = Math.max(0, c.brkHoldT - h);
+  if (c.restartReactT > 0) c.restartReactT = Math.max(0, c.restartReactT - h);
 }
 
 // A retired car: coasts or slides to rest, then waits for recovery.
 function stepRetired(R, c, h, ev) {
-  if (c.rec === 'towed') return;
+  if (c.rec === 'towed' || c.rec === 'marshal_pull') return;
   const G = R.G;
   if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
   if (c.v >= 0.05) {
@@ -465,11 +480,11 @@ function stepRetired(R, c, h, ev) {
         applySlotImpulseDamage(R, c, sw.slot, sw.jn, sw.jt, sw.px, sw.py, wRes.nx, wRes.ny, null, ev, sw.cornerIdx);
       }
       const imp = Math.min(1, wRes.imp / (R.veh.mass * 12));
-      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy });
+      ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, relV: wRes.relVn, scrapeV: wRes.relVt });
     }
-    if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
   }
-  if (c.rec === 'wait' && R.sc <= 0 && c.v < 0.05) {
+  if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
+  if (c.rec === 'wait' && R.sc <= 0 && c.v < 0.05 && R.incidentResponseMode !== 'marshals') {
     c.recT = (c.recT || 0) + h;
     if (c.recT > 4) { clearWreck(R, c); ev.push({ type: 'truckClear', c }); } // no safety car: marshals push it clear
   }
@@ -804,7 +819,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     const fatal = imp > 0.65 && rng() < clamp((imp - 0.65) / 0.35, 0, 1) ** 2 / R.dur;
     if (fatal && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
     if (fatal && !c.out) retire(R, c, 'Crash', rng, ev);
-    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy });
+    ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, relV: wRes.relVn, scrapeV: wRes.relVt });
   }
 
   // 3. Project (x, y) back to track coordinates
@@ -1144,7 +1159,9 @@ function shatterDebris(R, deb, c, ev) {
 export function stepDebris(R, act, h, rng, ev) {
   const list = R.debris;
   if (!list || list.length === 0) {
-    if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
+    if (R.localYellows && R.localYellows.length) {
+      for (let i = R.localYellows.length - 1; i >= 0; i--) if (R.localYellows[i].source !== 'marshal') R.localYellows.splice(i, 1);
+    }
     return;
   }
   const G = R.G;
@@ -1332,7 +1349,7 @@ export function stepDebris(R, act, h, rng, ev) {
 
   // 3. Local yellows & Safety Car cleanup threshold
   const yellows = R.localYellows || (R.localYellows = []);
-  yellows.length = 0;
+  for (let i = yellows.length - 1; i >= 0; i--) if (yellows[i].source !== 'marshal') yellows.splice(i, 1);
   let heavyOnLine = 0, heavyOnTrack = 0;
   for (let i = 0; i < list.length; i++) {
     const deb = list[i];
@@ -1348,7 +1365,7 @@ export function stepDebris(R, act, h, rng, ev) {
         if (list[i].settled) list.splice(i, 1);
       }
     }
-  } else if ((heavyOnLine >= 2 || heavyOnTrack >= 3) && !R.leaderDone && (R.scUsed || 0) < 2) {
+  } else if (R.incidentResponseMode !== 'marshals' && (heavyOnLine >= 2 || heavyOnTrack >= 3) && !R.leaderDone && (R.scUsed || 0) < 2) {
     const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
     if (lead && R.laps - lead.p >= 1.5) {
       deploySafetyCar(R, ev);
@@ -1451,12 +1468,12 @@ function resolve(R, act, rng, ev) {
         if (pt.slotB) applySlotImpulseDamage(R, y, pt.slotB, pt.jnAcc, pt.jtAcc, pt.x, pt.y, pt.nx, pt.ny, rng, ev, pt.cornerB);
       }
 
-      const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy };
+      const cPt = { px: res.px, py: res.py, nx: res.nx, ny: res.ny, rvx: y.vx - x.vx, rvy: y.vy - x.vy, relV: Math.abs(res.relVn || 0) };
       if (res.contactKind === 'wheelRub') {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.wheelRubCount++;
-          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, ...cPt });
+          ev.push({ type: 'wheelRub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, material: 'rubber', ...cPt });
         }
       } else if (res.contactKind === 'wheelInterlock' && res.launched) {
         if (x.interlockCool <= 0 && y.interlockCool <= 0) {
@@ -1467,14 +1484,14 @@ function resolve(R, act, rng, ev) {
             const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
             const sev = clamp(res.jn / (mass * 10), 0.25, 1);
             x.cool = y.cool = 6;
-            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
+            ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', material: 'car', ...cPt });
           }
         }
       } else if (res.jn < mass * 2.5) {
         if (x.rubCool <= 0 && y.rubCool <= 0) {
           x.rubCool = y.rubCool = 0.35;
           if (T) T.rubCount++;
-          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, ...cPt });
+          ev.push({ type: 'rub', a: x, b: y, s: x.s, d: (x.d + y.d) * 0.5, material: 'car', ...cPt });
         }
       } else if (x.cool <= 0 && y.cool <= 0) {
         const tier = res.jn > mass * 5.0 ? 'shunt' : 'shove';
@@ -1483,7 +1500,7 @@ function resolve(R, act, rng, ev) {
         x.damage = Math.min(0.14, x.damage + dmg * 0.7);
         y.damage = Math.min(0.14, y.damage + dmg);
         x.cool = y.cool = 6;
-        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', ...cPt });
+        ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', material: 'car', ...cPt });
         if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
           retire(R, y, 'Crash', rng, ev);
         } else if (sev > 0.5) {

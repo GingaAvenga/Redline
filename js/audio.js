@@ -1,6 +1,6 @@
 // Web Audio 3D spatial acoustic engine: engine voices, baked WAV banks, Doppler delay, reflections, and reverb.
 import { ENGINE_PROFILES, SPEED_OF_SOUND, createDrivetrain, stepDrivetrain, buildAcousticWorld, computeVirtualMic, solveCarAcoustics } from './acoustics.js';
-import { clamp, safeSet, WORKLET_CODE, createNoiseBuffer, createVenueIR, computeBankMix, setPannerPos } from './audio-dsp.js';
+import { clamp, safeSet, WORKLET_CODE, createNoiseBuffer, createVenueIR, computeBankMix, setPannerPos, createSoftLimiterCurve, computeTireMix, computeGearboxWhine } from './audio-dsp.js';
 import { createEventSfx } from './audio-sfx.js';
 
 export { computeBankMix };
@@ -8,7 +8,14 @@ export { computeBankMix };
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
+  let masterComp = null;
+  let softLimiter = null;
   let limiterComp = null;
+  let engineBus = null;
+  let tiresBus = null;
+  let impactsBus = null;
+  let reverbBus = null;
+  let ambientBus = null;
   let noiseBuf = null;
   let revBuses = null;
   let ambBed = null;
@@ -164,15 +171,48 @@ export function createAudioEngine() {
       masterGain = ctx.createGain();
       masterGain.gain.value = enabled ? volume : 0;
 
-      limiterComp = ctx.createDynamicsCompressor();
-      limiterComp.threshold.value = -8;
-      limiterComp.knee.value = 12;
-      limiterComp.ratio.value = 6;
-      limiterComp.attack.value = 0.003;
-      limiterComp.release.value = 0.15;
+      masterComp = ctx.createDynamicsCompressor();
+      masterComp.threshold.value = -12;
+      masterComp.knee.value = 18;
+      masterComp.ratio.value = 3.5;
+      masterComp.attack.value = 0.006;
+      masterComp.release.value = 0.16;
 
-      masterGain.connect(limiterComp);
-      limiterComp.connect(ctx.destination);
+      limiterComp = ctx.createDynamicsCompressor();
+      limiterComp.threshold.value = -2.5;
+      limiterComp.knee.value = 3;
+      limiterComp.ratio.value = 12;
+      limiterComp.attack.value = 0.001;
+      limiterComp.release.value = 0.08;
+
+      engineBus = ctx.createGain();
+      engineBus.gain.value = 1.0;
+      tiresBus = ctx.createGain();
+      tiresBus.gain.value = 0.85;
+      impactsBus = ctx.createGain();
+      impactsBus.gain.value = 0.95;
+      reverbBus = ctx.createGain();
+      reverbBus.gain.value = 1.0;
+      ambientBus = ctx.createGain();
+      ambientBus.gain.value = 1.0;
+
+      engineBus.connect(masterComp);
+      tiresBus.connect(masterComp);
+      impactsBus.connect(masterComp);
+      reverbBus.connect(masterComp);
+      ambientBus.connect(masterComp);
+
+      if (ctx.createWaveShaper) {
+        softLimiter = ctx.createWaveShaper();
+        softLimiter.curve = createSoftLimiterCurve(1024);
+        softLimiter.oversample = '2x';
+        masterComp.connect(softLimiter);
+        softLimiter.connect(limiterComp);
+      } else {
+        masterComp.connect(limiterComp);
+      }
+      limiterComp.connect(masterGain);
+      masterGain.connect(ctx.destination);
 
       noiseBuf = createNoiseBuffer(ctx, 2.0);
       revBuses = {
@@ -188,7 +228,7 @@ export function createAudioEngine() {
       revBuses.concrete.gain.gain.value = 0.78;
       for (const b of Object.values(revBuses)) {
         b.conv.connect(b.gain);
-        b.gain.connect(masterGain);
+        b.gain.connect(reverbBus);
       }
 
       // Subtle shared outdoor ambient bed (open-air breeze + distant grandstand/stadium crowd murmur)
@@ -202,7 +242,7 @@ export function createAudioEngine() {
       ambAirGain.gain.value = 0.018;
       ambAirSrc.connect(ambAirLp);
       ambAirLp.connect(ambAirGain);
-      ambAirGain.connect(masterGain);
+      ambAirGain.connect(ambientBus);
       ambAirSrc.start(0, 0.1);
 
       const ambCrowdSrc = ctx.createBufferSource();
@@ -216,7 +256,7 @@ export function createAudioEngine() {
       ambCrowdGain.gain.value = 0.005;
       ambCrowdSrc.connect(ambCrowdBp);
       ambCrowdBp.connect(ambCrowdGain);
-      ambCrowdGain.connect(masterGain);
+      ambCrowdGain.connect(ambientBus);
       ambCrowdSrc.start(0, 0.9);
       ambBed = { ambAirLp, ambAirGain, ambCrowdBp, ambCrowdGain };
 
@@ -375,52 +415,79 @@ export function createAudioEngine() {
         ? createWorkletSource(engineIn, prof)
         : createFallbackSource(engineIn, prof);
 
+    // Straight-cut gearbox whine layered onto the engine bus (follows output shaft speed + throttle load)
+    const gbOsc1 = ctx.createOscillator();
+    gbOsc1.type = 'triangle';
+    gbOsc1.frequency.value = 220;
+    const gbOsc2 = ctx.createOscillator();
+    gbOsc2.type = 'sawtooth';
+    gbOsc2.frequency.value = 440;
+    const gbOvertoneGain = ctx.createGain();
+    gbOvertoneGain.gain.value = 0;
+    const gbBp = ctx.createBiquadFilter();
+    gbBp.type = 'bandpass';
+    gbBp.frequency.value = 900;
+    gbBp.Q.value = 2.6;
+    const gbGain = ctx.createGain();
+    gbGain.gain.value = 0;
+    gbOsc1.connect(gbBp);
+    gbOsc2.connect(gbOvertoneGain);
+    gbOvertoneGain.connect(gbBp);
+    gbBp.connect(gbGain);
+    gbGain.connect(toneEq);
+    gbOsc1.start(0);
+    gbOsc2.start(0);
+
+    // Per-voice tire sub-bus (bypasses exhaust toneEq so tire scrub/squeal stay balanced underneath engine)
+    const tireBus = ctx.createGain();
+    tireBus.gain.value = 0.80;
+
     // Continuous tire scrub + surface rumble noise
     const tireSrc = ctx.createBufferSource();
     tireSrc.buffer = noiseBuf;
     tireSrc.loop = true;
     const tireBp = ctx.createBiquadFilter();
     tireBp.type = 'bandpass';
-    tireBp.frequency.value = 1050;
-    tireBp.Q.value = 1.8;
+    tireBp.frequency.value = 820;
+    tireBp.Q.value = 1.5;
     const tireGain = ctx.createGain();
     tireGain.gain.value = 0;
     tireSrc.connect(tireBp);
     tireBp.connect(tireGain);
-    tireGain.connect(dryMix);
+    tireGain.connect(tireBus);
     tireSrc.start(0, Math.random() * 1.5);
 
     // Resonant tire squeal layer (dual detuned FM-modulated oscillators, silent during mild grip)
     const squealOsc1 = ctx.createOscillator();
     squealOsc1.type = 'sawtooth';
-    squealOsc1.frequency.value = 920;
+    squealOsc1.frequency.value = 860;
     const squealOsc2 = ctx.createOscillator();
     squealOsc2.type = 'sawtooth';
-    squealOsc2.frequency.value = 935;
+    squealOsc2.frequency.value = 875;
     const squealMod = ctx.createOscillator();
     squealMod.type = 'sine';
-    squealMod.frequency.value = 28;
+    squealMod.frequency.value = 24;
     const squealModGain = ctx.createGain();
-    squealModGain.gain.value = 14;
+    squealModGain.gain.value = 10;
     squealMod.connect(squealModGain);
     squealModGain.connect(squealOsc1.frequency);
     squealModGain.connect(squealOsc2.frequency);
     // Audio-rate noise FM adds coarse asphalt/rubber grit so the squeal is rough instead of whistly
     const squealGritGain = ctx.createGain();
-    squealGritGain.gain.value = 110;
+    squealGritGain.gain.value = 70;
     tireSrc.connect(squealGritGain);
     squealGritGain.connect(squealOsc1.frequency);
     squealGritGain.connect(squealOsc2.frequency);
     const squealBp = ctx.createBiquadFilter();
     squealBp.type = 'bandpass';
-    squealBp.frequency.value = 960;
-    squealBp.Q.value = 2.0;
+    squealBp.frequency.value = 920;
+    squealBp.Q.value = 2.4;
     const squealGain = ctx.createGain();
     squealGain.gain.value = 0;
     squealOsc1.connect(squealBp);
     squealOsc2.connect(squealBp);
     squealBp.connect(squealGain);
-    squealGain.connect(dryMix);
+    squealGain.connect(tireBus);
     squealOsc1.start(0);
     squealOsc2.start(0);
     squealMod.start(0);
@@ -435,7 +502,7 @@ export function createAudioEngine() {
     rumbleGain.gain.value = 0;
     rumbleSrc.connect(rumbleLp);
     rumbleLp.connect(rumbleGain);
-    rumbleGain.connect(dryMix);
+    rumbleGain.connect(tireBus);
     rumbleSrc.start(0, Math.random() * 1.5);
 
     // Speed-synced rhythmic kerb rumble strip oscillator (rib-crossing thump)
@@ -450,7 +517,7 @@ export function createAudioEngine() {
     kerbGain.gain.value = 0;
     kerbOsc.connect(kerbLp);
     kerbLp.connect(kerbGain);
-    kerbGain.connect(dryMix);
+    kerbGain.connect(tireBus);
     kerbOsc.start(0);
 
     // Direct speed-of-sound path
@@ -466,10 +533,11 @@ export function createAudioEngine() {
     directPanner.rolloffFactor = 0;
 
     toneEq.connect(directDelay);
+    tireBus.connect(directDelay);
     directDelay.connect(directLpf);
     directLpf.connect(directGain);
     directGain.connect(directPanner);
-    directPanner.connect(masterGain);
+    directPanner.connect(engineBus);
 
     // 2 early wall reflection paths
     const reflSlots = [0, 1].map(() => {
@@ -487,7 +555,7 @@ export function createAudioEngine() {
       delay.connect(lpf);
       lpf.connect(gain);
       gain.connect(panner);
-      panner.connect(masterGain);
+      panner.connect(engineBus);
       return { delay, lpf, gain, panner, wallId: 0, curDelay: 0, azX: 0, azY: 0, fadingOut: false, fadeT: 0, pending: null };
     });
 
@@ -527,6 +595,12 @@ export function createAudioEngine() {
       squealGritGain,
       squealBp,
       squealGain,
+      gbOsc1,
+      gbOsc2,
+      gbOvertoneGain,
+      gbBp,
+      gbGain,
+      tireBus,
       rumbleSrc,
       rumbleLp,
       rumbleGain,
@@ -544,6 +618,7 @@ export function createAudioEngine() {
       curDelay: null,
       snapT: 0,
       lastPop: 0,
+      lastShiftCount: 0,
       acoustics: null,
     };
   }
@@ -595,7 +670,7 @@ export function createAudioEngine() {
     directDelay.connect(directLpf);
     directLpf.connect(directGain);
     directGain.connect(directPanner);
-    directPanner.connect(masterGain);
+    directPanner.connect(engineBus);
 
     const revOpen = ctx.createGain();
     const revForest = ctx.createGain();
@@ -648,7 +723,10 @@ export function createAudioEngine() {
       try {
         v.tireSrc.stop(); v.rumbleSrc.stop(); v.kerbOsc.stop();
         v.squealOsc1.stop(); v.squealOsc2.stop(); v.squealMod.stop();
+        v.gbOsc1.stop(); v.gbOsc2.stop();
         for (const eq of v.engineEq || []) eq.disconnect();
+        v.gbGain.disconnect();
+        v.tireBus.disconnect();
         v.dryMix.disconnect();
         v.directPanner.disconnect();
         for (const r of v.reflSlots) r.panner.disconnect();
@@ -711,7 +789,7 @@ export function createAudioEngine() {
     return true;
   }
 
-  const { onEvents } = createEventSfx(() => ({ enabled, ctx, masterGain, noiseBuf, revBuses, world, mic }));
+  const { onEvents } = createEventSfx(() => ({ enabled, ctx, masterGain, impactsBus, noiseBuf, revBuses, world, mic }));
 
   function update(R, tier, listenerPose, phase, lightT, effSpeed, rawDt) {
     mic = computeVirtualMic(listenerPose);
@@ -883,33 +961,74 @@ export function createAudioEngine() {
         }
         v.lastPop = dtState.pop;
 
-        // Tire scrub & surface rumble (keep active even when a retired car is being towed)
-        const slip = Math.max(car.frontSat || 0, car.rearSat || 0);
-        const lock = Array.isArray(car.wheelLock) && car.wheelLock.some(Boolean) ? 0.5 : 0;
-        const dragScrub = car.rec === 'towed' && (car.v || 0) > 2 ? clamp((car.v / 22) * 0.12, 0, 0.14) : 0;
-        const tireAmt = (car.v || 0) > 2 ? clamp((slip - 0.50) * 0.34 + lock * 0.20 + dragScrub, 0, 0.25) : 0;
-        safeSet(v.tireGain.gain, tireAmt, now, 0.04);
-        safeSet(v.tireBp.frequency, (880 + slip * 680) * (v.squealDetune || 1), now, 0.05);
+        // Straight-cut gearbox whine (driven by output-shaft speed + throttle load/coast modulation)
+        const gb = computeGearboxWhine(dtState, car.v || 0);
+        safeSet(v.gbOsc1.frequency, gb.freqHz * (v.pitchDetune || 1), now, 0.025);
+        safeSet(v.gbOsc2.frequency, gb.overtoneHz * (v.pitchDetune || 1), now, 0.025);
+        safeSet(v.gbOvertoneGain.gain, gb.gain > 0 ? gb.overtoneGain / Math.max(0.001, gb.gain) : 0, now, 0.03);
+        safeSet(v.gbBp.frequency, gb.filterHz * (v.pitchDetune || 1), now, 0.03);
+        safeSet(v.gbBp.Q, gb.filterQ, now, 0.03);
+        safeSet(v.gbGain.gain, gb.gain, now, 0.025);
 
-        // Two-stage tire squeal: quiet smooth sing near the limit (0.70-0.85), crossfading into aggressive gritty chatter at/over the limit (>0.85 or lockup)
-        const isKart = tier.id === 'kart';
-        const limitTest = clamp((slip - 0.70) / 0.16, 0, 1);
-        const overLimit = Math.max(clamp((slip - 0.85) / 0.15, 0, 1), lock > 0 ? 0.90 : 0);
-        const squealDrive = Math.max(limitTest * 0.25, overLimit);
-        const squealSpeed = clamp(((car.v || 0) - 4) / 22, 0, 1);
-        const sqWarble = 1 + Math.sin(now * 11.4 + ph * 1.7) * 0.025 + Math.sin(now * 23.1 + ph) * 0.015;
-        const squealAmt = (car.v || 0) > 4 && squealDrive > 0
-          ? (limitTest * (1 - overLimit * 0.6) * 0.075 + Math.pow(overLimit, 1.15) * 0.36) * squealSpeed * (0.84 + 0.16 * Math.sin(now * 17.2 + ph))
-          : 0;
-        const squealFreq = (760 + limitTest * 160 + overLimit * 460 + clamp((car.v || 0) / 80, 0, 1) * 110) * (v.squealDetune || 1) * sqWarble;
+        // Mechanical gear-shift transient (low-mid thump + crisp linkage click)
+        if (dtState.shiftCount !== v.lastShiftCount) {
+          v.lastShiftCount = dtState.shiftCount;
+          if (dtState.running && ac.dist < 160 && effSpeed < 5) {
+            const isUp = dtState.lastShiftDir >= 0;
+            const sVar = 0.92 + Math.random() * 0.16;
+            const clunkOsc = ctx.createOscillator();
+            clunkOsc.type = 'triangle';
+            clunkOsc.frequency.setValueAtTime((isUp ? 155 : 132) * sVar, now);
+            clunkOsc.frequency.exponentialRampToValueAtTime((isUp ? 58 : 52) * sVar, now + 0.052);
+            const clunkEnv = ctx.createGain();
+            clunkEnv.gain.setValueAtTime(0.0001, now);
+            clunkEnv.gain.exponentialRampToValueAtTime(isUp ? 0.20 : 0.17, now + 0.004);
+            clunkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.056);
+            clunkOsc.connect(clunkEnv);
+            clunkEnv.connect(v.toneEq);
+            clunkOsc.start(now);
+            clunkOsc.stop(now + 0.062);
+
+            if (noiseBuf) {
+              const clkSrc = ctx.createBufferSource();
+              clkSrc.buffer = noiseBuf;
+              const clkBp = ctx.createBiquadFilter();
+              clkBp.type = 'bandpass';
+              clkBp.frequency.value = (isUp ? 1240 : 1080) * sVar;
+              clkBp.Q.value = 3.0;
+              const clkEnv = ctx.createGain();
+              clkEnv.gain.setValueAtTime(0.0001, now);
+              clkEnv.gain.exponentialRampToValueAtTime(0.08, now + 0.002);
+              clkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
+              clkSrc.connect(clkBp);
+              clkBp.connect(clkEnv);
+              clkEnv.connect(v.toneEq);
+              clkSrc.start(now, Math.random() * 0.8, 0.032);
+              clkSrc.onended = () => { try { clunkEnv.disconnect(); clkBp.disconnect(); clkEnv.disconnect(); } catch { } };
+            } else {
+              clunkOsc.onended = () => { try { clunkEnv.disconnect(); } catch { } };
+            }
+          }
+        }
+
+        // Balanced tire scrub & two-stage squeal (capped underneath engine audio)
+        const slip = Math.max(car.frontSat || 0, car.rearSat || 0);
+        const lock = Array.isArray(car.wheelLock) && car.wheelLock.some(Boolean) ? 1 : 0;
+        const tm = computeTireMix(slip, lock, car.v || 0, car.rec === 'towed', tier.id === 'kart');
+        safeSet(v.tireGain.gain, tm.scrubGain, now, 0.04);
+        safeSet(v.tireBp.frequency, tm.scrubHz * (v.squealDetune || 1), now, 0.05);
+
+        const sqWarble = 1 + Math.sin(now * 11.4 + ph * 1.7) * 0.022 + Math.sin(now * 23.1 + ph) * 0.012;
+        const squealFreq = tm.squealHz * (v.squealDetune || 1) * sqWarble;
+        const squealGainMod = tm.squealGain * (0.86 + 0.14 * Math.sin(now * 17.2 + ph));
         safeSet(v.squealOsc1.frequency, squealFreq, now, 0.04);
         safeSet(v.squealOsc2.frequency, squealFreq * (v.squealRatio || 1.018), now, 0.04);
-        safeSet(v.squealBp.frequency, squealFreq * (1.02 + overLimit * 0.10), now, 0.04);
-        safeSet(v.squealBp.Q, 4.5 - overLimit * 3.35, now, 0.05);
-        safeSet(v.squealMod.frequency, (isKart ? 22 : 17) + overLimit * (isKart ? 38 : 28) + Math.sin(now * 4.3 + ph) * 5, now, 0.05);
-        safeSet(v.squealModGain.gain, 6 + overLimit * (isKart ? 72 : 52), now, 0.05);
-        safeSet(v.squealGritGain.gain, 25 + Math.pow(overLimit, 1.1) * 340, now, 0.05);
-        safeSet(v.squealGain.gain, squealAmt, now, 0.035);
+        safeSet(v.squealBp.frequency, squealFreq * (1.02 + tm.overLimit * 0.08), now, 0.04);
+        safeSet(v.squealBp.Q, tm.squealQ, now, 0.05);
+        safeSet(v.squealMod.frequency, tm.modHz + Math.sin(now * 4.3 + ph) * 4, now, 0.05);
+        safeSet(v.squealModGain.gain, tm.modDepth, now, 0.05);
+        safeSet(v.squealGritGain.gain, tm.gritDepth, now, 0.05);
+        safeSet(v.squealGain.gain, squealGainMod, now, 0.035);
 
         const kerbWheels = Array.isArray(car.wheelSurf) ? car.wheelSurf.filter(s => s === 'kerb').length : (car.surface === 'kerb' ? 2 : 0);
         const onRough = kerbWheels > 0 || car.surface === 'gravel' || car.surface === 'grass';
