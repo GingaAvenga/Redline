@@ -176,4 +176,41 @@ function makeFx(scale = 1) {
   console.log('PASS: 3. Car bow wave, slipstream suction, trailing vortices, and aero scaling');
 }
 
+// 4. Distance-interpolated emitTrail, crash impact clouds, unified dust wake, and 4096 pool recycling
+{
+  const { fx } = makeFx(1);
+  fx.setWind(0, 6.0);
+  const car = { id: 0, x: 0, y: 0, theta: 0, s: 0, d: 0, v: 45, z: 0 };
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 2.8, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [car], spills: [], debris: [] };
+  const stCap = fx.getVolStats();
+  assert.ok(stCap.maxVol >= 4096, `shared volumetric pool must hold >= 4096 instances (got ${stCap.maxVol})`);
+
+  // Distance-interpolated sub-stepping along a 2.0m fast-moving tire segment
+  fx.emitTrail(0, 0, 2.0, 0, 0, 0.35, 0, 0, 0.14, 0xf2f4f7, 5.5, 'tire', 0, { heat: 0.8, mass: 1.0, lifeSec: 5.5 });
+  assert.ok(fx.getVolStats().count >= 5, `emitTrail must spawn continuous overlapping micro-puffs (got ${fx.getVolStats().count})`);
+
+  // Crash impact radial cloud (4-8s lingering dust)
+  const beforeImp = fx.getVolStats().count;
+  fx.emitImpactCloud(-4.0, 0.2, 0, 1.2, 0xb8b2a6, 2.0, true);
+  const afterImp = fx.getVolStats().count;
+  assert.ok(afterImp - beforeImp >= 10, `emitImpactCloud must spawn radial multi-puff burst (got ${afterImp - beforeImp})`);
+  assert.ok(fx.getVolStats().life[beforeImp] >= 4.0 && fx.getVolStats().life[beforeImp] <= 8.5, 'impact cloud lifetime must be 4-8s');
+
+  // Verify dust particles in rear slipstream also respond to car wake
+  fx.update(R, 0.03);
+  const stW = fx.getVolStats();
+  let dustPulled = false;
+  for (let i = beforeImp; i < stW.count; i++) {
+    if (stW.kind[i] === 3 && stW.vx[i] > 1.5) dustPulled = true;
+  }
+  assert.ok(dustPulled, 'dust clouds must react to car aerodynamic wake just like tire smoke');
+
+  // Stress-fill past 4096 and confirm graceful O(1) recycling without overflow
+  for (let i = 0; i < stCap.maxVol + 40; i++) {
+    fx.emit(i * 0.01, 0, 0, 0, 0, 0.12, 0xf2f4f7, 5.0, 'tire', 0, { lifeSec: 5.0 });
+  }
+  assert.equal(fx.getVolStats().count, stCap.maxVol, 'pool must recycle gracefully at maxVol');
+  console.log('PASS: 4. emitTrail, emitImpactCloud, unified dust wake, and 4096 O(1) pool recycling');
+}
+
 console.log('smoke-physics-test: all assertions passed');
