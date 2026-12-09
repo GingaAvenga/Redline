@@ -188,13 +188,17 @@ export function createVenueIR(ctx, kind) {
     const alpha = kind === 'concrete' ? 0.55 : kind === 'forest' ? 0.16 : 0.28;
     const decay = kind === 'concrete' ? 3.2 : kind === 'forest' ? 4.4 : 5.2;
     const gain = kind === 'concrete' ? 0.42 : kind === 'forest' ? 0.24 : 0.18;
+    const preDelay = kind === 'concrete' ? 0.010 : 0.006;
+    const slaps = ch === 0 ? [0.024, 0.058, 0.104] : [0.031, 0.069, 0.118];
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      let env = Math.exp(-t * decay);
-      // Early discrete slap echoes for concrete canyons & stadium bowls
-      if (kind === 'concrete' && i > 0) {
-        if (Math.abs(t - 0.028) < 0.002 || Math.abs(t - 0.064) < 0.002 || Math.abs(t - 0.11) < 0.0025) {
-          env *= 2.2;
+      if (t < preDelay) { d[i] = 0; continue; }
+      const tr = t - preDelay;
+      let env = Math.exp(-tr * decay) * Math.min(1, tr / 0.005);
+      // Staggered stereo early slap echoes for concrete canyons & stadium bowls
+      if (kind === 'concrete') {
+        if (Math.abs(t - slaps[0]) < 0.002 || Math.abs(t - slaps[1]) < 0.002 || Math.abs(t - slaps[2]) < 0.0025) {
+          env *= 2.3;
         }
       }
       lp += alpha * (nextRand() - lp);
@@ -204,12 +208,13 @@ export function createVenueIR(ctx, kind) {
   return buf;
 }
 
-export function computeBankMix(zones, rpm, load, dtState = null) {
+export function computeBankMix(zones, rpm, load, dtState = null, tSec = NaN) {
   const n = Array.isArray(zones) ? zones.length : 0;
   if (!n) return [];
   const r = Math.max(200, Number.isFinite(rpm) ? rpm : zones[0].rpm || 2000);
   const l = clamp(Number.isFinite(load) ? load : 0, 0, 1);
-  const cut = dtState?.shiftCutT > 0 ? 0.16 : (dtState?.limiter > 0.5 && (r % 120) < 48 ? 0.45 : 1.0);
+  const limCut = dtState?.limiter > 0.5 && (Number.isFinite(tSec) ? (Math.floor(tSec * 20) % 2) === 0 : (r % 120) < 48);
+  const cut = dtState?.shiftCutT > 0 ? 0.16 : (limCut ? 0.36 : 1.0);
   const onBase = l <= 0 ? 0 : (l >= 1 ? 1 : Math.sin(l * Math.PI * 0.5)) * cut * 0.72;
   const offBase = l >= 1 ? 0 : (l <= 0 ? 1 : Math.cos(l * Math.PI * 0.5)) * cut * 0.52;
 

@@ -172,6 +172,14 @@ for (const t of Object.values(TRACKS)) {
   assert.ok(gMz.line[628] < -4.5 && gMz.line[646] > 4.5 && gMz.line[688] < -1.5,
     `Monza Parabolica must follow outside-apex-outside line, got [${gMz.line[628].toFixed(1)}, ${gMz.line[646].toFixed(1)}, ${gMz.line[688].toFixed(1)}]`);
   assert.ok(Number.isFinite(gMz.lineD1[100]) && Number.isFinite(gMz.signedK[100]), 'lineD1 and signedK must be finite');
+
+  // Tight hairpin racing-line arc-length curvature (Spa La Source, i=40)
+  const gSpa = geo(TRACKS.spa);
+  const rSpa = newRace(TIER.f2, TRACKS.spa, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st: playerStats(TIER.f2, {}), mode: 'normal', ballast: 1 }, [], () => 0.5);
+  assert.ok(gSpa.ks[40] > 0.08, `Spa La Source ks[40]=${gSpa.ks[40].toFixed(4)} should reflect true racing-line arc length (> 0.08)`);
+  assert.ok(rSpa.kLocal[40] > 0.11, `Spa La Source kLocal[40]=${rSpa.kLocal[40].toFixed(4)} should be > 0.11`);
+  assert.ok(rSpa.corridorSignedK[40] > 0.09, `Spa La Source corridorSignedK[40]=${rSpa.corridorSignedK[40].toFixed(4)} should be > 0.09`);
+  assert.ok(rSpa.inMax[40] < gSpa.hw, `Spa La Source inMax[40]=${rSpa.inMax[40].toFixed(2)}m should be < hw=${gSpa.hw}m`);
 }
 
 console.log('geometry-scale-test: all assertions passed');

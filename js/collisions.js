@@ -23,7 +23,7 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-export function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
   const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
   const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
@@ -241,6 +241,9 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
       const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
       const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
       const bWheel = sb.kind === 'wheel';
+      const rSum = (sa.hl + sb.hl) * halfL + (sa.hw + sb.hw) * halfW;
+      const dxP = sbx - sax, dyP = sby - say;
+      if (dxP * dxP + dyP * dyP > rSum * rSum) continue;
       const aTheta = (aWheel && sa.front) ? a.theta + (a.steerAngle || 0) : a.theta;
       const bTheta = (bWheel && sb.front) ? b.theta + (b.steerAngle || 0) : b.theta;
       const col = satOBB(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, sbx, sby, bTheta, sb.hl * halfL, sb.hw * halfW);

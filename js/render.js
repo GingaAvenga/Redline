@@ -223,11 +223,14 @@ export function makeView(cv) {
   let G = null, T = null, W = 1, H = 1, dpr = 1;
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
   let trackObj = null, trackGroup = null;
-  let pitTeamKey = '';
+  let pitTeamN = -1, lastStartLights = -1;
+  const pitTeamC1 = [], pitTeamC2 = [];
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
   let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
+  const ovLightEls = ovLights ? Array.from(ovLights.querySelectorAll('i')) : null;
   let fxT = 0;
+  let lastShExtent = 0, lastShNear = 0, lastShFar = 0, lastCamHalfW = 0, lastCamHalfH = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let focusGroupIds = [];
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
@@ -288,6 +291,34 @@ export function makeView(cv) {
   const _camUp = new THREE.Vector3();
   let listenerPose = null, audioDbg = null, showAcousticOverlay = false;
 
+  const _wOut = { x: 0, y: 0, z: 0 };
+  const _gwOut = { x: 0, y: 0, z: 0 };
+  const _bwOut = { x: 0, y: 0, z: 0 };
+  const _awOut = { x: 0, y: 0, z: 0 };
+  const _wqOut = { x: 0, y: 0, a: 0 };
+  const _gwqOut = { x: 0, y: 0, a: 0 };
+  const _sqOut = { x: 0, y: 0, a: 0, s: 0, d: 0 };
+  const _tqOut = { x: 0, y: 0, a: 0 };
+  const _keptX = new Float64Array(5), _keptZ = new Float64Array(5);
+  const _rigState = {
+    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, cornerDmg: null, slotDmg: null,
+    drsOpen: false, frontAeroLoss: 0, rearAeroLoss: 0, damage: 0, fire: 0, braking: false,
+  };
+  const _scRigState = { steer: 0, v: 0 };
+  const _lx = new Float64Array(4), _ly = new Float64Array(4);
+  const _wheelFxOut = { slipT: 0, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
+  const _camStep = { targetX: 0, targetZ: 0, halfW: 0, halfH: 0, carL: 0, useDotAssist: false };
+  const _trackUpd = { mode: 'iso', targetX: 0, targetZ: 0, halfH: 0 };
+  const _listenerObj = {
+    camX: 0, camY: 0, camZ: 0, targetX: 0, targetY: 0, targetZ: 0,
+    fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0, ux: 0, uy: 0, uz: 0,
+    mode: 'iso', zoom: 1, focusCarId: 0,
+  };
+  const _hudState = {
+    G: null, W: 1, H: 1, dpr: 1, cx0: 0, cy0: 0, scale: 1, cam: null,
+    camMode: 'iso', elevation: ELEVATION, showAcousticOverlay: false, audioDbg: null, flashT: 0,
+  };
+
   function surfaceYAt(s, d = 0) {
     return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
   }
@@ -297,14 +328,31 @@ export function makeView(cv) {
   function bankAt(s) {
     return trackObj && trackObj.bankAt ? trackObj.bankAt(s) : 0;
   }
+  function toWorldInto(x, y, s, d, out) {
+    out.x = (x - cx0) * scale;
+    out.y = surfaceYAt(s, d);
+    out.z = (y - cy0) * scale;
+    return out;
+  }
   function toWorld(x, y, s = 0, d = 0) {
     return { x: (x - cx0) * scale, y: surfaceYAt(s, d), z: (y - cy0) * scale };
   }
   function P(s, d = 0) {
     if (!G) return { x: 0, y: 0, z: 0.06, a: 0 };
     const q = pose(G, s, d);
-    const w = toWorld(q.x, q.y, s, d);
+    const w = toWorldInto(q.x, q.y, s, d, _wOut);
     return { x: w.x, y: w.z, z: w.y, a: q.a };
+  }
+  function carWorldPoseInto(c, out) {
+    if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
+      out.x = c.x; out.y = c.y; out.a = c.theta;
+      return out;
+    }
+    const q = (c.pitT > 0 && G && G.pit)
+      ? pose(G, G.pit.stalls[c.id % 10], G.pit.boxD ?? G.pit.laneD)
+      : (G ? pose(G, c.s, c.d) : null);
+    out.x = q ? q.x : 0; out.y = q ? q.y : 0; out.a = q ? q.a : 0;
+    return out;
   }
   function carWorldPose(c) {
     if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
@@ -326,7 +374,13 @@ export function makeView(cv) {
     toWorld,
     carWorldPose,
     projectTo2D,
-    getState: () => ({ G, W, H, dpr, cx0, cy0, scale, cam, camMode, elevation: ELEVATION, showAcousticOverlay, audioDbg, flashT: fxSys.getFlash() }),
+    getState: () => {
+      _hudState.G = G; _hudState.W = W; _hudState.H = H; _hudState.dpr = dpr;
+      _hudState.cx0 = cx0; _hudState.cy0 = cy0; _hudState.scale = scale; _hudState.cam = cam;
+      _hudState.camMode = camMode; _hudState.showAcousticOverlay = showAcousticOverlay;
+      _hudState.audioDbg = audioDbg; _hudState.flashT = fxSys.getFlash();
+      return _hudState;
+    },
   });
 
   function maxZoom() {
@@ -460,11 +514,12 @@ export function makeView(cv) {
     for (const entry of carMeshes.values()) {
       scene.remove(entry.mesh);
       disposeObject(entry.mesh);
-      if (entry.shadow) { scene.remove(entry.shadow); entry.shadow.material?.dispose(); }
+      if (entry.shadow) scene.remove(entry.shadow);
+      if (entry.shadowFadeMat) entry.shadowFadeMat.dispose();
     }
     carMeshes.clear();
     if (scMesh) { scene.remove(scMesh); disposeObject(scMesh); scMesh = null; scBeacon = null; scFrontWheels = []; scBrakeLights = null; scUpdateRig = null; }
-    if (scShadow) { scene.remove(scShadow); scShadow.material?.dispose(); scShadow = null; }
+    if (scShadow) { scene.remove(scShadow); scShadow = null; }
     for (const tm of truckMeshes) {
       scene.remove(tm.mesh); disposeObject(tm.mesh);
       if (tm.cable) { scene.remove(tm.cable); tm.cable.geometry.dispose(); tm.cable.material.dispose(); }
@@ -490,7 +545,8 @@ export function makeView(cv) {
       trackGroup = null;
       trackObj = null;
     }
-    pitTeamKey = '';
+    pitTeamN = -1;
+    lastStartLights = -1;
     clearCars();
     fxSys.reset();
 
@@ -513,6 +569,8 @@ export function makeView(cv) {
     sun.intensity = isMed ? 3.6 : 3.4;
     hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
     shadowExtent = 0;
+    lastShExtent = 0; lastShNear = 0; lastShFar = 0;
+    lastCamHalfW = 0; lastCamHalfH = 0;
 
     trackObj = buildTrackScene(G, T, (x, y) => ({ x: (x - cx0) * scale, y: 0, z: (y - cy0) * scale }), scale);
     trackGroup = trackObj.group || trackObj;
@@ -523,6 +581,7 @@ export function makeView(cv) {
   function layout() {
     if (!G) return;
     focusInit = false; lookDirInit = false;
+    lastCamHalfW = 0; lastCamHalfH = 0;
     const fig = cv.parentElement || cv;
     W = Math.max(1, fig.clientWidth);
     H = Math.max(1, fig.clientHeight);
@@ -556,24 +615,27 @@ export function makeView(cv) {
     shadowExtent = sh.extent;
     sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
     sun.position.set(sh.snapX + sunDir.x * sh.sunDist, sh.snapY + sunDir.y * sh.sunDist, sh.snapZ + sunDir.z * sh.sunDist);
-    sun.shadow.camera.left = -sh.extent;
-    sun.shadow.camera.right = sh.extent;
-    sun.shadow.camera.top = sh.extent;
-    sun.shadow.camera.bottom = -sh.extent;
-    sun.shadow.camera.near = sh.near;
-    sun.shadow.camera.far = sh.far;
     sun.shadow.bias = sh.bias;
     sun.shadow.normalBias = sh.normalBias;
     sun.shadow.radius = sh.radius;
-    sun.shadow.camera.updateProjectionMatrix();
+    if (sh.extent !== lastShExtent || sh.near !== lastShNear || sh.far !== lastShFar) {
+      sun.shadow.camera.left = -sh.extent;
+      sun.shadow.camera.right = sh.extent;
+      sun.shadow.camera.top = sh.extent;
+      sun.shadow.camera.bottom = -sh.extent;
+      sun.shadow.camera.near = sh.near;
+      sun.shadow.camera.far = sh.far;
+      sun.shadow.camera.updateProjectionMatrix();
+      lastShExtent = sh.extent; lastShNear = sh.near; lastShFar = sh.far;
+    }
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
   }
 
   function updateCameraAndShadows(R, tgt, dt) {
     if (cam.follow && tgt && G) {
-      const wq = carWorldPose(tgt);
-      const w = toWorld(wq.x, wq.y, tgt.s, tgt.d);
+      const wq = carWorldPoseInto(tgt, _wqOut);
+      const w = toWorldInto(wq.x, wq.y, tgt.s, tgt.d, _wOut);
       const spdFrac = Math.min(1, (tgt.v || 0) / Math.max(1, R.k || 50));
       if (!manualZoom) {
         targetZoom = clampZoom(wantFollowZoom() * (1.08 - 0.20 * spdFrac));
@@ -617,23 +679,24 @@ export function makeView(cv) {
         const maxDx = visHalfW * 1.25;
         const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(ELEVATION));
         // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
-        const kept = [w];
+        _keptX[0] = w.x; _keptZ[0] = w.z;
+        let keptN = 1;
         let minX = w.x, maxX = w.x, minZ = w.z, maxZ = w.z;
         for (const id of focusGroupIds) {
           const gc = R.cars[id];
           if (!gc || gc === tgt || gc.out || gc.done) continue;
-          const gwq = carWorldPose(gc);
-          const gw = toWorld(gwq.x, gwq.y, gc.s, gc.d);
+          const gwq = carWorldPoseInto(gc, _gwqOut);
+          const gw = toWorldInto(gwq.x, gwq.y, gc.s, gc.d, _gwOut);
           const nMinX = Math.min(minX, gw.x), nMaxX = Math.max(maxX, gw.x);
           const nMinZ = Math.min(minZ, gw.z), nMaxZ = Math.max(maxZ, gw.z);
           if (manualZoom && ((nMaxX - nMinX) > maxDx || (nMaxZ - nMinZ) > maxDz)) continue;
-          kept.push(gw);
+          _keptX[keptN] = gw.x; _keptZ[keptN] = gw.z; keptN++;
           minX = nMinX; maxX = nMaxX; minZ = nMinZ; maxZ = nMaxZ;
         }
-        if (kept.length > 1) {
+        if (keptN > 1) {
           let sumX = 0, sumZ = 0;
-          for (const p of kept) { sumX += p.x; sumZ += p.z; }
-          const midX = sumX / kept.length, midZ = sumZ / kept.length;
+          for (let ki = 0; ki < keptN; ki++) { sumX += _keptX[ki]; sumZ += _keptZ[ki]; }
+          const midX = sumX / keptN, midZ = sumZ / keptN;
           if (!manualZoom) {
             const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
             const spanX = (maxX - minX) + margin;
@@ -698,8 +761,8 @@ export function makeView(cv) {
       perspCamera.aspect = aspect;
       perspCamera.updateProjectionMatrix();
       const gTgt = tgt || (R && R.cars[0]);
-      const gwq = gTgt ? carWorldPose(gTgt) : pose(G, 0, 0);
-      const gw = toWorld(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0);
+      const gwq = gTgt ? carWorldPoseInto(gTgt, _wqOut) : pose(G, 0, 0);
+      const gw = toWorldInto(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0, _wOut);
       const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
       const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
       const sideX = -dirZ, sideZ = dirX;
@@ -715,9 +778,12 @@ export function makeView(cv) {
     } else {
       scene.fog = null;
       activeCamera = camera;
-      camera.left = -halfW; camera.right = halfW;
-      camera.top = halfH; camera.bottom = -halfH;
-      camera.updateProjectionMatrix();
+      if (halfW !== lastCamHalfW || halfH !== lastCamHalfH) {
+        camera.left = -halfW; camera.right = halfW;
+        camera.top = halfH; camera.bottom = -halfH;
+        camera.updateProjectionMatrix();
+        lastCamHalfW = halfW; lastCamHalfH = halfH;
+      }
       if (camMode === 'top') {
         camera.up.set(0, 0, -1);
         camera.position.set(targetX, CAM_DIST, targetZ);
@@ -736,28 +802,29 @@ export function makeView(cv) {
       _camRight.crossVectors(_camFwd, _camUp).normalize();
       const invS = 1 / scale;
       const gTgt = tgt || (R && R.cars[0]);
-      const tWorldX = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).x) : (cx0 + targetX * invS);
-      const tWorldY = camMode === 'ground' && gTgt ? (carWorldPose(gTgt).y) : (cy0 + targetZ * invS);
-      listenerPose = {
-        camX: cx0 + activeCamera.position.x * invS,
-        camY: cy0 + activeCamera.position.z * invS,
-        camZ: activeCamera.position.y * invS,
-        targetX: tWorldX,
-        targetY: tWorldY,
-        targetZ: 0,
-        fx: _camFwd.x, fy: _camFwd.z, fz: _camFwd.y,
-        rx: _camRight.x, ry: _camRight.z, rz: _camRight.y,
-        ux: _camUp.x, uy: _camUp.z, uz: _camUp.y,
-        mode: camMode,
-        zoom: cam.zoom,
-        focusCarId: gTgt ? gTgt.id : 0,
-      };
+      const gPose = camMode === 'ground' && gTgt ? carWorldPoseInto(gTgt, _wqOut) : null;
+      _listenerObj.camX = cx0 + activeCamera.position.x * invS;
+      _listenerObj.camY = cy0 + activeCamera.position.z * invS;
+      _listenerObj.camZ = activeCamera.position.y * invS;
+      _listenerObj.targetX = gPose ? gPose.x : (cx0 + targetX * invS);
+      _listenerObj.targetY = gPose ? gPose.y : (cy0 + targetZ * invS);
+      _listenerObj.targetZ = 0;
+      _listenerObj.fx = _camFwd.x; _listenerObj.fy = _camFwd.z; _listenerObj.fz = _camFwd.y;
+      _listenerObj.rx = _camRight.x; _listenerObj.ry = _camRight.z; _listenerObj.rz = _camRight.y;
+      _listenerObj.ux = _camUp.x; _listenerObj.uy = _camUp.z; _listenerObj.uz = _camUp.y;
+      _listenerObj.mode = camMode;
+      _listenerObj.zoom = cam.zoom;
+      _listenerObj.focusCarId = gTgt ? gTgt.id : 0;
+      listenerPose = _listenerObj;
     }
 
     // Projected screen length of a car to decide overview dot assist
     const carScreenPx = carL * (H / (halfH * 2));
     const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
-    return { targetX, targetZ, halfW, halfH, carL, useDotAssist };
+    _camStep.targetX = targetX; _camStep.targetZ = targetZ;
+    _camStep.halfW = halfW; _camStep.halfH = halfH;
+    _camStep.carL = carL; _camStep.useDotAssist = useDotAssist;
+    return _camStep;
   }
 
   function syncVehicles(R, kind, carL, useDotAssist, dt) {
@@ -771,7 +838,7 @@ export function makeView(cv) {
         if (!entry) {
           const built = buildCarMesh(kind, carL, c.c1, c.c2, { num: c.num });
           const mesh = built.group || built;
-          const sh = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          const sh = new THREE.Mesh(shadowGeo, shadowMat);
           // Contact shadow sits slightly above asphalt (never buried underneath!)
           sh.userData.shared = true;
           const shadowBaseScale = Math.max(0.18, carL * 0.96);
@@ -784,6 +851,7 @@ export function makeView(cv) {
           entry = {
             mesh,
             shadow: sh,
+            shadowFadeMat: null,
             shadowBaseScale,
             shadowWidthRatio,
             mat1: built.mat1,
@@ -805,8 +873,8 @@ export function makeView(cv) {
         if (entry.c2 !== c.c2 && entry.mat2) { entry.mat2.color.set(c.c2); entry.c2 = c.c2; }
         if (entry.num !== c.num && entry.setNumber) { entry.setNumber(c.num); entry.num = c.num; }
 
-        const wq = carWorldPose(c);
-        const w = toWorld(wq.x, wq.y, c.s, c.d);
+        const wq = carWorldPoseInto(c, _wqOut);
+        const w = toWorldInto(wq.x, wq.y, c.s, c.d, _wOut);
         let ang = wq.a;
         if (c.pitT <= 0 && !Number.isFinite(c.theta)) {
           const ra = pose(G, c.s - R.L * 0.35, c.d);
@@ -844,7 +912,13 @@ export function makeView(cv) {
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
-          entry.shadow.material.opacity = airFade;
+          if (airFade < 0.999) {
+            if (!entry.shadowFadeMat) entry.shadowFadeMat = shadowMat.clone();
+            entry.shadowFadeMat.opacity = airFade;
+            entry.shadow.material = entry.shadowFadeMat;
+          } else if (entry.shadow.material !== shadowMat) {
+            entry.shadow.material = shadowMat;
+          }
         }
 
         // Live rig animation (steering, wheel spin, suspension, DRS/AA flap, wing damage)
@@ -855,21 +929,20 @@ export function makeView(cv) {
             kind === 'gp' && !!R.feat?.aa && R.sc <= 0 && c.pitT <= 0 && !c.out && !c.braking &&
             G.cn[sIdx] < 0.08 && (c.v || 0) > 45
           );
-          entry.updateRig({
-            steer: c.in?.str || 0,
-            v: c.v || 0,
-            comp: c.comp,
-            wheelLock: c.wheelLock,
-            wheelSpin: c.wheelSpin,
-            cornerDmg: c.cornerDmg,
-            slotDmg: c.slotDmg,
-            drsOpen,
-            frontAeroLoss: c.frontAeroLoss || 0,
-            rearAeroLoss: c.rearAeroLoss || 0,
-            damage: c.damage || 0,
-            fire: c.fire || 0,
-            braking: !!(c.braking && c.pitT <= 0 && !c.out),
-          }, dt, scale, R.L || 4.8);
+          _rigState.steer = c.in?.str || 0;
+          _rigState.v = c.v || 0;
+          _rigState.comp = c.comp;
+          _rigState.wheelLock = c.wheelLock;
+          _rigState.wheelSpin = c.wheelSpin;
+          _rigState.cornerDmg = c.cornerDmg;
+          _rigState.slotDmg = c.slotDmg;
+          _rigState.drsOpen = drsOpen;
+          _rigState.frontAeroLoss = c.frontAeroLoss || 0;
+          _rigState.rearAeroLoss = c.rearAeroLoss || 0;
+          _rigState.damage = c.damage || 0;
+          _rigState.fire = c.fire || 0;
+          _rigState.braking = !!(c.braking && c.pitT <= 0 && !c.out);
+          entry.updateRig(_rigState, dt, scale, R.L || 4.8);
         } else {
           const steerRad = -(c.in?.str || 0) * 0.42;
           for (const fw of entry.frontWheels) fw.rotation.y = steerRad;
@@ -894,7 +967,8 @@ export function makeView(cv) {
           const lf = R.veh ? R.veh.lf : R.L * 0.30;
           const lr = R.veh ? R.veh.lr : R.L * 0.30;
           const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
-          const lx = [lf, lf, -lr, -lr], ly = [halfT, -halfT, halfT, -halfT];
+          _lx[0] = lf; _lx[1] = lf; _lx[2] = -lr; _lx[3] = -lr;
+          _ly[0] = halfT; _ly[1] = -halfT; _ly[2] = halfT; _ly[3] = -halfT;
           const mass = R.veh ? R.veh.mass : 800;
           const fzNom = mass * 9.81 * 0.25;
           const markW = Math.max(0.24, carW * 0.17);
@@ -905,11 +979,11 @@ export function makeView(cv) {
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
-            const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt);
+            const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt, _wheelFxOut);
             entry.wheelSlipT[i] = fx.slipT;
             if (!fx.mark && fx.smokeRate <= 0) continue;
-            const wx = wq.x + cosA * lx[i] - sinA * ly[i];
-            const wy = wq.y + sinA * lx[i] + cosA * ly[i];
+            const wx = wq.x + cosA * _lx[i] - sinA * _ly[i];
+            const wy = wq.y + sinA * _lx[i] + cosA * _ly[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
@@ -934,13 +1008,14 @@ export function makeView(cv) {
           for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
         }
         if (entry.wheels && c.cornerDmg) {
-          const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          let cosA = 0, sinA = 0, trigInit = false;
           for (let wi = 0; wi < entry.wheels.length; wi++) {
             const det = !!c.cornerDmg[wi]?.detached;
             if (!entry.updateRig || c.cornerDmg[wi]?.tethered === false) {
               entry.wheels[wi].visible = !det;
             }
             if (det && c.v > 3 && chance(45)) {
+              if (!trigInit) { cosA = Math.cos(ang); sinA = Math.sin(ang); trigInit = true; }
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
               const sx = wq.x + cosA * lx - sinA * ly;
@@ -967,7 +1042,7 @@ export function makeView(cv) {
           scUpdateRig = sb.updateRig || null;
           scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
-          scShadow = new THREE.Mesh(shadowGeo, shadowMat.clone());
+          scShadow = new THREE.Mesh(shadowGeo, shadowMat);
           scShadow.userData.shared = true;
           scShadowBaseScale = Math.max(0.18, carL * 1.05 * 0.92);
           scShadow.scale.setScalar(scShadowBaseScale);
@@ -975,23 +1050,30 @@ export function makeView(cv) {
           scene.add(scShadow);
         }
         const sc = R.scCar;
-        const sq = sc ? { x: sc.x, y: sc.y, a: sc.theta, s: sc.s, d: sc.d } : { ...pose(G, R.scLead.s + R.L * 2.2, R.scLead.d), s: R.scLead.s + R.L * 2.2, d: R.scLead.d };
-        const sw = toWorld(sq.x, sq.y, sq.s, sq.d);
-        const eA = elevAt(sq.s + R.L * 0.5), eB = elevAt(sq.s - R.L * 0.5);
+        if (sc) {
+          _sqOut.x = sc.x; _sqOut.y = sc.y; _sqOut.a = sc.theta; _sqOut.s = sc.s; _sqOut.d = sc.d;
+        } else {
+          const scS = R.scLead.s + R.L * 2.2, scP = pose(G, scS, R.scLead.d);
+          _sqOut.x = scP.x; _sqOut.y = scP.y; _sqOut.a = scP.a; _sqOut.s = scS; _sqOut.d = R.scLead.d;
+        }
+        const sw = toWorldInto(_sqOut.x, _sqOut.y, _sqOut.s, _sqOut.d, _wOut);
+        const eA = elevAt(_sqOut.s + R.L * 0.5), eB = elevAt(_sqOut.s - R.L * 0.5);
         const scPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (sc ? sc.pitch || 0 : 0);
-        const scRoll = G.pitSide * bankAt(sq.s) - (sc ? sc.roll || 0 : 0);
+        const scRoll = G.pitSide * bankAt(_sqOut.s) - (sc ? sc.roll || 0 : 0);
         const scZ = sc ? (sc.z || 0) * scale : 0;
         scMesh.position.set(sw.x, sw.y + 0.007 + scZ, sw.z);
-        scMesh.rotation.set(scRoll, -sq.a, scPitch);
+        scMesh.rotation.set(scRoll, -_sqOut.a, scPitch);
         scMesh.visible = !useDotAssist;
         if (scShadow) {
           scShadow.visible = !useDotAssist;
           scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.004, sw.z + SUN.dy * scZ * 0.65);
           scShadow.renderOrder = 17;
-          scShadow.rotation.set(G.pitSide * bankAt(sq.s), -sq.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
+          scShadow.rotation.set(G.pitSide * bankAt(_sqOut.s), -_sqOut.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
         }
         if (scUpdateRig) {
-          scUpdateRig({ steer: sc ? (sc.in?.str || 0) : 0, v: sc ? (sc.v || 0) : 0 }, dt, scale, (R.L || 4.8) * 1.05);
+          _scRigState.steer = sc ? (sc.in?.str || 0) : 0;
+          _scRigState.v = sc ? (sc.v || 0) : 0;
+          scUpdateRig(_scRigState, dt, scale, (R.L || 4.8) * 1.05);
         } else {
           const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;
           for (const fw of scFrontWheels) fw.rotation.y = scSteer;
@@ -1030,10 +1112,15 @@ export function makeView(cv) {
         const tm = truckMeshes[i];
         if (i < trucks.length) {
           const tr = trucks[i];
-          const tq = (Number.isFinite(tr.x) && Number.isFinite(tr.y))
-            ? { x: tr.x, y: tr.y, a: tr.theta ?? pose(G, tr.s, tr.d).a }
-            : pose(G, tr.s, tr.d);
-          const tw = toWorld(tq.x, tq.y, tr.s, tr.d);
+          let tq;
+          if (Number.isFinite(tr.x) && Number.isFinite(tr.y)) {
+            _tqOut.x = tr.x; _tqOut.y = tr.y;
+            _tqOut.a = tr.theta ?? pose(G, tr.s, tr.d).a;
+            tq = _tqOut;
+          } else {
+            tq = pose(G, tr.s, tr.d);
+          }
+          const tw = toWorldInto(tq.x, tq.y, tr.s, tr.d, _wOut);
           const eA = elevAt(tr.s + R.L * 0.5), eB = elevAt(tr.s - R.L * 0.5);
           const trPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (tr.pitch || 0);
           const trRoll = G.pitSide * bankAt(tr.s) - (tr.roll || 0);
@@ -1052,8 +1139,8 @@ export function makeView(cv) {
             const byM = Number.isFinite(tr.boomY) ? tr.boomY : tq.y - Math.sin(tq.a) * (R.L * 0.58);
             const axM = Number.isFinite(tr.attachX) ? tr.attachX : (tgtCar ? tgtCar.x + Math.cos(tgtCar.theta || 0) * (R.L * 0.44) : bxM);
             const ayM = Number.isFinite(tr.attachY) ? tr.attachY : (tgtCar ? tgtCar.y + Math.sin(tgtCar.theta || 0) * (R.L * 0.44) : byM);
-            const bw = toWorld(bxM, byM, tr.s, tr.d);
-            const aw = toWorld(axM, ayM, tgtCar ? tgtCar.s : tr.s, tgtCar ? tgtCar.d : tr.d);
+            const bw = toWorldInto(bxM, byM, tr.s, tr.d, _bwOut);
+            const aw = toWorldInto(axM, ayM, tgtCar ? tgtCar.s : tr.s, tgtCar ? tgtCar.d : tr.d, _awOut);
             const y0 = bw.y + carL * 0.17;
             const y1 = aw.y + carL * 0.10;
             const groundMin = Math.min(bw.y, aw.y) + 0.025;
@@ -1092,23 +1179,41 @@ export function makeView(cv) {
     if (R?.L) lastCarL = R.L;
     fxSys.tickShakeFlash(dt, calm);
 
-    if (trackObj && trackObj.update) trackObj.update(fxT);
     // Sync 3D gantry start lights with HUD start lights when counting down
     if (trackObj && trackObj.setStartLights && ovLights) {
-      const lit = ovLights.classList.contains('on') ? ovLights.querySelectorAll('i.on').length : 0;
-      trackObj.setStartLights(lit);
+      let lit = 0;
+      if (ovLights.classList.contains('on') && ovLightEls) {
+        for (let i = 0; i < ovLightEls.length; i++) if (ovLightEls[i].classList.contains('on')) lit++;
+      }
+      if (lit !== lastStartLights) {
+        trackObj.setStartLights(lit);
+        lastStartLights = lit;
+      }
     }
     if (R && trackObj) {
-      const key = R.cars.map(c => c.c1 + c.c2).join('|');
-      if (key !== pitTeamKey && trackObj.setPitTeams) {
-        trackObj.setPitTeams(R.cars);
-        pitTeamKey = key;
+      if (trackObj.setPitTeams) {
+        const cars = R.cars;
+        let dirty = cars.length !== pitTeamN;
+        if (!dirty) {
+          for (let i = 0; i < cars.length; i++) {
+            if (cars[i].c1 !== pitTeamC1[i] || cars[i].c2 !== pitTeamC2[i]) { dirty = true; break; }
+          }
+        }
+        if (dirty) {
+          pitTeamN = cars.length;
+          for (let i = 0; i < cars.length; i++) { pitTeamC1[i] = cars[i].c1; pitTeamC2[i] = cars[i].c2; }
+          trackObj.setPitTeams(cars);
+        }
       }
       if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
     }
 
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    if (trackObj && trackObj.update) {
+      _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
+      trackObj.update(fxT, _trackUpd);
+    }
     syncVehicles(R, kind, carL, useDotAssist, dt);
     fxSys.update(R, dt);
 
@@ -1116,8 +1221,8 @@ export function makeView(cv) {
       const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
       let fx = targetX, fy = 0, fz = targetZ;
       if (focusCar && G) {
-        const wq = carWorldPose(focusCar);
-        const fw = toWorld(wq.x, wq.y, focusCar.s, focusCar.d);
+        const wq = carWorldPoseInto(focusCar, _wqOut);
+        const fw = toWorldInto(wq.x, wq.y, focusCar.s, focusCar.d, _wOut);
         fx = fw.x; fy = fw.y; fz = fw.z;
       }
       const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)

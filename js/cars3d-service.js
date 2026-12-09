@@ -16,6 +16,7 @@ import {
   addStandardWheels,
   addSmoothWheelWells,
   addTaillightCluster,
+  mergeStaticMeshes,
 } from './cars3d-geom.js';
 
 export function buildSafetyCarRig(L, buildCarMesh) {
@@ -54,6 +55,16 @@ export function buildSafetyCarRig(L, buildCarMesh) {
   for (const sgn of [-1, 1]) {
     addBox(built.group, L * 0.054, L * 0.024, W * 0.085, greenLedMat, -L * 0.03, L * 0.290, sgn * W * 0.20);
   }
+  mergeStaticMeshes(built.group, {
+    skip: new Set([
+      ...Object.values(built.slots || {}),
+      built.brakeLights,
+      built.boostMesh,
+      beacon,
+      ...Object.values(built.wearPatches || {}),
+      ...Object.values(built.camAnchors || {}),
+    ].filter(Boolean)),
+  });
 
   return {
     group: built.group,
@@ -173,6 +184,10 @@ export function buildTruckMesh(L) {
     group.add(wg);
     workers.push({ g: wg, sgn });
   }
+  mergeStaticMeshes(boomPivot);
+  mergeStaticMeshes(group, {
+    skip: new Set([...wh.wheels, beacon, boomPivot, ...workers.map(w => w.g)]),
+  });
 
   function updateTruck(tr, fxT) {
     if (!tr) return;

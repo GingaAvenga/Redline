@@ -9,6 +9,7 @@ import {
   createDrivetrain,
   stepDrivetrain,
   buildAcousticWorld,
+  computeVirtualMic,
   solveCarAcoustics,
 } from '../js/acoustics.js';
 import { computeBankMix, createAudioEngine } from '../js/audio.js';
@@ -95,6 +96,33 @@ assert.ok(bristol.stats.avgConcrete > 0.3, `Bristol concrete bowl (${bristol.sta
   assert.ok(Number.isFinite(rf.hitX) && Number.isFinite(rf.hitY) && Number.isFinite(rf.gain));
 }
 
+// Procedural close barriers on kart/road tracks + elevated 3D iso camera reflections + barrier concrete reverb
+{
+  const sg = worlds.southgarda;
+  const sgBarriers = sg.walls.filter(w => w.kind === 'barrier');
+  assert.ok(sgBarriers.length > 50, `South Garda must synthesize trackside barrier walls (got ${sgBarriers.length})`);
+  assert.ok(sg.stats.avgConcrete > 0.1, `Close trackside barriers must contribute to concrete reverb (${sg.stats.avgConcrete.toFixed(2)})`);
+
+  // Elevated 3D iso mic over a close barrier must still produce 3D reflections with bounceDist > directDist
+  const barTrack = { id: 'close_bar', type: 'road', env: [{ kind: 'barrier', line: [[-60, 12], [60, 12]] }] };
+  const barWorld = buildAcousticWorld(barTrack, null);
+  assert.ok(barWorld.stats.avgConcrete > 0.02, 'Barrier-only world must register concrete reverb');
+  const car = { x: 0, y: 0, z: 0, s: 0, d: 0 };
+  const isoMic = computeVirtualMic({ mode: 'iso', zoom: 2.5, targetX: 0, targetY: 0, targetZ: 0, camX: 10, camY: -50, camZ: 90 });
+  const acIso = solveCarAcoustics(barWorld, car, isoMic, { maxReflections: 2 });
+  assert.ok(acIso.reflections.length >= 1, `Elevated 3D iso mic (z=${isoMic.z.toFixed(1)}m) must reflect off close barrier`);
+  assert.ok(acIso.reflections[0].delaySec > acIso.delaySec, '3D iso reflection delay must exceed direct delay');
+}
+
+// Rear-facing exhaust directivity: receding tailpipe blooms louder and brighter than approaching nose
+{
+  const mic = { x: 0, y: 0, z: 2.0 };
+  const approaching = solveCarAcoustics(null, { x: -30, y: 0, z: 0, theta: 0 }, mic, { maxReflections: 0 });
+  const receding = solveCarAcoustics(null, { x: 30, y: 0, z: 0, theta: 0 }, mic, { maxReflections: 0 });
+  assert.ok(receding.gain > approaching.gain, 'Receding exhaust must be louder than approaching nose');
+  assert.ok(receding.directLpfHz > approaching.directLpfHz, 'Receding exhaust must be brighter than approaching nose');
+}
+
 // Virtual drivetrain test across all 13 tiers
 for (const tier of TIERS) {
   const vmax = tier.vmax / 3.6;
@@ -138,6 +166,9 @@ for (const tier of TIERS) {
   assert.ok(mid[2].onGain === 0 && mid[0].offGain === 0, 'only adjacent zones active at midpoint under WOT');
   const cut = computeBankMix(zones, 3500, 1, { shiftCutT: 0.04, limiter: 0 });
   assert.ok(cut[0].onGain < mid[0].onGain * 0.3, 'shift cut ducks bank gain');
+  const limOn = computeBankMix(zones, 8000, 1, { shiftCutT: 0, limiter: 1 }, 0.01);
+  const limOff = computeBankMix(zones, 8000, 1, { shiftCutT: 0, limiter: 1 }, 0.06);
+  assert.ok(limOn[2].onGain < limOff[2].onGain * 0.5, 'time-based limiter stutter must alternate cut/open');
 
   const eng = createAudioEngine();
   assert.equal(eng.loadEngineBank('gt3', null), false, 'rejects null bank');
@@ -229,12 +260,20 @@ for (const tier of TIERS) {
     createOscillator: () => { oscs++; return node(); },
     createBufferSource: () => { bufs++; return node(); },
   };
+  const revHits = { concrete: 0, forest: 0, open: 0 };
+  const revBus = k => ({ conv: { connect() {}, _k: k } });
+  const nodeWithTrack = () => {
+    const n = node();
+    n.connect = dest => { if (dest?._k) revHits[dest._k]++; };
+    return n;
+  };
+  const mockCtx2 = { ...mockCtx, createGain: () => nodeWithTrack() };
   const sfx = createEventSfx(() => ({
     enabled: true,
-    ctx: mockCtx,
+    ctx: mockCtx2,
     masterGain: node(),
     noiseBuf: {},
-    revBuses: null,
+    revBuses: { concrete: revBus('concrete'), forest: revBus('forest'), open: revBus('open') },
     world: worlds.monza,
     mic: { x: 0, y: 0, z: 5, fx: 1, fy: 0, fz: 0, rx: 0, ry: 1, rz: 0, ux: 0, uy: 0, uz: 1 },
   }));
@@ -246,6 +285,7 @@ for (const tier of TIERS) {
   ], { cars: [carA, carB] });
   assert.equal(panners, 2, 'contact and interlock events with a/b car refs must both spawn spatial SFX');
   assert.ok(oscs >= 1 && bufs >= 2, 'contact clack/thud and interlock snap sources must be created');
+  assert.ok(revHits.forest > 0 || revHits.open > 0, 'event SFX must route to non-concrete venue reverb buses too');
 }
 
 // Retired / towed car drivetrain must stay off (running=0, rpm->0) even when towed at > 1.5 m/s
@@ -282,6 +322,74 @@ for (const tier of TIERS) {
   assert.ok(dtTowing.rpm >= p.idleRpm * 0.75 && dtTowing.rpm <= p.redlineRpm * 1.03, 'diesel RPM in range');
   assert.ok(dtTowing.firingHz < 160, `diesel firingHz should stay low, got ${dtTowing.firingHz}`);
   assert.ok(dtTowing.load > dtFree.load + 0.2, `towing strain must raise diesel load (${dtTowing.load} vs ${dtFree.load})`);
+}
+
+// Lazy per-family WAV bank decoding: only active tier family decodes until tier changes
+{
+  const prevWin = globalThis.window;
+  const prevBanks = globalThis.__REDLINE_ENGINE_BANKS__;
+  const param = () => ({ value: 0, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
+  const node = () => ({
+    connect() {}, disconnect() {}, start() {}, stop() {},
+    setPosition() {}, setOrientation() {},
+    gain: param(), frequency: param(), Q: param(), playbackRate: param(), delayTime: param(),
+    threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(),
+  });
+  let decodedCount = 0;
+  const fetchedRels = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 1.0;
+      this.sampleRate = 24000;
+      this.destination = node();
+      this.listener = node();
+    }
+    createGain() { return node(); }
+    createDynamicsCompressor() { return node(); }
+    createConvolver() { return node(); }
+    createBiquadFilter() { return node(); }
+    createOscillator() { return node(); }
+    createDelay() { return node(); }
+    createPanner() { return node(); }
+    createBuffer(_ch, len, sr) { return { length: len, duration: len / sr, getChannelData: () => new Float32Array(len) }; }
+    createBufferSource() { return node(); }
+    async decodeAudioData() { decodedCount++; return { duration: 0.2 }; }
+  }
+  globalThis.window = { AudioContext: MockAudioContext, location: { hash: '' } };
+  globalThis.__REDLINE_ENGINE_BANKS__ = {
+    manifest: {
+      families: {
+        kart: { tiers: ['kart'], zones: [{ rpm: 2400, off: 'kart/off.wav', on: 'kart/on.wav' }] },
+        gp_f1: { tiers: ['gp', 'indy'], zones: [{ rpm: 6000, off: 'gp_f1/off.wav', on: 'gp_f1/on.wav' }] },
+      },
+    },
+    async getWavBuffer(rel) {
+      fetchedRels.push(rel);
+      return new ArrayBuffer(16);
+    },
+  };
+  try {
+    const engine = createAudioEngine();
+    engine.setTrack(TRACKS.southgarda, geo(TRACKS.southgarda));
+    await engine.setEnabled(true);
+    assert.equal(fetchedRels.length, 0, 'setEnabled before first update must not eagerly decode all engine families');
+
+    const R = { cars: [{ id: 0, x: 0, y: 0, z: 0, v: 20, vLon: 20, in: { thr: 0.5, brk: 0 } }], trucks: [] };
+    engine.update(R, { id: 'kart', vmax: 80 }, null, 'racing', 0, 1, 0.016);
+    await new Promise(r => setTimeout(r, 15));
+    assert.deepEqual(fetchedRels, ['kart/off.wav', 'kart/on.wav'], 'only active kart WAVs should load initially');
+    assert.equal(decodedCount, 2, 'only 2 WAVs decoded for kart');
+    assert.deepEqual(engine.getDebugState().loadedBanks, ['kart']);
+
+    engine.update(R, { id: 'gp', vmax: 320 }, null, 'racing', 0, 1, 0.016);
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(fetchedRels.includes('gp_f1/off.wav') && fetchedRels.includes('gp_f1/on.wav'), 'switching tier must lazily decode gp_f1');
+    assert.deepEqual(engine.getDebugState().loadedBanks, ['kart', 'gp', 'indy']);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.__REDLINE_ENGINE_BANKS__ = prevBanks;
+  }
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

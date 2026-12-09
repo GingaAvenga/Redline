@@ -8,6 +8,19 @@ const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radiu
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
+export function pathCurvature(x, y, outSigned, outAbs = null) {
+  const N = x.length;
+  for (let i = 0; i < N; i++) {
+    const im = (i - 1 + N) % N, ip = (i + 1) % N;
+    const dxA = x[ip] - x[i], dyA = y[ip] - y[i];
+    const dxB = x[i] - x[im], dyB = y[i] - y[im];
+    const dsLoc = 0.5 * (Math.hypot(dxA, dyA) + Math.hypot(dxB, dyB));
+    const sk = wrapA(Math.atan2(dyA, dxA) - Math.atan2(dyB, dxB)) / Math.max(0.5, dsLoc);
+    if (outSigned) outSigned[i] = sk;
+    if (outAbs) outAbs[i] = Math.abs(sk);
+  }
+}
+
 // Exact 2D periodic box-constrained minimum-curvature racing line (Braghin / Heilmeier QP):
 // min_{lo_i<=d_i<=hi_i} 0.5 * sum[ || (r_{k-1} - 2 r_k + r_{k+1}) / ds^2 ||^2 + wD2*(d''/ds^2)^2 + w1*(d'/ds)^2 + w0*d^2 ]
 // where r_k = c_k + d_k * n_k. Solved via cyclic pentadiagonal LDL^T (2x2 Schur complement) + PDAS.
@@ -235,16 +248,9 @@ export function geo(t) {
     ry[i] = cy[i] + line[i] * ny[i];
     lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
   }
-  const px = k => rx[(k % N + N) % N], py = k => ry[(k % N + N) % N];
-
   // curvature of the racing line -> corner speeds -> braking and acceleration passes
-  const head = new Float64Array(N), kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
-  for (let i = 0; i < N; i++) head[i] = Math.atan2(py(i + 1) - py(i - 1), px(i + 1) - px(i - 1));
-  for (let i = 0; i < N; i++) {
-    const sk = wrapA(head[(i + 1) % N] - head[(i - 1 + N) % N]) / (2 * ds);
-    signedKap[i] = sk;
-    kap[i] = Math.abs(sk);
-  }
+  const kap = new Float64Array(N), signedKap = new Float64Array(N), v = new Float64Array(N);
+  pathCurvature(rx, ry, signedKap, kap);
   const ks = new Float64Array(N), signedK = new Float64Array(N);
   const kw = [1, 4, 10, 14, 10, 4, 1];
   for (let i = 0; i < N; i++) {
@@ -314,7 +320,8 @@ export function geo(t) {
 
   // pit lane geometry
   const halfSpan = Math.min(hw * 14, L * 0.18);
-  const blendLen = Math.min(hw * 8, L * 0.10);
+  const exitBlendLen = Math.min(hw * 8, L * 0.10);
+  const entryBlendLen = Math.min(L * 0.08, Math.max(hw * 8, Math.min(130, L * 0.025)));
   const laneD = pitSide * hw * 2.35;
   const halfW = hw * 0.62;
   const fastD = laneD - pitSide * halfW * 0.34;
@@ -325,16 +332,16 @@ export function geo(t) {
   for (let slot = 0; slot < 10; slot++) stalls.push(-boxSpan + (slot / 9) * (boxSpan * 2));
   const pit = {
     halfSpan,
-    blendLen,
+    blendLen: entryBlendLen,
     side: pitSide,
     laneD,
     fastD,
     boxD,
     halfW,
-    entryStartS: -(halfSpan + blendLen),
+    entryStartS: -(halfSpan + entryBlendLen),
     limitStartS: -halfSpan,
     limitEndS: halfSpan,
-    exitEndS: halfSpan + blendLen,
+    exitEndS: halfSpan + exitBlendLen,
     stalls,
   };
 
@@ -462,6 +469,55 @@ export function geo(t) {
       }
     }
   }
+  const cleanKerbs = (kArr, side) => {
+    const maxGapSeg = Math.floor(12 / ds);
+    const minLenSeg = Math.ceil(10 / ds);
+    let firstOn = -1, firstOff = -1;
+    for (let i = 0; i < N; i++) {
+      if (kArr[i] && firstOn < 0) firstOn = i;
+      if (!kArr[i] && firstOff < 0) firstOff = i;
+    }
+    if (firstOn < 0 || firstOff < 0) return;
+
+    // Pass 1: bridge small gaps up to 12m unless blocked by pit corridor
+    let p = 0;
+    while (p < N) {
+      if (kArr[(firstOn + p) % N]) { p++; continue; }
+      let q = p;
+      while (q < N && !kArr[(firstOn + q) % N]) q++;
+      if (q - p <= maxGapSeg) {
+        let blocked = false;
+        for (let k = p; k < q; k++) {
+          if (inPitCorridor(((firstOn + k) % N) * ds, side)) { blocked = true; break; }
+        }
+        if (!blocked) {
+          const prevK = kArr[(firstOn + p - 1 + N) % N];
+          const nextK = kArr[(firstOn + q) % N];
+          const fillK = (prevK === 1 && nextK === 1) ? 1 : (prevK || nextK || 2);
+          for (let k = p; k < q; k++) kArr[(firstOn + k) % N] = fillK;
+        }
+      }
+      p = q;
+    }
+
+    // Pass 2: drop short kerb stubs under 10m
+    firstOff = -1;
+    for (let i = 0; i < N; i++) if (!kArr[i]) { firstOff = i; break; }
+    if (firstOff < 0) return;
+    p = 0;
+    while (p < N) {
+      if (!kArr[(firstOff + p) % N]) { p++; continue; }
+      let q = p;
+      while (q < N && kArr[(firstOff + q) % N]) q++;
+      if (q - p < minLenSeg) {
+        for (let k = p; k < q; k++) kArr[(firstOff + k) % N] = 0;
+      }
+      p = q;
+    }
+  };
+  cleanKerbs(kerbL, -1);
+  cleanKerbs(kerbR, 1);
+
   const computeEndTaper = (kArr, endArr) => {
     const taperSegs = Math.max(1, 2.5 / Math.max(0.2, ds));
     for (let i = 0; i < N; i++) {
@@ -480,43 +536,69 @@ export function geo(t) {
   return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
 }
 
-const seg = (G, s) => { s = ((s % G.L) + G.L) % G.L; const u = s / G.ds, i = Math.floor(u) % G.N; return [i, (i + 1) % G.N, u - Math.floor(u)]; };
-export const idx = (G, s) => seg(G, s)[0];
+export function idx(G, s) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  return Math.floor(ss / G.ds) % G.N;
+}
 export function lineAt(G, s) {
   const ss = ((s % G.L) + G.L) % G.L;
-  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N;
-  return G.line[i] + (G.line[j] - G.line[i]) * (u - Math.floor(u));
+  const u = ss / G.ds, fl = Math.floor(u), i = fl % G.N, j = i + 1 === G.N ? 0 : i + 1;
+  return G.line[i] + (G.line[j] - G.line[i]) * (u - fl);
 }
-export function pose(G, s, d) {
-  const [i, j, f] = seg(G, s), a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
-  return { x: G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d, y: G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d, a };
+export function pose(G, s, d, out = null) {
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, fl = Math.floor(u), i = fl % G.N, j = i + 1 === G.N ? 0 : i + 1, f = u - fl;
+  const a = G.ang[i] + wrapA(G.ang[j] - G.ang[i]) * f;
+  const x = G.cx[i] + (G.cx[j] - G.cx[i]) * f - Math.sin(a) * d;
+  const y = G.cy[i] + (G.cy[j] - G.cy[i]) * f + Math.cos(a) * d;
+  if (out) { out.x = x; out.y = y; out.a = a; return out; }
+  return { x, y, a };
 }
 
-export function project(G, x, y, hintIdx = -1) {
+export function project(G, x, y, hintIdx = -1, out = null) {
   const { N, cx, cy, ang, ds, L, hw } = G;
   let bestI = 0, bestT = 0, bestDist2 = Infinity;
-  const checkSeg = i => {
-    const j = (i + 1) % N;
-    const dx = cx[j] - cx[i], dy = cy[j] - cy[i];
-    const len2 = dx * dx + dy * dy;
-    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cx[i]) * dx + (y - cy[i]) * dy) / len2)) : 0;
-    const qx = cx[i] + dx * t, qy = cy[i] + dy * t;
-    const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
-    if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
-  };
   if (hintIdx >= 0) {
-    for (let k = -16; k <= 16; k++) checkSeg(((hintIdx + k) % N + N) % N);
+    const h = hintIdx < N ? hintIdx : (hintIdx % N);
+    const fast = N > 16;
+    for (let k = -16; k <= 16; k++) {
+      let i = h + k;
+      if (fast) { if (i < 0) i += N; else if (i >= N) i -= N; }
+      else i = ((i % N) + N) % N;
+      const j = i + 1 === N ? 0 : i + 1;
+      const cxi = cx[i], cyi = cy[i];
+      const dx = cx[j] - cxi, dy = cy[j] - cyi;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cxi) * dx + (y - cyi) * dy) / len2)) : 0;
+      const qx = cxi + dx * t, qy = cyi + dy * t;
+      const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+      if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+    }
   }
   if (hintIdx < 0 || bestDist2 > (hw * 4) ** 2) {
-    for (let i = 0; i < N; i++) checkSeg(i);
+    for (let i = 0; i < N; i++) {
+      const j = i + 1 === N ? 0 : i + 1;
+      const cxi = cx[i], cyi = cy[i];
+      const dx = cx[j] - cxi, dy = cy[j] - cyi;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((x - cxi) * dx + (y - cyi) * dy) / len2)) : 0;
+      const qx = cxi + dx * t, qy = cyi + dy * t;
+      const d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+      if (d2 < bestDist2) { bestDist2 = d2; bestI = i; bestT = t; }
+    }
   }
-  const j = (bestI + 1) % N;
+  const j = bestI + 1 === N ? 0 : bestI + 1;
   const qx = cx[bestI] + (cx[j] - cx[bestI]) * bestT;
   const qy = cy[bestI] + (cy[j] - cy[bestI]) * bestT;
   const a = ang[bestI] + wrapA(ang[j] - ang[bestI]) * bestT;
   const nx = -Math.sin(a), ny = Math.cos(a);
   const d = (x - qx) * nx + (y - qy) * ny;
   const s = ((bestI + bestT) * ds) % L;
+  if (out) {
+    out.segIdx = bestI; out.s = s; out.d = d; out.heading = a;
+    out.nx = nx; out.ny = ny; out.dist2 = bestDist2;
+    return out;
+  }
   return { segIdx: bestI, s, d, heading: a, nx, ny, dist2: bestDist2 };
 }
 

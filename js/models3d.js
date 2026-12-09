@@ -2,25 +2,65 @@
 import * as THREE from 'three';
 import { LIV } from './data.js';
 import { pose } from './geometry.js';
-import { themeFor, buildEnvCache } from './render-env.js';
+import { themeFor, buildEnvCache, inPoly } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
-import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand } from './track3d-math.js';
-import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
-import { createGrassTextures, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildMiterRibbonGeo, buildWallRibbonGeo, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
+import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
+import { setShadow, addBox, makeStdMat, mergeStaticMeshes } from './cars3d-geom.js';
+import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
+import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, computeKerbTapers, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
+import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, enhanceBaseGrassMaterial, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
+
+function makePolyTester(polys) {
+  if (!polys || !polys.length) return () => false;
+  const cell = 40;
+  const grid = new Map();
+  const large = [];
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i], b = p.bbox;
+    const ix0 = Math.floor(b.minX / cell), ix1 = Math.floor(b.maxX / cell);
+    const iy0 = Math.floor(b.minY / cell), iy1 = Math.floor(b.maxY / cell);
+    if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 64) {
+      large.push(p);
+      continue;
+    }
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const ky = (iy + 32768) & 0xffff;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const k = (((ix + 32768) & 0xffff) << 16) | ky;
+        let arr = grid.get(k);
+        if (!arr) { arr = []; grid.set(k, arr); }
+        arr.push(p);
+      }
+    }
+  }
+  return (x, y) => {
+    for (let i = 0; i < large.length; i++) {
+      const p = large[i], b = p.bbox;
+      if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && inPoly(x, y, p.outer, p.holes)) return true;
+    }
+    const arr = grid.get((((Math.floor(x / cell) + 32768) & 0xffff) << 16) | ((Math.floor(y / cell) + 32768) & 0xffff));
+    if (!arr) return false;
+    for (let i = 0; i < arr.length; i++) {
+      const p = arr[i], b = p.bbox;
+      if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && inPoly(x, y, p.outer, p.holes)) return true;
+    }
+    return false;
+  };
+}
 
 const MED_IDS = new Set(['monza', 'monaco', 'southgarda']);
 const COASTAL_IDS = new Set(['longbeach']);
 
 function buildRoadSurface(ctx) {
-  const { G, T, N, toWorld, scale, group, vTrack, hw, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
+  const { G, T, N, toWorld, scale, group, vTrack, hw, isStreet, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
   const VN = vTrack.N;
-  const trackCols = [-1, -0.5, 0, 0.5, 1];
+  const trackCols = [-1, -0.68, -0.34, 0, 0.34, 0.68, 1];
   const nCols = trackCols.length;
   const aPos = new Float32Array(VN * nCols * 3);
   const aUv = new Float32Array(VN * nCols * 2);
   const aCol = new Float32Array(VN * nCols * 3);
+  const aRub = new Float32Array(VN * nCols);
   const aIdx = new Uint32Array(VN * (nCols - 1) * 6);
   const leftEdge1 = [], leftEdge2 = [], rightEdge1 = [], rightEdge2 = [];
   const edgeW = Math.max(0.32, G.hw * 0.055);
@@ -29,7 +69,7 @@ function buildRoadSurface(ctx) {
     const s = vTrack.s[i];
     const cx = vTrack.cx[i], cy = vTrack.cy[i], nx = vTrack.nx[i], ny = vTrack.ny[i];
     const lineD = vTrack.line[i] || 0;
-    const brakeDark = (vTrack.cn[i] || 0) * 0.14;
+    const brakeDark = (vTrack.cn[i] || 0) * 0.45;
     for (let c = 0; c < nCols; c++) {
       const dM = trackCols[c] * G.hw;
       const w = toWorld(cx + nx * dM, cy + ny * dM);
@@ -38,9 +78,10 @@ function buildRoadSurface(ctx) {
       aPos[vi * 3] = w.x; aPos[vi * 3 + 1] = y; aPos[vi * 3 + 2] = w.z;
       aUv[vi * 2] = s / 10; aUv[vi * 2 + 1] = (trackCols[c] * 0.5 + 0.5) * (G.hw * 2 / 10);
       const distLine = Math.abs(dM - lineD) / Math.max(1, G.hw);
-      const rubber = Math.exp(-(distLine * distLine) * 4.5) * (0.20 + brakeDark);
-      const edgeAO = (c === 0 || c === nCols - 1) ? 0.08 : 0;
-      const lum = Math.max(0.62, 1.0 - rubber - edgeAO);
+      const rubberAmt = Math.min(1, Math.exp(-(distLine * distLine) * 4.8) * (0.72 + brakeDark));
+      aRub[vi] = rubberAmt;
+      const edgeAO = (c === 0 || c === nCols - 1) ? 0.07 : 0;
+      const lum = Math.max(0.74, 1.0 - rubberAmt * 0.10 - edgeAO);
       aCol[vi * 3] = lum; aCol[vi * 3 + 1] = lum; aCol[vi * 3 + 2] = lum * 1.02;
     }
     leftEdge1.push(toWorld(cx - nx * G.hw, cy - ny * G.hw));
@@ -60,13 +101,15 @@ function buildRoadSurface(ctx) {
   asphaltGeo.setAttribute('position', new THREE.BufferAttribute(aPos, 3));
   asphaltGeo.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
   asphaltGeo.setAttribute('color', new THREE.BufferAttribute(aCol, 3));
+  asphaltGeo.setAttribute('aRubber', new THREE.BufferAttribute(aRub, 1));
   asphaltGeo.setIndex(new THREE.BufferAttribute(aIdx, 1));
   asphaltGeo.computeVertexNormals();
 
-  const trackMesh = new THREE.Mesh(asphaltGeo, new THREE.MeshStandardMaterial({
+  const trackMat = enhanceAsphaltMaterial(new THREE.MeshStandardMaterial({
     map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.035,
-    vertexColors: true, roughness: 0.82, metalness: 0.05,
-  }));
+    vertexColors: true, roughness: 0.80, metalness: 0.04,
+  }), scale);
+  const trackMesh = new THREE.Mesh(asphaltGeo, trackMat);
   trackMesh.receiveShadow = true;
   trackMesh.castShadow = T.id === 'suzuka';
   trackMesh.renderOrder = 10;
@@ -74,11 +117,11 @@ function buildRoadSurface(ctx) {
 
   const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.0016, true, 4 * scale);
   const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.0016, true, 4 * scale);
-  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
-  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 2; group.add(m); }
+  if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
+  if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
 
-  // Narrow tarmac verge outside white edge lines so grass does not razor-cut into the track edge
-  if (T.type !== 'oval') {
+  // Street circuits keep a solid concrete shoulder outside edge lines; road/kart/oval tracks use ragged skirts + shell grass verges
+  if (isStreet) {
     const vergeGeos = [];
     const vergeW = Math.min(0.85, G.hw * 0.12);
     for (const side of [-1, 1]) {
@@ -103,10 +146,10 @@ function buildRoadSurface(ctx) {
       }
     }
     if (vergeGeos.length) {
-      const vm = new THREE.Mesh(mergeGeos(vergeGeos), new THREE.MeshStandardMaterial({
+      const vm = new THREE.Mesh(mergeGeos(vergeGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
         map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.02,
         color: 0x9aa0a8, roughness: 0.88, metalness: 0.04, depthWrite: false,
-      }));
+      }), scale));
       vm.receiveShadow = true;
       vm.renderOrder = 9;
       group.add(vm);
@@ -127,9 +170,9 @@ function buildRoadSurface(ctx) {
     }
     const bridgeWallCol = new THREE.Color(0xcbd5e1);
     const bridgeDeckH = Math.max(0.14, 1.3 * scale), bridgeParapetH = Math.max(0.12, 1.15 * scale);
-    const parapetMat = makeStdMat(0xdce2e8, 0.72, 0.08, { vertexColors: true });
+    const parapetMat = enhanceBarrierMaterial(makeStdMat(0xdce2e8, 0.90, 0.02, { vertexColors: true }), scale, 1.15);
     for (const sidePts of [bridgePtsL, bridgePtsR]) {
-      const wg = buildWallRibbonGeo(sidePts, k => bridgeY[k] - bridgeDeckH * 0.65, bridgeDeckH * 0.65 + bridgeParapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false);
+      const wg = buildWallRibbonGeo(sidePts, k => bridgeY[k] - bridgeDeckH * 0.65, bridgeDeckH * 0.65 + bridgeParapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false, scale);
       if (wg) group.add(setShadow(new THREE.Mesh(wg, parapetMat)));
     }
     const pierMat = makeStdMat(0x94a3b8, 0.78, 0.08);
@@ -161,13 +204,25 @@ function buildPitLane(ctx) {
   const pitHalfW = G.pit.halfW * scale;
   const pitGeo = buildMiterRibbonGeo(pitCtr, pitHalfW, k => pitY[k], 10 * scale, false);
   if (pitGeo) {
-    const pitMesh = new THREE.Mesh(pitGeo, new THREE.MeshStandardMaterial({
+    const pitMesh = new THREE.Mesh(pitGeo, enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
       map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.025,
       color: 0xe4e8ee, roughness: 0.84, metalness: 0.04,
-    }));
+    }), scale));
     pitMesh.receiveShadow = true;
     pitMesh.renderOrder = 9;
     group.add(pitMesh);
+    if (!ctx.isStreet) {
+      const originW = toWorld(0, 0);
+      const isPitEdgeClear = (wx, wz) => ctx.clearance.trackClearance((wx - originW.x) / scale, (wz - originW.z) / scale) > 0.25;
+      const pitSkirts = buildMiterSkirtGeos(pitCtr, pitHalfW, 0.48 * scale, k => pitY[k] - 0.0008, 10 * scale, isPitEdgeClear);
+      if (pitSkirts.length) {
+        const sm = new THREE.Mesh(mergeGeos(pitSkirts), createTransitionSkirtMaterial(asphaltMap, asphaltBump, 0xe4e8ee, scale));
+        sm.receiveShadow = true;
+        sm.renderOrder = 9.2;
+        sm.userData.transitionSkirt = 'pit';
+        group.add(sm);
+      }
+    }
   }
   const pitWallPts = [], pitWallY = [];
   const pwSteps = Math.max(24, Math.ceil((G.pit.limitEndS - G.pit.limitStartS) / 2.5));
@@ -178,8 +233,8 @@ function buildPitLane(ctx) {
     pitWallPts.push(toWorld(q.x, q.y));
     pitWallY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
   }
-  const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false);
-  if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, makeStdMat(0xffffff, 0.72, 0.1, { vertexColors: true }))));
+  const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false, scale);
+  if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, 1.05))));
 
   // Fast-lane / pit-box divider line (sized in real meters and kept clear of pit boxes)
   const divL = [], divR = [], divY = [];
@@ -282,104 +337,155 @@ function buildPitLane(ctx) {
   const crewBobAmp = Math.max(0.015, 0.08 * scale);
   const pitStalls = [];
 
+  const padInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const accentInstMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.55, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+  });
+  const padInst = new THREE.InstancedMesh(padGeo, padInstMat, 10);
+  padInst.receiveShadow = true;
+  padInst.renderOrder = 11;
+  const accentInst = accentGeo ? new THREE.InstancedMesh(accentGeo, accentInstMat, 10) : null;
+  if (accentInst) { accentInst.receiveShadow = true; accentInst.renderOrder = 12; }
+
+  const suitInstMat = makeStdMat(0xffffff, 0.7, 0.08);
+  const helmInstMat = makeStdMat(0xffffff, 0.32, 0.2);
+  const crewLegInst = setShadow(new THREE.InstancedMesh(legGeo, crewLegMat, 30));
+  const crewTorsoInst = setShadow(new THREE.InstancedMesh(torsoGeo, suitInstMat, 30));
+  const crewHelmInst = setShadow(new THREE.InstancedMesh(helmetGeo, helmInstMat, 30));
+  const crewVisorInst = new THREE.InstancedMesh(visorGeo, crewVisorMat, 30);
+
+  const standGroup = new THREE.Group();
+  const lolliArmInst = setShadow(new THREE.InstancedMesh(armGeo, standMat, 10));
+  const lolliTrimMat = makeStdMat(0xffffff, 0.4, 0.15);
+  const lolliTrimInst = new THREE.InstancedMesh(trimGeo, lolliTrimMat, 10);
+
+  const dummy = new THREE.Object3D();
+  dummy.rotation.order = 'YXZ';
+  const tmpCol = new THREE.Color();
+  let crewIdx = 0;
+
   for (let slot = 0; slot < 10; slot++) {
     const sStall = G.pit.stalls[slot] ?? art.pitStalls?.[slot] ?? 0;
     const defTeam = LIV.open[slot % LIV.open.length];
     const c1 = defTeam[0], c2 = defTeam[1];
 
-    const padMat = new THREE.MeshStandardMaterial({
-      color: c1, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-    });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: c2, roughness: 0.55, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-    });
-    const suitMat = makeStdMat(c1, 0.7, 0.08);
-    const helmetMat = makeStdMat(c2, 0.32, 0.2);
     const lollipopDiscMat = new THREE.MeshStandardMaterial({
       color: c2, emissive: c2, emissiveIntensity: 0.28, roughness: 0.35, metalness: 0.08,
     });
-    const lollipopTrimMat = makeStdMat(c1, 0.4, 0.15);
 
     const q = pose(G, sStall, boxD);
     const w = toWorld(q.x, q.y);
-    const stallGroup = new THREE.Group();
-    const padMesh = new THREE.Mesh(padGeo, padMat);
-    padMesh.receiveShadow = true;
-    padMesh.renderOrder = 11;
-    stallGroup.add(padMesh);
-    if (accentGeo) {
-      const accentMesh = new THREE.Mesh(accentGeo, accentMat);
-      accentMesh.receiveShadow = true;
-      accentMesh.renderOrder = 12;
-      stallGroup.add(accentMesh);
+    dummy.position.set(w.x, TRACK_Y - 0.005 + profile.elevAt(sStall), w.z);
+    dummy.rotation.set(0, -q.a, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    padInst.setMatrixAt(slot, dummy.matrix);
+    padInst.setColorAt(slot, tmpCol.set(c1));
+    if (accentInst) {
+      accentInst.setMatrixAt(slot, dummy.matrix);
+      accentInst.setColorAt(slot, tmpCol.set(c2));
     }
-    stallGroup.position.set(w.x, TRACK_Y - 0.005 + profile.elevAt(sStall), w.z);
-    stallGroup.rotation.y = -q.a;
-    group.add(stallGroup);
 
     const crew = [];
     for (const sOff of [-1.5, 0, 1.5]) {
       const qc = pose(G, sStall + sOff, crewD);
       const wc = toWorld(qc.x, qc.y);
       const baseY = TRACK_Y - 0.005 + profile.elevAt(sStall + sOff);
-      const fig = new THREE.Group();
-      fig.add(setShadow(new THREE.Mesh(legGeo, crewLegMat)));
-      fig.add(setShadow(new THREE.Mesh(torsoGeo, suitMat)));
-      fig.add(setShadow(new THREE.Mesh(helmetGeo, helmetMat)));
-      fig.add(new THREE.Mesh(visorGeo, crewVisorMat));
-      fig.position.set(wc.x, baseY, wc.z);
-      fig.rotation.y = -qc.a;
-      group.add(fig);
-      crew.push({ group: fig, baseY });
+      dummy.position.set(wc.x, baseY, wc.z);
+      dummy.rotation.set(0, -qc.a, 0);
+      dummy.updateMatrix();
+      crewLegInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewTorsoInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewTorsoInst.setColorAt(crewIdx, tmpCol.set(c1));
+      crewHelmInst.setMatrixAt(crewIdx, dummy.matrix);
+      crewHelmInst.setColorAt(crewIdx, tmpCol.set(c2));
+      crewVisorInst.setMatrixAt(crewIdx, dummy.matrix);
+      crew.push({ idx: crewIdx, x: wc.x, z: wc.z, yaw: -qc.a, baseY, curY: baseY });
+      crewIdx++;
     }
 
     const lolliS = sStall + 2.9;
     const ql = pose(G, lolliS, lolliD);
     const wl = toWorld(ql.x, ql.y);
-    const lolliGroup = new THREE.Group();
-    lolliGroup.add(setShadow(new THREE.Mesh(standGeo, standMat)));
+    const standBaseY = TRACK_Y + profile.elevAt(lolliS);
+    const standMesh = setShadow(new THREE.Mesh(standGeo, standMat));
+    standMesh.position.set(wl.x, standBaseY, wl.z);
+    standMesh.rotation.y = -ql.a;
+    standGroup.add(standMesh);
+
+    const pivY = standBaseY + standH * 0.92;
+    dummy.position.set(wl.x, pivY, wl.z);
+    dummy.rotation.set(0, -ql.a, 0);
+    dummy.updateMatrix();
+    lolliArmInst.setMatrixAt(slot, dummy.matrix);
+    lolliTrimInst.setMatrixAt(slot, dummy.matrix);
+    lolliTrimInst.setColorAt(slot, tmpCol.set(c1));
+
     const lollipopPivot = new THREE.Group();
-    lollipopPivot.position.set(0, standH * 0.92, 0);
-    lollipopPivot.add(setShadow(new THREE.Mesh(armGeo, standMat)));
-    lollipopPivot.add(new THREE.Mesh(trimGeo, lollipopTrimMat));
+    lollipopPivot.position.set(wl.x, pivY, wl.z);
+    lollipopPivot.rotation.order = 'YXZ';
+    lollipopPivot.rotation.set(0, -ql.a, 0);
     lollipopPivot.add(new THREE.Mesh(discGeo, lollipopDiscMat));
-    lolliGroup.add(lollipopPivot);
-    lolliGroup.position.set(wl.x, TRACK_Y + profile.elevAt(lolliS), wl.z);
-    lolliGroup.rotation.y = -ql.a;
-    group.add(lolliGroup);
+    group.add(lollipopPivot);
 
     pitStalls.push({
       slot,
       sStall,
-      padMat,
-      accentMat,
-      suitMat,
-      helmetMat,
+      lolliX: wl.x,
+      lolliY: pivY,
+      lolliZ: wl.z,
+      lolliYaw: -ql.a,
+      lolliRotX: 0,
       lollipopPivot,
       lollipopDiscMat,
-      lollipopTrimMat,
       lolliDownAngle,
       crew,
       crewBobAmp,
     });
   }
 
-  return pitStalls;
+  for (const im of [padInst, accentInst, crewTorsoInst, crewHelmInst, lolliTrimInst]) {
+    if (im?.instanceColor) im.instanceColor.needsUpdate = true;
+  }
+  mergeStaticMeshes(standGroup);
+  group.add(padInst);
+  if (accentInst) group.add(accentInst);
+  group.add(crewLegInst, crewTorsoInst, crewHelmInst, crewVisorInst, standGroup, lolliArmInst, lolliTrimInst);
+
+  return {
+    pitStalls,
+    padInst,
+    accentInst,
+    crewLegInst,
+    crewTorsoInst,
+    crewHelmInst,
+    crewVisorInst,
+    lolliArmInst,
+    lolliTrimInst,
+  };
 }
 
-function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
+function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
   const { G, toWorld, scale, group, theme, art, N, vTrack, isOval, isStreet, profile, clearance, getGravelMat } = ctx;
   const VN = vTrack.N, sub = vTrack.sub;
   const kerbGeos = [];
   const kerbColA = new THREE.Color(theme.kerbA), kerbColB = new THREE.Color(theme.kerbB);
   const kerbH = Math.max(0.004, (G.type === 'kart' || G.type === 'oval' ? 0.024 : 0.055) * scale);
   const kerbWIn = 0.75 * scale, kerbWOut = 0.75 * scale;
-  const kerbCenterOffset = G.hw + 0.60;
+  const kerbCenterOffset = G.hw + 0.75;
+  const kerbActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const kerbOuterExtra = { '-1': new Float32Array(VN), '1': new Float32Array(VN) };
+  const runoffActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const gravelActive = { '-1': new Uint8Array(N), '1': new Uint8Array(N) };
+  const stripeLen = Math.max(0.16, 1.8 * scale);
 
   for (const side of [-1, 1]) {
-    const active = new Uint8Array(N);
+    const active = kerbActive[String(side)];
+    const kExtra = kerbOuterExtra[String(side)];
     const gKerb = side < 0 ? G.kerbL : G.kerbR;
     if (gKerb) {
       for (let i = 0; i < N; i++) {
@@ -390,33 +496,60 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
         if (kb.side === side && !profile.inPitCorridor(kb.i * G.ds, side, 4)) active[kb.i] = 1;
       }
     }
-    let i = 0;
-    while (i < N) {
-      if (!active[i]) { i++; continue; }
-      const runPts = [], runY = [];
-      let j = i;
-      while (j < N && active[j]) j++;
-      const endK = j * sub;
-      for (let k = i * sub; k <= endK; k++) {
-        const vi = k % VN;
+    const pushKerbRun = (startK, endK) => {
+      const runPts = [], runY = [], runVi = [];
+      for (let k = startK; k <= endK; k++) {
+        const vi = ((k % VN) + VN) % VN;
         const dM = side * kerbCenterOffset;
         runPts.push(toWorld(vTrack.cx[vi] + vTrack.nx[vi] * dM, vTrack.cy[vi] + vTrack.ny[vi] * dM));
         runY.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
+        runVi.push(vi);
       }
       if (runPts.length >= 2) {
-        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, Math.max(0.16, 1.8 * scale));
+        const tapers = computeKerbTapers(runPts, kerbWIn + kerbWOut, stripeLen);
+        for (let m = 0; m < runPts.length; m++) {
+          const wHereM = 1.50 * (0.04 + 0.96 * tapers[m]);
+          kExtra[runVi[m]] = Math.max(kExtra[runVi[m]], Math.max(0, wHereM - 0.13));
+        }
+        const kg = buildKerbRibbonGeo(runPts, k => runY[k], side, kerbH, kerbWIn, kerbWOut, kerbColA, kerbColB, stripeLen);
         if (kg) kerbGeos.push(kg);
       }
-      i = j;
+    };
+    const firstOff = active.indexOf(0);
+    if (firstOff >= 0) {
+      let p = 0;
+      while (p < N) {
+        if (!active[(firstOff + p) % N]) { p++; continue; }
+        let q = p;
+        while (q < N && active[(firstOff + q) % N]) q++;
+        pushKerbRun(firstOff * sub + p * sub, firstOff * sub + q * sub);
+        p = q;
+      }
+    } else {
+      let i = 0;
+      while (i < N) {
+        if (!active[i]) { i++; continue; }
+        let j = i;
+        while (j < N && active[j]) j++;
+        pushKerbRun(i * sub, j * sub);
+        i = j;
+      }
     }
   }
-  if (kerbGeos.length) group.add(setShadow(new THREE.Mesh(mergeGeos(kerbGeos), makeStdMat(0xffffff, 0.62, 0.06, { vertexColors: true })), true, true));
+  if (kerbGeos.length) {
+    const kerbMat = enhanceKerbMaterial(makeStdMat(0xffffff, 0.78, 0.03, { vertexColors: true }), scale);
+    const kerbMesh = setShadow(new THREE.Mesh(mergeGeos(kerbGeos), kerbMat), true, true);
+    kerbMesh.renderOrder = 12;
+    group.add(kerbMesh);
+  }
 
-  const runoffGeos = [];
+  const runoffGeos = [], runoffSkirtGeos = [];
+  const runoffSkirtW = 0.50;
   for (const side of [-1, 1]) {
-    const active = new Uint8Array(N);
+    const active = runoffActive[String(side)];
     for (const rf of art.runoffs) {
       if (rf.side !== side || profile.inPitCorridor(rf.i * G.ds, side, 8)) continue;
+      if (G.type === 'kart' || (!hasEnoughOsmGravel && G.gravelSide?.[rf.i] === side)) continue;
       const mx1 = G.cx[rf.i] + G.nx[rf.i] * side * (G.hw * 1.55), my1 = G.cy[rf.i] + G.ny[rf.i] * side * (G.hw * 1.55);
       const mx2 = G.cx[rf.i] + G.nx[rf.i] * side * (G.hw * 2.15), my2 = G.cy[rf.i] + G.ny[rf.i] * side * (G.hw * 2.15);
       if (clearance.pitClearance(mx1, my1) < 1.6 || clearance.pitClearance(mx2, my2) < 1.6) continue;
@@ -427,37 +560,60 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
     while (i < N) {
       if (!active[i]) { i++; continue; }
       const lP = [], rP = [], ys = [];
+      const skL = [], skR = [];
       let j = i;
       while (j < N && active[j]) j++;
       const endK = Math.min(VN - 1, j * sub - 1);
       for (let k = i * sub; k <= endK; k++) {
         const vi = k % VN;
+        const dOut = G.hw * 2.15;
         const pIn = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw + 0.8), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw + 0.8));
-        const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 2.15), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 2.15));
-        if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
+        const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * dOut, vTrack.cy[vi] + vTrack.ny[vi] * side * dOut);
+        const pSkOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (dOut + runoffSkirtW), vTrack.cy[vi] + vTrack.ny[vi] * side * (dOut + runoffSkirtW));
+        if (side > 0) {
+          lP.push(pIn); rP.push(pOut);
+          skL.push(pOut); skR.push(pSkOut);
+        } else {
+          lP.push(pOut); rP.push(pIn);
+          skL.push(pSkOut); skR.push(pOut);
+        }
         ys.push(0.046 + profile.elevAt(vTrack.s[vi]));
       }
       if (lP.length >= 2) {
         const rg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 12 * scale);
         if (rg) runoffGeos.push(rg);
+        if (!isStreet) {
+          const skg = buildSkirtRibbonGeo(skL, skR, k => ys[k], k => ys[k], side > 0 ? 1 : 0, side > 0 ? 0 : 1, false, 12 * scale);
+          if (skg) runoffSkirtGeos.push(skg);
+        }
       }
       i = j;
     }
   }
+  let runoffTex = null;
   if (runoffGeos.length) {
-    const rm = new THREE.Mesh(mergeGeos(runoffGeos), new THREE.MeshStandardMaterial({
-      map: createRunoffTexture(theme.runoff, 47), bumpMap: ctx.asphaltBump, bumpScale: 0.02,
-      roughness: 0.9, metalness: 0.03, depthWrite: false,
-    }));
+    runoffTex = createRunoffTexture(theme.runoff, 47);
+    const rm = new THREE.Mesh(mergeGeos(runoffGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
+      map: runoffTex, bumpMap: ctx.asphaltBump, bumpScale: 0.02,
+      roughness: 0.86, metalness: 0.03, depthWrite: false,
+    }), scale));
     rm.receiveShadow = true;
     rm.renderOrder = 8;
     group.add(rm);
+  }
+  if (runoffSkirtGeos.length) {
+    const skMat = createTransitionSkirtMaterial(runoffTex || createRunoffTexture(theme.runoff, 47), ctx.asphaltBump, 0xffffff, scale);
+    const sm = new THREE.Mesh(mergeGeos(runoffSkirtGeos), skMat);
+    sm.receiveShadow = true;
+    sm.renderOrder = 8.5;
+    sm.userData.transitionSkirt = 'runoff';
+    group.add(sm);
   }
 
   if (!isOval && !isStreet && !hasEnoughOsmGravel && G.gravelSide) {
     const procGravel = [];
     for (const side of [-1, 1]) {
-      const ok = new Uint8Array(N);
+      const ok = gravelActive[String(side)];
       for (let i = 0; i < N; i++) {
         if (G.gravelSide[i] !== side || profile.inPitCorridor(i * G.ds, side, 10)) continue;
         let clear = true;
@@ -471,24 +627,232 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel) {
       while (i < N) {
         if (!ok[i]) { i++; continue; }
         const lP = [], rP = [], ys = [];
+        const inM = [], outM = [];
         let j = i;
         while (j < N && ok[j]) j++;
         const endK = Math.min(VN - 1, j * sub - 1);
         for (let k = i * sub; k <= endK; k++) {
           const vi = k % VN;
-          const pIn = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 1.45), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 1.45));
-          const pOut = toWorld(vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 3.0), vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 3.0));
+          const ix = vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 1.45), iy = vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 1.45);
+          const ox = vTrack.cx[vi] + vTrack.nx[vi] * side * (G.hw * 3.0), oy = vTrack.cy[vi] + vTrack.ny[vi] * side * (G.hw * 3.0);
+          inM.push([ix, iy]); outM.push([ox, oy]);
+          const pIn = toWorld(ix, iy);
+          const pOut = toWorld(ox, oy);
           if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
           ys.push(0.030 + profile.elevAt(vTrack.s[vi]));
         }
         if (lP.length >= 2) {
           const gg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 14 * scale);
           if (gg) procGravel.push(gg);
+          if (osmExcludePolys) {
+            const outer = [...inM, ...outM.reverse()];
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (const [px, py] of outer) {
+              if (px < minX) minX = px; if (px > maxX) maxX = px;
+              if (py < minY) minY = py; if (py > maxY) maxY = py;
+            }
+            osmExcludePolys.push({ bbox: { minX, minY, maxX, maxY }, outer, holes: null });
+          }
         }
         i = j;
       }
     }
     if (procGravel.length) addMergedGround(group, procGravel, getGravelMat, 5);
+  }
+
+  return { kerbActive, kerbOuterExtra, runoffActive, gravelActive };
+}
+
+// Ragged asphalt-to-grass transition skirts and near-track shell-textured grass verges/infields.
+function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
+  const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, asphaltMap, asphaltBump, grassBump, grassUniforms } = ctx;
+  if (isStreet) return;
+  const VN = vTrack.N, sub = vTrack.sub;
+  const { kerbActive, kerbOuterExtra, runoffActive, gravelActive } = surfaceFlags;
+
+  const underKerbGeos = [];
+  const trackSkirtGeos = [];
+  const grassVergeGeos = [];
+  const skirtW = 0.48;
+  const sides = [-1, 1];
+
+  const inExcludedPoly = makePolyTester(osmExcludePolys);
+  const isGrassBlocked = (mx, my, nodeIdx) => (
+    clearance.pitClearance(mx, my) < 0.7 ||
+    clearance.otherTrackClearance(mx, my, nodeIdx) < 0.7 ||
+    inExcludedPoly(mx, my)
+  );
+
+  for (const side of sides) {
+    const kAct = kerbActive[String(side)];
+    const kExtra = kerbOuterExtra[String(side)];
+    const rAct = runoffActive[String(side)];
+    const gAct = gravelActive[String(side)];
+    const isOvalOuter = isOval && side !== G.pitSide;
+
+    // 1. Narrow tarmac strip under kerbs + ragged 0.48m transition skirt along non-runoff track borders
+    // (Ovals have concrete outer wall flush with the banked outside, so only the inner oval apron gets a skirt.)
+    let i = 0;
+    while (!isOvalOuter && i < VN) {
+      const nodeI = Math.floor(i / sub) % N;
+      const inPit = profile.inPitCorridor(vTrack.s[i], side, 2);
+      if (inPit || rAct[nodeI]) { i++; continue; }
+      const skL = [], skR = [], skY = [];
+      const ukL = [], ukR = [], ukY = [];
+      let j = i;
+      while (j < VN) {
+        const nj = Math.floor(j / sub) % N;
+        if (profile.inPitCorridor(vTrack.s[j], side, 2) || rAct[nj]) break;
+        const extra = kExtra[j];
+        const dIn = G.hw + extra;
+        const dOut = dIn + skirtW;
+        const mxOut = vTrack.cx[j] + vTrack.nx[j] * side * dOut;
+        const myOut = vTrack.cy[j] + vTrack.ny[j] * side * dOut;
+        if (clearance.pitClearance(mxOut, myOut) <= 0.15 || clearance.otherTrackClearance(mxOut, myOut, nj) <= 0.15) break;
+        const pIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dIn, vTrack.cy[j] + vTrack.ny[j] * side * dIn);
+        const pOut = toWorld(mxOut, myOut);
+        if (side > 0) { skL.push(pIn); skR.push(pOut); } else { skL.push(pOut); skR.push(pIn); }
+        skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0012);
+
+        if (extra > 0.05) {
+          const uIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * G.hw, vTrack.cy[j] + vTrack.ny[j] * side * G.hw);
+          const uOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * (G.hw + extra + 0.03), vTrack.cy[j] + vTrack.ny[j] * side * (G.hw + extra + 0.03));
+          if (side > 0) { ukL.push(uIn); ukR.push(uOut); } else { ukL.push(uOut); ukR.push(uIn); }
+          ukY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0022);
+        } else if (ukL.length >= 2) {
+          const ug = buildFlatRibbonGeo(ukL, ukR, k => ukY[k], k => ukY[k], false, 10 * scale);
+          if (ug) underKerbGeos.push(ug);
+          ukL.length = 0; ukR.length = 0; ukY.length = 0;
+        } else {
+          ukL.length = 0; ukR.length = 0; ukY.length = 0;
+        }
+        j++;
+      }
+      if (ukL.length >= 2) {
+        const ug = buildFlatRibbonGeo(ukL, ukR, k => ukY[k], k => ukY[k], false, 10 * scale);
+        if (ug) underKerbGeos.push(ug);
+      }
+      if (skL.length >= 2) {
+        const closed = i === 0 && j === VN;
+        const sg = buildSkirtRibbonGeo(skL, skR, k => skY[k], k => skY[k], side > 0 ? 1 : 0, side > 0 ? 0 : 1, closed, 10 * scale);
+        if (sg) trackSkirtGeos.push(sg);
+      }
+      i = j > i ? j : i + 1;
+    }
+
+    // 2. Near-track grass verge ribbon extending 12-15cm underneath asphalt/runoff skirts with tapered stray border tufts
+    let gRows = [];
+    const flushGrass = (closed = false) => {
+      if (gRows.length >= 2) {
+        const gg = buildGrassVergeGeo(gRows, closed, 44 * scale);
+        if (gg) grassVergeGeos.push(gg);
+      }
+      gRows = [];
+    };
+    let allValid = true;
+    let prevHasR = null;
+    for (let vi = 0; vi < VN; vi++) {
+      const nodeI = Math.floor(vi / sub) % N;
+      const elev = profile.elevAt(vTrack.s[vi]);
+      if (elev > 0.03 || profile.inPitCorridor(vTrack.s[vi], side, 2) || gAct[nodeI]) {
+        allValid = false;
+        prevHasR = null;
+        flushGrass(false);
+        continue;
+      }
+      const hasR = !isOvalOuter && !!rAct[nodeI];
+      if (prevHasR !== null && hasR !== prevHasR) {
+        allValid = false;
+        flushGrass(false);
+      }
+      prevHasR = hasR;
+      const kEx = (!isOvalOuter && !hasR) ? kExtra[vi] : 0;
+      const wallDist = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const dBorder = isOvalOuter ? (wallDist + 0.30) : hasR ? (G.hw * 2.15) : (G.hw + kEx);
+      const skW = isOvalOuter ? 0.28 : hasR ? 0.50 : skirtW;
+      const yBorder = isOvalOuter ? (0.015 + elev) : hasR ? (0.046 + elev) : profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
+
+      // Check that the near-border grass strip itself is clear of gravel, water, paddock, pit lane, and other track loops
+      const checkD = dBorder + skW + 0.35;
+      if (
+        isGrassBlocked(cx + nx * side * checkD, cy + ny * side * checkD, nodeI) ||
+        isGrassBlocked(cx + nx * side * (checkD + 0.6), cy + ny * side * (checkD + 0.6), nodeI)
+      ) {
+        allValid = false;
+        flushGrass(false);
+        continue;
+      }
+
+      // Probe outward in fine steps so verge grass never overhangs gravel, water, paddock, or adjacent track loops
+      const sk = G.signedK?.[nodeI] ?? 0;
+      let rInsideLim = Infinity;
+      if (side * sk > 1e-4) rInsideLim = Math.max(dBorder + skW + 0.8, (1 / Math.abs(sk)) * 0.85);
+      const maxOut = Math.min(rInsideLim, dBorder + 20, Math.max(wallDist + 10, dBorder + 12));
+      let dOut = Math.min(maxOut, dBorder + skW + 0.6);
+      for (let stepD = dBorder + skW + 1.2; stepD <= maxOut + 1e-4; stepD += 1.2) {
+        const dTry = Math.min(maxOut, stepD);
+        const px = cx + nx * side * (dTry + 0.6), py = cy + ny * side * (dTry + 0.6);
+        if (isGrassBlocked(px, py, nodeI)) break;
+        dOut = dTry;
+      }
+
+      // 5 columns: underlap beneath skirt (14cm+ under outer edge) -> stray border tufts -> verge -> ground blend -> outer fade
+      const d0 = dBorder + 0.08;
+      const d1 = Math.min(dOut - 0.3, Math.max(d0 + 0.05, dBorder + skW - 0.14));
+      const d2 = Math.min(dOut - 0.2, Math.max(d1 + 0.05, dBorder + skW + 0.40));
+      const d3 = Math.min(dOut - 0.1, Math.max(d2 + 0.05, Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55)));
+      const d4 = Math.max(d3 + 0.1, dOut);
+      const ds = [d0, d1, d2, d3, d4];
+      const yGround = Math.min(yBorder - 0.003, 0.015 + elev);
+      const ysRaw = [yBorder - 0.0035, yBorder - 0.0032, yBorder - 0.0025, yGround, Math.min(yGround, 0.012 + elev)];
+      const tapersRaw = [0.0, 0.30, 0.88, 1.0, 0.0];
+
+      const pts = [], ys = [], taper = [];
+      if (side > 0) {
+        for (let c = 0; c < 5; c++) {
+          pts.push(toWorld(cx + nx * ds[c], cy + ny * ds[c]));
+          ys.push(ysRaw[c]);
+          taper.push(tapersRaw[c]);
+        }
+      } else {
+        for (let c = 4; c >= 0; c--) {
+          pts.push(toWorld(cx - nx * ds[c], cy - ny * ds[c]));
+          ys.push(ysRaw[c]);
+          taper.push(tapersRaw[c]);
+        }
+      }
+      gRows.push({ pts, ys, taper });
+    }
+    flushGrass(allValid && gRows.length === VN);
+  }
+
+  if (underKerbGeos.length) {
+    const um = new THREE.Mesh(mergeGeos(underKerbGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
+      map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.02,
+      color: 0x9aa0a8, roughness: 0.88, metalness: 0.03, depthWrite: false,
+    }), scale));
+    um.receiveShadow = true;
+    um.renderOrder = 9;
+    group.add(um);
+  }
+  if (trackSkirtGeos.length) {
+    const skMat = createTransitionSkirtMaterial(asphaltMap, asphaltBump, 0x9aa0a8, scale);
+    const sm = new THREE.Mesh(mergeGeos(trackSkirtGeos), skMat);
+    sm.receiveShadow = true;
+    sm.renderOrder = 11;
+    sm.userData.transitionSkirt = 'asphalt';
+    group.add(sm);
+  }
+  if (grassVergeGeos.length) {
+    const mergedVerge = mergeGeos(grassVergeGeos);
+    if (mergedVerge) {
+      const vergeBaseMat = new THREE.MeshStandardMaterial({
+        map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035,
+        roughness: 0.95, metalness: 0.0,
+      });
+      addGrassShellMeshes(group, mergedVerge, vergeBaseMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.4, true);
+    }
   }
 }
 
@@ -496,9 +860,28 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance } = ctx;
   const VN = vTrack.N, sub = vTrack.sub;
   const trackWallGeos = [];
+  const barrierRuns = [];
   const wallH = Math.max(0.12, (isOval ? 1.45 : 1.15) * scale), wallThick = Math.max(0.035, 0.36 * scale);
   const wallHalfThickM = 0.5 * wallThick / scale;
   const barrierColW = new THREE.Color(theme.barrier || '#edf0f4'), barrierColR = new THREE.Color(theme.kerbA || '#d93832');
+
+  const wallScuffAt = (vi, side) => {
+    const kIdx = Math.floor(vi / sub) % N;
+    const outsideSide = (G.signedK?.[kIdx] ?? 0) >= 0 ? -1 : 1;
+    const cn = vTrack.cn[vi] || 0;
+    if (isOval) return side === -G.pitSide ? (0.35 + 0.65 * Math.min(1, cn * 1.5)) : 0.18;
+    return side === outsideSide ? (0.28 + 0.72 * Math.min(1, cn * 1.4)) : (0.18 + 0.22 * cn);
+  };
+
+  const pushWallRun = (pts, ys, colB, stripeLen, closed, side) => {
+    if (pts.length < 2) return;
+    const unf = unfoldOffsetPolyline(pts, ys, closed);
+    const sm = smoothAcuteCorners(unf.pts, unf.ys, closed, Math.max(wallThick * 2.5, 1.4 * scale));
+    if (sm.pts.length < 2) return;
+    const g = buildWallRibbonGeo(sm.pts, k => sm.ys[k], wallH, wallThick, barrierColW, colB, stripeLen, closed, scale, null, true);
+    if (g) trackWallGeos.push(g);
+    barrierRuns.push({ pts: sm.pts, ys: sm.ys, closed, side });
+  };
 
   const addTrackSideWalls = (side, condFn, closedLoop = false) => {
     if (closedLoop) {
@@ -508,11 +891,11 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
         const wx = vTrack.cx[vi] + vTrack.nx[vi] * dM;
         const wy = vTrack.cy[vi] + vTrack.ny[vi] * dM;
         if (clearance.asphaltClearance(wx, wy) <= 0.25) continue;
-        pts.push(toWorld(wx, wy));
+        const w = toWorld(wx, wy);
+        pts.push({ x: w.x, z: w.z, m: wallScuffAt(vi, side) });
         ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
-      const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, null, 0, true);
-      if (g) trackWallGeos.push(g);
+      pushWallRun(pts, ys, null, 0, true, side);
       return;
     }
     let i = 0;
@@ -523,10 +906,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
       while (j < N && condFn(j)) j++;
       const endK = Math.min(VN - 1, j * sub - 1);
       const flush = () => {
-        if (pts.length >= 2) {
-          const g = buildWallRibbonGeo(pts, k => ys[k], wallH, wallThick, barrierColW, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false);
-          if (g) trackWallGeos.push(g);
-        }
+        pushWallRun(pts, ys, isStreet ? barrierColR : null, isStreet ? Math.max(0.5, 8 * scale) : 0, false, side);
         pts = []; ys = [];
       };
       for (let k = i * sub; k <= endK; k++) {
@@ -538,7 +918,8 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
           flush();
           continue;
         }
-        pts.push(toWorld(wx, wy));
+        const w = toWorld(wx, wy);
+        pts.push({ x: w.x, z: w.z, m: wallScuffAt(vi, side) });
         ys.push(profile.surfaceYAt(vTrack.s[vi], side * G.hw));
       }
       flush();
@@ -561,7 +942,11 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   }
 
   const allWallGeos = [...osmBarrierGeos, ...trackWallGeos];
-  if (allWallGeos.length) group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), makeStdMat(0xffffff, 0.65, 0.14, { vertexColors: true })), true, true));
+  if (allWallGeos.length) {
+    const wallMat = enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, isOval ? 1.45 : 1.15);
+    group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), wallMat), true, true));
+  }
+  return barrierRuns;
 }
 
 function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
@@ -626,15 +1011,16 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     }
   }
 
-  const boardTexCache = new Map(), postMat = makeStdMat(0x2d333d, 0.6, 0.4);
+  const boardMatCache = new Map(), postMat = makeStdMat(0x2d333d, 0.6, 0.4);
   const bw = Math.max(0.18, 1.8 * scale), bh = Math.max(0.14, 1.35 * scale), postH = bh * 0.7;
+  const boardsGroup = new THREE.Group();
   for (const bz of art.brakeZones || []) {
     for (const b of bz.boards || []) {
       const q = pose(G, b.s, b.side * (G.hw + 2.4)), w = toWorld(q.x, q.y), by = profile.surfaceYAt(b.s, b.side * G.hw);
-      let tex = boardTexCache.get(b.dist);
-      if (!tex) { tex = createBrakeBoardTexture(b.dist); boardTexCache.set(b.dist, tex); }
+      let bMat = boardMatCache.get(b.dist);
+      if (!bMat) { bMat = makeStdMat(0xffffff, 0.55, 0.05, { map: createBrakeBoardTexture(b.dist) }); boardMatCache.set(b.dist, bMat); }
       const bg = new THREE.Group();
-      const panel = setShadow(new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, 0.14 * scale), bh, bw), makeStdMat(0xffffff, 0.55, 0.05, { map: tex })));
+      const panel = setShadow(new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, 0.14 * scale), bh, bw), bMat));
       panel.position.y = postH + bh * 0.5;
       bg.add(panel);
       for (const sgn of [-0.34, 0.34]) {
@@ -642,8 +1028,12 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         post.position.set(0, postH * 0.5, sgn * bw);
         bg.add(post);
       }
-      bg.position.set(w.x, by, w.z); bg.rotation.y = -q.a; group.add(bg);
+      bg.position.set(w.x, by, w.z); bg.rotation.y = -q.a; boardsGroup.add(bg);
     }
+  }
+  if (boardsGroup.children.length) {
+    mergeStaticMeshes(boardsGroup);
+    group.add(boardsGroup);
   }
 
   const gantryGroup = new THREE.Group();
@@ -658,21 +1048,23 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     post.position.set(0, gHeight * 0.5, sgn * gSpan * 0.49);
     gantryGroup.add(post);
   }
-  const startLightMats = [], podGeo = new THREE.CylinderGeometry(Math.max(0.04, 0.32 * scale), Math.max(0.04, 0.32 * scale), Math.max(0.06, 0.4 * scale), 10);
+  const startLightMats = [], startLightPods = [], podGeo = new THREE.CylinderGeometry(Math.max(0.04, 0.32 * scale), Math.max(0.04, 0.32 * scale), Math.max(0.06, 0.4 * scale), 10);
   podGeo.rotateZ(Math.PI / 2);
   for (let i = 0; i < 5; i++) {
     const lMat = new THREE.MeshStandardMaterial({ color: 0x3b0d0d, emissive: 0xff2211, emissiveIntensity: 0.15, roughness: 0.25 });
     startLightMats.push(lMat);
     const pod = new THREE.Mesh(podGeo, lMat);
     pod.position.set(-Math.max(0.09, 0.68 * scale), gHeight - Math.max(0.04, 0.2 * scale), (i - 2) * (gSpan * 0.13));
+    startLightPods.push(pod);
     gantryGroup.add(pod);
   }
+  mergeStaticMeshes(gantryGroup, { skip: new Set(startLightPods) });
   gantryGroup.position.set(sfWorld.x, sfY, sfWorld.z); gantryGroup.rotation.y = -sfPose.a;
   ctx.markOccluder(gantryGroup);
   group.add(gantryGroup);
 
   const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
-  const bayTrimMats = [];
+  let fasciaInst = null;
   const gar = findFallbackGarage(G, clearance, overlapsBuilding);
   if (gar) {
     const gw = toWorld(gar.pose.x, gar.pose.y);
@@ -687,6 +1079,8 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       : gLen / 10;
     const bayGeo = new THREE.BoxGeometry(baySlotW * 0.68, gH * 0.50, 0.04);
     const fasciaGeo = new THREE.BoxGeometry(baySlotW * 0.82, gH * 0.16, 0.06);
+    fasciaInst = new THREE.InstancedMesh(fasciaGeo, makeStdMat(0xffffff, 0.45, 0.15), 10);
+    const fDummy = new THREE.Object3D(), fCol = new THREE.Color();
     for (let b = 0; b < 10; b++) {
       const bayX = gar.aligned
         ? Math.max(-gLen * 0.46, Math.min(gLen * 0.46, (G.pit.stalls[b] ?? 0) * scale))
@@ -694,12 +1088,14 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
       const bay = new THREE.Mesh(bayGeo, bayMat);
       bay.position.set(bayX, gH * 0.27, bayFaceZ);
       garGroup.add(bay);
-      const trimMat = makeStdMat(LIV.open[b % LIV.open.length][0], 0.45, 0.15);
-      bayTrimMats.push(trimMat);
-      const fascia = new THREE.Mesh(fasciaGeo, trimMat);
-      fascia.position.set(bayX, gH * 0.66, bayFaceZ);
-      garGroup.add(fascia);
+      fDummy.position.set(bayX, gH * 0.66, bayFaceZ);
+      fDummy.updateMatrix();
+      fasciaInst.setMatrixAt(b, fDummy.matrix);
+      fasciaInst.setColorAt(b, fCol.set(LIV.open[b % LIV.open.length][0]));
     }
+    if (fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
+    mergeStaticMeshes(garGroup);
+    garGroup.add(fasciaInst);
     garGroup.position.set(gw.x, 0.02, gw.z); garGroup.rotation.y = -gar.pose.a; ctx.markOccluder(garGroup); group.add(garGroup);
   }
 
@@ -716,7 +1112,9 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         addBox(gsGroup, len, th, (dep / 5) * 1.02, makeStdMat(gsBaseCol.clone().multiplyScalar(0.84 + 0.16 * f1), 0.72, 0.1), 0, th * 0.5, tz);
       }
       addBox(gsGroup, len * 1.04, maxH * 0.09, dep * 0.75, makeStdMat(theme.grandstandRim, 0.55, 0.12), 0, maxH * 1.2, backDir * dep * 0.15);
-      for (let p = 0; p < 5; p++) addBox(gsGroup, Math.max(0.06, 0.45 * scale), maxH * 1.2, Math.max(0.06, 0.45 * scale), makeStdMat(0x525d6d, 0.6, 0.35), ((p / 4) - 0.5) * len * 0.92, maxH * 0.6, backDir * dep * 0.46);
+      const gsPostMat = makeStdMat(0x525d6d, 0.6, 0.35);
+      for (let p = 0; p < 5; p++) addBox(gsGroup, Math.max(0.06, 0.45 * scale), maxH * 1.2, Math.max(0.06, 0.45 * scale), gsPostMat, ((p / 4) - 0.5) * len * 0.92, maxH * 0.6, backDir * dep * 0.46);
+      mergeStaticMeshes(gsGroup);
       gsGroup.position.set(gw.x, 0.02, gw.z); gsGroup.rotation.y = -gs.pose.a; ctx.markOccluder(gsGroup); group.add(gsGroup);
     }
   }
@@ -729,7 +1127,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
         startLightMats[i].emissiveIntensity = on ? 3.5 : 0.1;
       }
     },
-    bayTrimMats,
+    fasciaInst,
   };
 }
 
@@ -751,20 +1149,29 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const { map: grassTex, bump: grassBump } = createGrassTextures(theme, isStreet);
   const groundTileM = isStreet ? 28 : 44;
   const groundRep = Math.max(18, Math.min(180, Math.round(2400 / (groundTileM * scale))));
-  grassTex.repeat.set(groundRep, groundRep);
+  const groundMap = grassTex.clone();
+  groundMap.needsUpdate = true;
+  groundMap.userData = { shared: false };
+  groundMap.repeat.set(groundRep, groundRep);
   const groundBump = grassBump.clone();
   groundBump.needsUpdate = true;
+  groundBump.userData = { shared: false };
   groundBump.repeat.set(groundRep, groundRep);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), new THREE.MeshStandardMaterial({
-    map: grassTex, bumpMap: groundBump, bumpScale: isStreet ? 0.02 : 0.04,
-    roughness: 0.94, metalness: 0.02,
-    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
-  }));
-  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.renderOrder = 0;
-  group.add(ground);
-
   const vTrack = buildVisualTrackSamples(G, 2.0);
   const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
+  const grassUniforms = createGrassSharedUniforms(scale);
+
+  const groundGeo = new THREE.PlaneGeometry(2400, 2400);
+  groundGeo.rotateX(-Math.PI / 2);
+  const groundMat = new THREE.MeshStandardMaterial({
+    map: groundMap, bumpMap: groundBump, bumpScale: isStreet ? 0.02 : 0.04,
+    roughness: 0.94, metalness: 0.02,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+  });
+  if (!isStreet) enhanceBaseGrassMaterial(groundMat, grassUniforms);
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.receiveShadow = true; ground.renderOrder = 0;
+  group.add(ground);
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   let cachedGravelMat = null;
   const getGravelMat = () => cachedGravelMat || (cachedGravelMat = new THREE.MeshStandardMaterial({
@@ -775,39 +1182,63 @@ export function buildTrackScene(G, T, toWorld, scale) {
     N: G.N, vTrack, hw: G.hw * scale,
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
-    asphaltMap, asphaltBump, grassBump, getGravelMat,
-    whitePaintMat: new THREE.MeshStandardMaterial({ color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false }),
+    asphaltMap, asphaltBump, grassBump, getGravelMat, grassUniforms,
+    whitePaintMat: new THREE.MeshStandardMaterial({
+      color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    }),
   };
 
-  const { waterMat, osmBarrierGeos, osmBuildingsBox, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
+  const { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
   buildRoadSurface(ctx);
-  const pitStalls = buildPitLane(ctx);
-  buildKerbsAndRunoff(ctx, hasEnoughOsmGravel);
-  buildSafetyBarriers(ctx, osmBarrierGeos);
-  const { setStartLights, bayTrimMats } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
+  const pitState = buildPitLane(ctx);
+  const pitStalls = pitState.pitStalls;
+  const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys);
+  buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
+  const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
+  const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox);
-  buildChaseScenery(ctx, osmBuildingsBox);
+  buildChaseScenery(ctx, osmBuildingsBox, barrierRuns);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
+
+  const _pitCol = new THREE.Color();
+  const _pitDummy = new THREE.Object3D();
+  _pitDummy.rotation.order = 'YXZ';
 
   function setPitTeams(cars) {
     if (!cars) return;
+    let c1Dirty = false, c2Dirty = false, fasciaDirty = false;
     for (let slot = 0; slot < pitStalls.length; slot++) {
       const car = (Array.isArray(cars) ? cars.find(c => c && c.id === slot) : null) ?? cars[slot];
       if (!car) continue;
       const st = pitStalls[slot];
       if (car.c1) {
-        st.padMat.color.set(car.c1);
-        st.suitMat.color.set(car.c1);
-        st.lollipopTrimMat.color.set(car.c1);
-        if (bayTrimMats[slot]) bayTrimMats[slot].color.set(car.c1);
+        _pitCol.set(car.c1);
+        pitState.padInst.setColorAt(slot, _pitCol);
+        pitState.lolliTrimInst.setColorAt(slot, _pitCol);
+        for (let k = 0; k < st.crew.length; k++) pitState.crewTorsoInst.setColorAt(st.crew[k].idx, _pitCol);
+        if (fasciaInst) { fasciaInst.setColorAt(slot, _pitCol); fasciaDirty = true; }
+        c1Dirty = true;
       }
       if (car.c2) {
-        st.accentMat.color.set(car.c2);
-        st.helmetMat.color.set(car.c2);
+        _pitCol.set(car.c2);
+        if (pitState.accentInst) pitState.accentInst.setColorAt(slot, _pitCol);
+        for (let k = 0; k < st.crew.length; k++) pitState.crewHelmInst.setColorAt(st.crew[k].idx, _pitCol);
         st.lollipopDiscMat.color.set(car.c2);
         st.lollipopDiscMat.emissive.set(car.c2);
+        c2Dirty = true;
       }
     }
+    if (c1Dirty) {
+      if (pitState.padInst.instanceColor) pitState.padInst.instanceColor.needsUpdate = true;
+      if (pitState.lolliTrimInst.instanceColor) pitState.lolliTrimInst.instanceColor.needsUpdate = true;
+      if (pitState.crewTorsoInst.instanceColor) pitState.crewTorsoInst.instanceColor.needsUpdate = true;
+    }
+    if (c2Dirty) {
+      if (pitState.accentInst?.instanceColor) pitState.accentInst.instanceColor.needsUpdate = true;
+      if (pitState.crewHelmInst.instanceColor) pitState.crewHelmInst.instanceColor.needsUpdate = true;
+    }
+    if (fasciaDirty && fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
   }
 
   let lastCrewTime = null;
@@ -817,6 +1248,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     const pivotAlpha = 1 - Math.exp(-10 * dt);
     const crewAlpha = 1 - Math.exp(-14 * dt);
     const list = Array.isArray(cars) ? cars : [];
+    let lolliDirty = false, crewDirty = false;
 
     for (let slot = 0; slot < pitStalls.length; slot++) {
       const st = pitStalls[slot];
@@ -836,14 +1268,45 @@ export function buildTrackScene(G, T, toWorld, scale) {
         }
       }
       const targetRot = stopping ? st.lolliDownAngle : 0;
-      st.lollipopPivot.rotation.x += (targetRot - st.lollipopPivot.rotation.x) * pivotAlpha;
+      const nextRot = st.lolliRotX + (targetRot - st.lolliRotX) * pivotAlpha;
+      if (Math.abs(nextRot - st.lolliRotX) > 1e-4) {
+        st.lolliRotX = nextRot;
+        st.lollipopPivot.rotation.x = nextRot;
+        _pitDummy.position.set(st.lolliX, st.lolliY, st.lolliZ);
+        _pitDummy.rotation.set(nextRot, st.lolliYaw, 0);
+        _pitDummy.updateMatrix();
+        pitState.lolliArmInst.setMatrixAt(slot, _pitDummy.matrix);
+        pitState.lolliTrimInst.setMatrixAt(slot, _pitDummy.matrix);
+        lolliDirty = true;
+      }
       for (let k = 0; k < st.crew.length; k++) {
         const cr = st.crew[k];
         const targetY = servicing
           ? cr.baseY + Math.abs(Math.sin(timeSec * 9.0 + slot * 1.3 + k * 2.1)) * st.crewBobAmp
           : cr.baseY;
-        cr.group.position.y += (targetY - cr.group.position.y) * crewAlpha;
+        const nextY = cr.curY + (targetY - cr.curY) * crewAlpha;
+        if (Math.abs(nextY - cr.curY) > 1e-4) {
+          cr.curY = nextY;
+          _pitDummy.position.set(cr.x, nextY, cr.z);
+          _pitDummy.rotation.set(0, cr.yaw, 0);
+          _pitDummy.updateMatrix();
+          pitState.crewLegInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewTorsoInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewHelmInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          pitState.crewVisorInst.setMatrixAt(cr.idx, _pitDummy.matrix);
+          crewDirty = true;
+        }
       }
+    }
+    if (lolliDirty) {
+      pitState.lolliArmInst.instanceMatrix.needsUpdate = true;
+      pitState.lolliTrimInst.instanceMatrix.needsUpdate = true;
+    }
+    if (crewDirty) {
+      pitState.crewLegInst.instanceMatrix.needsUpdate = true;
+      pitState.crewTorsoInst.instanceMatrix.needsUpdate = true;
+      pitState.crewHelmInst.instanceMatrix.needsUpdate = true;
+      pitState.crewVisorInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -858,7 +1321,9 @@ export function buildTrackScene(G, T, toWorld, scale) {
     updatePitCrew,
     setOccluderView: occGhost.setView,
     dispose: occGhost.dispose,
-    update(timeSec) {
+    grassUniforms,
+    update(timeSec, camInfo = null) {
+      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
     },

@@ -133,9 +133,10 @@ function runTrackBenchmark(trackId, tierId = 'f2', lapsTarget = 3, seed = 101) {
 {
   const res = runTrackBenchmark('spa', 'f2', 3, 303);
   assert.equal(res.laps, 3, `Spa F2 car must complete 3 clean laps, got ${res.laps}`);
+  assert.ok(res.offSteps < 20, `Spa F2 off-track steps should stay low (< 20), got ${res.offSteps}`);
   assert.ok(res.lapWideMiss[2] < 0.95, `Spa F2 Lap 3 average wide apex miss should stay < 0.95m, got ${res.lapWideMiss[2].toFixed(2)}m`);
   assert.ok(res.adaptedBins >= 4, `Spa F2 must adapt corner bins, got ${res.adaptedBins}`);
-  console.log(`4. Spa F2 benchmark (best=${res.bestLap.toFixed(2)}s, wideMiss L1=${res.lapWideMiss[0].toFixed(2)}m -> L3=${res.lapWideMiss[2].toFixed(2)}m, adaptedBins=${res.adaptedBins}): PASS`);
+  console.log(`4. Spa F2 benchmark (best=${res.bestLap.toFixed(2)}s, wideMiss L1=${res.lapWideMiss[0].toFixed(2)}m -> L3=${res.lapWideMiss[2].toFixed(2)}m, offSteps=${res.offSteps}, adaptedBins=${res.adaptedBins}): PASS`);
 }
 
 // 5. Direct unit test of updateCornerAdapt: washout trims adaptV & shifts adaptD inside; clean spare-grip pushes adaptV up

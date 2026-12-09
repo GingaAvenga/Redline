@@ -185,21 +185,25 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const muBase = muPlan * (R.carKind === 'kart' ? 0.77 : 0.81) * drvMargin * drvMargin;
   const cosBank = G.cosBank, sinBank = G.sinBank;
   const refLine = R.corridorLine || G.line;
-  let lastKEff = 0;
+  let lastKEff = 0, lastDsStep = G.ds;
   const capAt = k => {
     const j = (i0 + k) % G.N;
     const dist = k * G.ds;
+    const refJ = refLine[j];
     const laneD = holdDist > 0
-      ? (dist <= holdDist ? planTgt : refLine[j] + (planTgt - refLine[j]) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
-      : refLine[j] + (c.d - refLine[j]) * Math.max(0, 1 - dist / (R.L * 10));
-    const off = Math.abs(laneD - refLine[j]);
-    let kEff = R.kLocal[j];
-    if (off > 0.25 && R.kLocal[j] > 1e-4) {
-      const kc = R.kCenter[j];
+      ? (dist <= holdDist ? planTgt : refJ + (planTgt - refJ) * Math.max(0, 1 - (dist - holdDist) / (R.L * 6)))
+      : refJ + (c.d - refJ) * Math.max(0, 1 - dist / (R.L * 10));
+    const off = Math.abs(laneD - refJ);
+    const kLoc = R.kLocal[j];
+    let kEff = kLoc;
+    const kc = R.kCenter[j];
+    if (off > 0.25 && kLoc > 1e-4) {
       const kOff = Math.abs(kc) / Math.max(0.35, 1 - kc * laneD);
-      kEff = Math.max(R.kLocal[j], R.kLocal[j] + (kOff - R.kLocal[j]) * Math.min(1, off / G.hw));
+      kEff = Math.max(kLoc, kLoc + (kOff - kLoc) * Math.min(1, off / G.hw));
     }
     lastKEff = kEff;
+    lastDsStep = G.ds * clamp(1 - kc * laneD, 0.4, 1.6);
+    if (Math.abs(kEff) < 1e-6 && R.lockLim[j] > 0) return Infinity;
     const marbles = kEff > 0.004 ? 1 - 0.04 * Math.min(1, off / G.hw) : 1;
     const cosB = cosBank[j], sinB = sinBank[j];
     const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);
@@ -219,13 +223,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   for (let k = nLook; k >= 1; k--) {
     const vCap = capAt(k);
     const aStep = stepBrake(vPlan, lastKEff);
-    vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * G.ds));
+    vPlan = Math.min(vCap, Math.sqrt(vPlan * vPlan + 2 * aStep * lastDsStep));
   }
-  const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff;
+  const vc0 = Math.min(vTerm * 1.25, capAt(0)), kEff0 = lastKEff, dsStep0 = lastDsStep;
   const vc1 = Math.min(vTerm * 1.25, capAt(1));
   const vCapNow = vc0 + (vc1 - vc0) * frac;
   const aStep0 = stepBrake(vPlan, kEff0);
-  vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * G.ds));
+  vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aStep0 * (1 - frac) * dsStep0));
   // State-aware corner entry: if wide of the upcoming apex or drifting outward, trim speed to reclaim the line
   if (c.pitState === 'none' && c.recState === 'NORMAL' && c.v > 12) {
     let kPeak = Math.abs(G.signedK[i0] || 0), skPeak = G.signedK[i0] || 0, peakJ = i0;
@@ -235,14 +239,15 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       const sk = G.signedK[j] || 0;
       if (Math.abs(sk) > kPeak) { kPeak = Math.abs(sk); skPeak = sk; peakJ = j; }
     }
-    if (kPeak > 0.0055 && skPeak !== 0 && peakJ !== i0 && kPeak >= Math.abs(G.signedK[i0] || 0) * 0.95) {
+    if (kPeak > 0.0055 && skPeak !== 0 && kPeak >= Math.abs(G.signedK[i0] || 0) * 0.95) {
       const tSign = Math.sign(skPeak);
       const idealNow = R.corridorLine ? R.corridorLine[i0] : G.line[i0];
       const outErr = (c.d - idealNow) * (-tSign);
       const angHere = G.ang[i0];
       const vLatTrack = -c.vx * Math.sin(angHere) + c.vy * Math.cos(angHere);
       const vOut = vLatTrack * (-tSign);
-      if (outErr > 0.65 || (outErr > 0.25 && vOut > 0.9)) {
+      const sliding = peakJ === i0 && (Math.abs(c.yaw || 0) > 0.22 || (c.frontSat || 0) > 0.88);
+      if ((peakJ !== i0 && outErr > 0.65) || ((peakJ !== i0 || sliding) && outErr > 0.25 && vOut > 0.9)) {
         const trim = 1 - clamp(Math.max(0, outErr - 0.55) * 0.042 + Math.max(0, vOut - 0.7) * 0.020, 0, 0.16);
         vPlan *= trim;
       }
@@ -337,8 +342,17 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   }
   if (c.pitReq && c.pitState === 'none') {
     const sRel = sRelOf(G, c.s);
-    if (sRel >= G.pit.entryStartS - 160 && sRel < G.pit.entryStartS) {
-      const pitEntryV = (R.carKind === 'kart' ? 16.7 : 22.2) * 1.15;
+    const approachWin = Math.max(160, c.v * 3.5);
+    if (sRel >= G.pit.entryStartS - approachWin && sRel < G.pit.entryStartS) {
+      const pitLimit = R.carKind === 'kart' ? 16.7 : 22.2;
+      const entryLen = Math.max(0, G.pit.limitStartS - G.pit.entryStartS);
+      const aEntryPlan = Math.min((R.veh.maxBrakeG || 1.8) * 9.81 * 0.52, 11.0);
+      const chuteCapV = Math.sqrt(pitLimit * pitLimit + 2 * aEntryPlan * Math.max(0, entryLen - 16));
+      const latShift = Math.abs((G.pit.fastD ?? G.pit.laneD) - G.pit.side * G.hw * 0.72);
+      const blendEff = Math.max(10, entryLen * 0.84);
+      const kEntry = 0.5 * latShift * (Math.PI / blendEff) * (Math.PI / blendEff);
+      const vLatMax = Math.sqrt(0.45 * (R.veh.mu0 || 1.5) * muPlan * 9.81 / Math.max(1e-4, kEntry));
+      const pitEntryV = Math.max(pitLimit * 1.15, Math.min(pitLimit * 2.15, chuteCapV, vLatMax));
       const distEntry = G.pit.entryStartS - sRel;
       const aPit = Math.max(3, Math.min(aMech, (R.veh.mu0 || 1.5) * muPlan * 9.81 * 0.80) * brkMargin);
       vd = Math.min(vd, Math.sqrt(pitEntryV * pitEntryV + 2 * aPit * 0.75 * Math.max(0, distEntry)));
@@ -573,7 +587,8 @@ export function steerControl(R, c) {
       const edgeD = G.pit.side * G.hw * 0.72;
       const blendEnd = G.pit.limitStartS - Math.min(10, G.pit.blendLen * 0.16);
       const u = clamp((sRelLook - G.pit.entryStartS) / Math.max(1, blendEnd - G.pit.entryStartS), 0, 1);
-      const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const uEff = Math.pow(u, 0.78);
+      const b = 0.5 - 0.5 * Math.cos(Math.PI * uEff);
       pitTgtD = edgeD + (laneTgtD - edgeD) * b;
     } else if (c.pitState === 'lane') {
       pitTgtD = laneTgtD;
@@ -701,7 +716,7 @@ export function recover(R, c, act, vd, rng, ev) {
 
 
 // Unified spatial awareness: gaze lookahead, left/right mirrors, blind spots, and wall/kerb margins.
-export function perceive(R, c, act, lim) {
+function perceive(R, c, act, lim) {
   const G = R.G;
   const cnNow = G.cn[c.segIdx];
   const skill = c.drv?.skill ?? 0.6;
@@ -1024,7 +1039,8 @@ export function think(R, c, act, rng, lim) {
 
   if (c.pitReq && c.pitState === 'none') {
     const sRel = sRelOf(G, c.s);
-    if (sRel >= G.pit.entryStartS - 160 && sRel < G.pit.entryStartS) {
+    const approachWin = Math.max(160, c.v * 3.5);
+    if (sRel >= G.pit.entryStartS - approachWin && sRel < G.pit.entryStartS) {
       wantD = G.pit.side * G.hw * (R.oval ? 0.90 : 0.72);
     }
   }

@@ -39,14 +39,27 @@ export function createEventSfx(getState) {
       setPannerPos(panner, ac.carX, ac.carY, ac.carZ, now);
       panner.connect(masterGain);
 
-      const cleanupNodes = [panner];
+      const occLpf = ctx.createBiquadFilter();
+      occLpf.type = 'lowpass';
+      occLpf.frequency.value = ac.directLpfHz;
+      occLpf.connect(panner);
+
+      const cleanupNodes = [occLpf, panner];
       const sendReverb = (node, amount) => {
         if (!revBuses || amount <= 0) return;
-        const rs = ctx.createGain();
-        rs.gain.value = clamp((ac.reverb.concrete * 0.65 + ac.reverb.open * 0.25) * amount, 0.02, 0.7);
-        node.connect(rs);
-        rs.connect(revBuses.concrete.conv);
-        cleanupNodes.push(rs);
+        const sends = [
+          ['concrete', ac.reverb.concrete * 0.72 * amount],
+          ['forest', ac.reverb.forest * 0.52 * amount],
+          ['open', ac.reverb.open * 0.35 * amount],
+        ];
+        for (const [k, g] of sends) {
+          if (g < 0.02 || !revBuses[k]?.conv) continue;
+          const rs = ctx.createGain();
+          rs.gain.value = clamp(g, 0.02, 0.7);
+          node.connect(rs);
+          rs.connect(revBuses[k].conv);
+          cleanupNodes.push(rs);
+        }
       };
 
       if (isContact) {
@@ -66,7 +79,7 @@ export function createEventSfx(getState) {
         clackEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.11);
         clackSrc.connect(clackBp);
         clackBp.connect(clackEnv);
-        clackEnv.connect(panner);
+        clackEnv.connect(occLpf);
         sendReverb(clackEnv, 0.45);
         clackSrc.start(startAt, Math.random() * 0.5, 0.14);
 
@@ -81,7 +94,7 @@ export function createEventSfx(getState) {
         thudEnv.gain.exponentialRampToValueAtTime(peak * 0.75, startAt + 0.008);
         thudEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.1);
         thudOsc.connect(thudEnv);
-        thudEnv.connect(panner);
+        thudEnv.connect(occLpf);
         thudOsc.start(startAt);
         thudOsc.stop(startAt + 0.11);
         cleanupNodes.push(clackEnv, thudEnv);
@@ -105,7 +118,7 @@ export function createEventSfx(getState) {
         subEnv.gain.exponentialRampToValueAtTime(peak * 0.9, startAt + 0.01);
         subEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.22);
         subOsc.connect(subEnv);
-        subEnv.connect(panner);
+        subEnv.connect(occLpf);
         subOsc.start(startAt);
         subOsc.stop(startAt + 0.24);
 
@@ -121,7 +134,7 @@ export function createEventSfx(getState) {
         crunchEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
         crunchSrc.connect(crunchLp);
         crunchLp.connect(crunchEnv);
-        crunchEnv.connect(panner);
+        crunchEnv.connect(occLpf);
         sendReverb(crunchEnv, 0.85);
         crunchSrc.start(startAt, Math.random() * 0.5, dur + 0.05);
 
@@ -137,7 +150,7 @@ export function createEventSfx(getState) {
         rattleEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur * 0.65);
         rattleSrc.connect(rattleHp);
         rattleHp.connect(rattleEnv);
-        rattleEnv.connect(panner);
+        rattleEnv.connect(occLpf);
         rattleSrc.start(startAt, Math.random() * 0.5, dur * 0.7);
         cleanupNodes.push(subEnv, crunchEnv, rattleEnv);
 
@@ -159,7 +172,7 @@ export function createEventSfx(getState) {
         snapEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.14);
         snapSrc.connect(snapBp);
         snapBp.connect(snapEnv);
-        snapEnv.connect(panner);
+        snapEnv.connect(occLpf);
         sendReverb(snapEnv, 0.55);
         snapSrc.start(startAt, Math.random() * 0.5, 0.16);
         cleanupNodes.push(snapEnv);

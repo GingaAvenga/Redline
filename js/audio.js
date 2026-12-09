@@ -11,10 +11,14 @@ export function createAudioEngine() {
   let limiterComp = null;
   let noiseBuf = null;
   let revBuses = null;
+  let ambBed = null;
   let workletReady = false;
   let workletLoading = false;
-  let banksLoading = false;
-  let banksLoaded = false;
+  let activeTierId = null;
+  let manifestCache = null;
+  let manifestPromise = null;
+  const familyPromises = new Map();
+  const attemptedFamilies = new Set();
   let enabled = false;
   let debugRays = false;
   let volume = 0.7;
@@ -55,29 +59,55 @@ export function createAudioEngine() {
     return null;
   }
 
-  async function loadBuiltInBanks() {
-    if (!ctx || banksLoading || banksLoaded) return;
-    banksLoading = true;
-    try {
-      const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
-      let manifest = embedded?.manifest || null;
-      if (!manifest && typeof fetch === 'function') {
-        const res = await fetch('./assets/audio/manifest.json');
-        if (!res.ok) return;
-        manifest = await res.json();
+  async function getManifest() {
+    if (manifestCache) return manifestCache;
+    if (manifestPromise) return manifestPromise;
+    manifestPromise = (async () => {
+      try {
+        const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
+        let manifest = embedded?.manifest || null;
+        if (!manifest && typeof fetch === 'function') {
+          const res = await fetch('./assets/audio/manifest.json');
+          if (!res?.ok) return null;
+          manifest = await res.json();
+        }
+        if (manifest?.families) manifestCache = manifest;
+        return manifestCache;
+      } catch {
+        return null;
+      } finally {
+        manifestPromise = null;
       }
-      if (!manifest?.families) return;
+    })();
+    return manifestPromise;
+  }
 
-      const getWavBytes = async rel => {
-        if (embedded?.getWavBuffer) return await embedded.getWavBuffer(rel);
-        const r = await fetch(`./assets/audio/${rel}`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return await r.arrayBuffer();
-      };
+  function findFamilyForTier(manifest, tierId) {
+    if (!manifest?.families || !tierId) return null;
+    if (manifest.tiers && manifest.tiers[tierId] && manifest.families[manifest.tiers[tierId]]) {
+      return [manifest.tiers[tierId], manifest.families[manifest.tiers[tierId]]];
+    }
+    for (const [famId, fam] of Object.entries(manifest.families)) {
+      if (Array.isArray(fam?.tiers) && fam.tiers.includes(tierId)) return [famId, fam];
+    }
+    return null;
+  }
 
-      const families = Object.values(manifest.families);
-      await Promise.all(families.map(async fam => {
-        if (!Array.isArray(fam?.zones) || !Array.isArray(fam?.tiers)) return;
+  async function ensureFamilyLoaded(famId, fam) {
+    if (!ctx || !famId || !fam || !Array.isArray(fam.zones) || !Array.isArray(fam.tiers)) return false;
+    if (attemptedFamilies.has(famId)) return false;
+    if (familyPromises.has(famId)) return familyPromises.get(famId);
+
+    const embedded = typeof globalThis !== 'undefined' ? globalThis.__REDLINE_ENGINE_BANKS__ : null;
+    const getWavBytes = async rel => {
+      if (embedded?.getWavBuffer) return await embedded.getWavBuffer(rel);
+      const r = await fetch(`./assets/audio/${rel}`);
+      if (!r?.ok) throw new Error(`HTTP ${r?.status}`);
+      return await r.arrayBuffer();
+    };
+
+    const p = (async () => {
+      try {
         const decodedZones = await Promise.all(fam.zones.map(async z => {
           const [offAb, onAb] = await Promise.all([getWavBytes(z.off), getWavBytes(z.on)]);
           const [offLoad, onLoad] = await Promise.all([
@@ -87,21 +117,37 @@ export function createAudioEngine() {
           return { rpm: z.rpm, offLoad, onLoad };
         }));
         for (const tierId of fam.tiers) loadEngineBank(tierId, { zones: decodedZones });
-      }));
-      banksLoaded = true;
-    } catch {
-      // Missing WAVs or offline unbundled file:// keeps CombustionProcessor active
-    } finally {
-      banksLoading = false;
-    }
+        attemptedFamilies.add(famId);
+        return true;
+      } catch {
+        // Missing WAVs or offline unbundled file:// keeps CombustionProcessor active without retrying per frame
+        attemptedFamilies.add(famId);
+        return false;
+      } finally {
+        familyPromises.delete(famId);
+      }
+    })();
+    familyPromises.set(famId, p);
+    return p;
+  }
+
+  async function ensureBankForTier(tierId) {
+    if (!ctx || !tierId || customBanks.has(tierId)) return;
+    const manifest = await getManifest();
+    const match = findFamilyForTier(manifest, tierId);
+    if (!match) return;
+    await ensureFamilyLoaded(match[0], match[1]);
   }
 
   function connectOptionalBridge() {
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
+    if (window.location.hash !== '#dev') return;
     try {
       const qp = new URLSearchParams(window.location.search);
       const url = qp.get('enginesim');
       if (!url || url === wsUrl) return;
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1')) return;
       wsUrl = url;
       ws = new WebSocket(url);
       ws.onerror = () => { ws = null; };
@@ -145,6 +191,35 @@ export function createAudioEngine() {
         b.gain.connect(masterGain);
       }
 
+      // Subtle shared outdoor ambient bed (open-air breeze + distant grandstand/stadium crowd murmur)
+      const ambAirSrc = ctx.createBufferSource();
+      ambAirSrc.buffer = noiseBuf;
+      ambAirSrc.loop = true;
+      const ambAirLp = ctx.createBiquadFilter();
+      ambAirLp.type = 'lowpass';
+      ambAirLp.frequency.value = 340;
+      const ambAirGain = ctx.createGain();
+      ambAirGain.gain.value = 0.018;
+      ambAirSrc.connect(ambAirLp);
+      ambAirLp.connect(ambAirGain);
+      ambAirGain.connect(masterGain);
+      ambAirSrc.start(0, 0.1);
+
+      const ambCrowdSrc = ctx.createBufferSource();
+      ambCrowdSrc.buffer = noiseBuf;
+      ambCrowdSrc.loop = true;
+      const ambCrowdBp = ctx.createBiquadFilter();
+      ambCrowdBp.type = 'bandpass';
+      ambCrowdBp.frequency.value = 520;
+      ambCrowdBp.Q.value = 1.4;
+      const ambCrowdGain = ctx.createGain();
+      ambCrowdGain.gain.value = 0.005;
+      ambCrowdSrc.connect(ambCrowdBp);
+      ambCrowdBp.connect(ambCrowdGain);
+      ambCrowdGain.connect(masterGain);
+      ambCrowdSrc.start(0, 0.9);
+      ambBed = { ambAirLp, ambAirGain, ambCrowdBp, ambCrowdGain };
+
       if (ctx.audioWorklet && !workletLoading && !workletReady) {
         workletLoading = true;
         try {
@@ -162,7 +237,7 @@ export function createAudioEngine() {
           workletLoading = false;
         }
       }
-      loadBuiltInBanks();
+      if (activeTierId) ensureBankForTier(activeTierId);
       connectOptionalBridge();
     }
     if (ctx.state === 'suspended' && enabled) {
@@ -306,8 +381,8 @@ export function createAudioEngine() {
     tireSrc.loop = true;
     const tireBp = ctx.createBiquadFilter();
     tireBp.type = 'bandpass';
-    tireBp.frequency.value = 1150;
-    tireBp.Q.value = 2.4;
+    tireBp.frequency.value = 1050;
+    tireBp.Q.value = 1.8;
     const tireGain = ctx.createGain();
     tireGain.gain.value = 0;
     tireSrc.connect(tireBp);
@@ -330,10 +405,16 @@ export function createAudioEngine() {
     squealMod.connect(squealModGain);
     squealModGain.connect(squealOsc1.frequency);
     squealModGain.connect(squealOsc2.frequency);
+    // Audio-rate noise FM adds coarse asphalt/rubber grit so the squeal is rough instead of whistly
+    const squealGritGain = ctx.createGain();
+    squealGritGain.gain.value = 110;
+    tireSrc.connect(squealGritGain);
+    squealGritGain.connect(squealOsc1.frequency);
+    squealGritGain.connect(squealOsc2.frequency);
     const squealBp = ctx.createBiquadFilter();
     squealBp.type = 'bandpass';
     squealBp.frequency.value = 960;
-    squealBp.Q.value = 5.0;
+    squealBp.Q.value = 2.0;
     const squealGain = ctx.createGain();
     squealGain.gain.value = 0;
     squealOsc1.connect(squealBp);
@@ -407,19 +488,19 @@ export function createAudioEngine() {
       lpf.connect(gain);
       gain.connect(panner);
       panner.connect(masterGain);
-      return { delay, lpf, gain, panner, wallId: 0, curDelay: 0, fadingOut: false, fadeT: 0, pending: null };
+      return { delay, lpf, gain, panner, wallId: 0, curDelay: 0, azX: 0, azY: 0, fadingOut: false, fadeT: 0, pending: null };
     });
 
-    // 3 shared venue reverb sends
+    // 3 shared venue reverb sends (tapped post-directDelay so reverb never precedes direct arrival and carries Doppler)
     const revOpen = ctx.createGain();
     const revForest = ctx.createGain();
     const revConcrete = ctx.createGain();
     revOpen.gain.value = 0;
     revForest.gain.value = 0;
     revConcrete.gain.value = 0;
-    toneEq.connect(revOpen);
-    toneEq.connect(revForest);
-    toneEq.connect(revConcrete);
+    directDelay.connect(revOpen);
+    directDelay.connect(revForest);
+    directDelay.connect(revConcrete);
     revOpen.connect(revBuses.open.conv);
     revForest.connect(revBuses.forest.conv);
     revConcrete.connect(revBuses.concrete.conv);
@@ -443,6 +524,7 @@ export function createAudioEngine() {
       squealOsc2,
       squealMod,
       squealModGain,
+      squealGritGain,
       squealBp,
       squealGain,
       rumbleSrc,
@@ -461,6 +543,7 @@ export function createAudioEngine() {
       revConcrete,
       curDelay: null,
       snapT: 0,
+      lastPop: 0,
       acoustics: null,
     };
   }
@@ -518,7 +601,7 @@ export function createAudioEngine() {
     const revForest = ctx.createGain();
     const revConcrete = ctx.createGain();
     revOpen.gain.value = 0; revForest.gain.value = 0; revConcrete.gain.value = 0;
-    dryMix.connect(revOpen); dryMix.connect(revForest); dryMix.connect(revConcrete);
+    directDelay.connect(revOpen); directDelay.connect(revForest); directDelay.connect(revConcrete);
     revOpen.connect(revBuses.open.conv);
     revForest.connect(revBuses.forest.conv);
     revConcrete.connect(revBuses.concrete.conv);
@@ -542,6 +625,7 @@ export function createAudioEngine() {
       revConcrete,
       curDelay: null,
       snapT: 0,
+      lastPop: 0,
       acoustics: null,
     };
   }
@@ -648,6 +732,10 @@ export function createAudioEngine() {
     const gridRev = phase === 'lights' ? clamp((lightT || 0) / 3.2, 0.05, 0.95) : 0;
 
     const audioActive = !!(enabled && ctx && ctx.state === 'running');
+    if (tier.id) {
+      activeTierId = tier.id;
+      if (ctx && enabled && !customBanks.has(tier.id)) ensureBankForTier(tier.id);
+    }
     if (!audioActive && !debugRays) {
       lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: lastDebug.focusDrivetrain, reverbMix: lastDebug.reverbMix, loadedBanks: Array.from(customBanks.keys()), rays: [] };
       return;
@@ -672,7 +760,7 @@ export function createAudioEngine() {
       }
     }
 
-    // Rank cars by distance to mic so early reflections only run on the closest 4 cars
+    // Rank cars by distance to mic so early reflections run on the closest 6 cars
     const ranked = [];
     for (let i = 0; i < R.cars.length; i++) {
       const c = R.cars[i];
@@ -683,7 +771,7 @@ export function createAudioEngine() {
     }
     ranked.sort((a, b) => a.d2 - b.d2);
     const reflSet = new Set();
-    for (let i = 0; i < Math.min(4, ranked.length); i++) reflSet.add(ranked[i].c.id);
+    for (let i = 0; i < Math.min(6, ranked.length); i++) reflSet.add(ranked[i].c.id);
 
     const raysOut = [];
     let focusDt = null;
@@ -764,7 +852,7 @@ export function createAudioEngine() {
           safeSet(v.src.filter.frequency, prof.exhaustHz * (1 + dtState.load * 1.8), now, 0.03);
           safeSet(v.src.gain.gain, dtState.running ? (0.14 + dtState.load * 0.22) : 0, now, 0.03);
         } else if (v.src.kind === 'bank') {
-          const mix = computeBankMix(v.src.zones, dtState.rpm, dtState.load, dtState);
+          const mix = computeBankMix(v.src.zones, dtState.rpm, dtState.load, dtState, now);
           for (let zi = 0; zi < v.src.zones.length; zi++) {
             const zn = v.src.zones[zi];
             const m = mix[zi];
@@ -773,32 +861,54 @@ export function createAudioEngine() {
             safeSet(zn.onGain.gain, dtState.running ? m.onGain : 0, now, 0.03);
             safeSet(zn.offGain.gain, dtState.running ? m.offGain : 0, now, 0.03);
           }
+          // One-shot shift bang / downshift overrun pop injected pre-delay so it echoes off barriers & reverb
+          if (dtState.running && dtState.pop > 0.45 && v.lastPop <= 0.45 && ac.dist < 140 && effSpeed < 5 && noiseBuf) {
+            const popSrc = ctx.createBufferSource();
+            popSrc.buffer = noiseBuf;
+            const popBp = ctx.createBiquadFilter();
+            popBp.type = 'bandpass';
+            popBp.frequency.value = prof.exhaustHz * (1.5 + Math.random() * 0.7);
+            popBp.Q.value = 1.6;
+            const popEnv = ctx.createGain();
+            const amp = clamp(dtState.pop * (0.18 + prof.rasp * 0.24), 0.05, 0.42);
+            popEnv.gain.setValueAtTime(0.0001, now);
+            popEnv.gain.exponentialRampToValueAtTime(amp, now + 0.004);
+            popEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+            popSrc.connect(popBp);
+            popBp.connect(popEnv);
+            popEnv.connect(v.toneEq);
+            popSrc.start(now, Math.random() * 1.2, 0.08);
+            popSrc.onended = () => { try { popBp.disconnect(); popEnv.disconnect(); } catch { } };
+          }
         }
+        v.lastPop = dtState.pop;
 
         // Tire scrub & surface rumble (keep active even when a retired car is being towed)
         const slip = Math.max(car.frontSat || 0, car.rearSat || 0);
         const lock = Array.isArray(car.wheelLock) && car.wheelLock.some(Boolean) ? 0.5 : 0;
-        const dragScrub = car.rec === 'towed' && (car.v || 0) > 2 ? clamp((car.v / 22) * 0.14, 0, 0.16) : 0;
-        const tireAmt = (car.v || 0) > 2 ? clamp((slip - 0.55) * 0.45 + lock * 0.25 + dragScrub, 0, 0.35) : 0;
+        const dragScrub = car.rec === 'towed' && (car.v || 0) > 2 ? clamp((car.v / 22) * 0.12, 0, 0.14) : 0;
+        const tireAmt = (car.v || 0) > 2 ? clamp((slip - 0.50) * 0.34 + lock * 0.20 + dragScrub, 0, 0.25) : 0;
         safeSet(v.tireGain.gain, tireAmt, now, 0.04);
-        safeSet(v.tireBp.frequency, (900 + slip * 780) * (v.squealDetune || 1), now, 0.05);
+        safeSet(v.tireBp.frequency, (880 + slip * 680) * (v.squealDetune || 1), now, 0.05);
 
-        // Resonant tire squeal with organic pitch warble & per-car timbre
-        const slideDrive = clamp((slip - 0.72) / 0.28, 0, 1);
-        const lockDrive = lock > 0 ? 0.75 : 0;
-        const squealDrive = Math.max(slideDrive, lockDrive);
-        const squealSpeed = clamp(((car.v || 0) - 5) / 25, 0, 1);
+        // Two-stage tire squeal: quiet smooth sing near the limit (0.70-0.85), crossfading into aggressive gritty chatter at/over the limit (>0.85 or lockup)
+        const isKart = tier.id === 'kart';
+        const limitTest = clamp((slip - 0.70) / 0.16, 0, 1);
+        const overLimit = Math.max(clamp((slip - 0.85) / 0.15, 0, 1), lock > 0 ? 0.90 : 0);
+        const squealDrive = Math.max(limitTest * 0.25, overLimit);
+        const squealSpeed = clamp(((car.v || 0) - 4) / 22, 0, 1);
         const sqWarble = 1 + Math.sin(now * 11.4 + ph * 1.7) * 0.025 + Math.sin(now * 23.1 + ph) * 0.015;
-        const squealAmt = (car.v || 0) > 5 && squealDrive > 0
-          ? Math.pow(squealDrive, 1.35) * squealSpeed * 0.16 * (0.88 + 0.12 * Math.sin(now * 17.2 + ph))
+        const squealAmt = (car.v || 0) > 4 && squealDrive > 0
+          ? (limitTest * (1 - overLimit * 0.6) * 0.075 + Math.pow(overLimit, 1.15) * 0.36) * squealSpeed * (0.84 + 0.16 * Math.sin(now * 17.2 + ph))
           : 0;
-        const squealFreq = (860 + squealDrive * 560 + clamp((car.v || 0) / 80, 0, 1) * 110) * (v.squealDetune || 1) * sqWarble;
+        const squealFreq = (760 + limitTest * 160 + overLimit * 460 + clamp((car.v || 0) / 80, 0, 1) * 110) * (v.squealDetune || 1) * sqWarble;
         safeSet(v.squealOsc1.frequency, squealFreq, now, 0.04);
         safeSet(v.squealOsc2.frequency, squealFreq * (v.squealRatio || 1.018), now, 0.04);
-        safeSet(v.squealBp.frequency, squealFreq * 1.04, now, 0.04);
-        safeSet(v.squealBp.Q, 4.2 + squealDrive * 4.8, now, 0.05);
-        safeSet(v.squealMod.frequency, 19 + squealDrive * 27 + Math.sin(now * 4.3 + ph) * 5, now, 0.05);
-        safeSet(v.squealModGain.gain, 10 + squealDrive * 42, now, 0.05);
+        safeSet(v.squealBp.frequency, squealFreq * (1.02 + overLimit * 0.10), now, 0.04);
+        safeSet(v.squealBp.Q, 4.5 - overLimit * 3.35, now, 0.05);
+        safeSet(v.squealMod.frequency, (isKart ? 22 : 17) + overLimit * (isKart ? 38 : 28) + Math.sin(now * 4.3 + ph) * 5, now, 0.05);
+        safeSet(v.squealModGain.gain, 6 + overLimit * (isKart ? 72 : 52), now, 0.05);
+        safeSet(v.squealGritGain.gain, 25 + Math.pow(overLimit, 1.1) * 340, now, 0.05);
         safeSet(v.squealGain.gain, squealAmt, now, 0.035);
 
         const kerbWheels = Array.isArray(car.wheelSurf) ? car.wheelSurf.filter(s => s === 'kerb').length : (car.surface === 'kerb' ? 2 : 0);
@@ -871,6 +981,10 @@ export function createAudioEngine() {
         for (let r = 0; r < 2; r++) {
           const slot = v.reflSlots[r];
           const ref = assigned[r];
+          const sameSurface = !!(ref && slot.wallId && (
+            (slot.wallId === ref.wallId && Math.abs(ref.delaySec - slot.curDelay) < 0.045)
+            || (Math.abs(ref.delaySec - slot.curDelay) < 0.025 && (slot.azX * ref.azX + slot.azY * ref.azY) > 0.85)
+          ));
           if (slot.fadingOut) {
             slot.fadeT -= dt;
             safeSet(slot.gain.gain, 0, now, 0.012);
@@ -881,6 +995,8 @@ export function createAudioEngine() {
               if (nextRef) {
                 slot.wallId = nextRef.wallId || 0;
                 slot.curDelay = nextRef.delaySec;
+                slot.azX = nextRef.azX || 0;
+                slot.azY = nextRef.azY || 0;
                 slot.delay.delayTime.setValueAtTime(nextRef.delaySec, now);
                 safeSet(slot.lpf.frequency, nextRef.lpfHz, now, 0.03);
                 setPannerPos(slot.panner, nextRef.hitX, nextRef.hitY, nextRef.hitZ, now);
@@ -896,7 +1012,10 @@ export function createAudioEngine() {
               slot.fadeT = 0.04;
               slot.pending = null;
             }
-          } else if (slot.wallId === ref.wallId && Math.abs(ref.delaySec - slot.curDelay) < 0.045) {
+          } else if (sameSurface) {
+            slot.wallId = ref.wallId || slot.wallId;
+            slot.azX = ref.azX || 0;
+            slot.azY = ref.azY || 0;
             const maxStep = dt * 0.30;
             slot.curDelay += clamp(ref.delaySec - slot.curDelay, -maxStep, maxStep);
             safeSet(slot.delay.delayTime, slot.curDelay, now, 0.02);
@@ -906,6 +1025,8 @@ export function createAudioEngine() {
           } else if (slot.wallId === 0) {
             slot.wallId = ref.wallId || 0;
             slot.curDelay = ref.delaySec;
+            slot.azX = ref.azX || 0;
+            slot.azY = ref.azY || 0;
             slot.delay.delayTime.setValueAtTime(ref.delaySec, now);
             safeSet(slot.lpf.frequency, ref.lpfHz, now, 0.03);
             setPannerPos(slot.panner, ref.hitX, ref.hitY, ref.hitZ, now);
@@ -918,8 +1039,8 @@ export function createAudioEngine() {
           }
         }
 
-        // Venue reverb sends
-        const revScale = speedDuck * (ac.gain * 0.7 + 0.08);
+        // Venue reverb sends (ducked during delay snaps so camera cuts never chirp the reverb tail)
+        const revScale = speedDuck * directDuck * (ac.gain * 0.7 + 0.08);
         safeSet(v.revConcrete.gain, ac.reverb.concrete * revScale, now, 0.06);
         safeSet(v.revForest.gain, ac.reverb.forest * revScale, now, 0.06);
         safeSet(v.revOpen.gain, ac.reverb.open * revScale, now, 0.06);
@@ -1012,6 +1133,18 @@ export function createAudioEngine() {
       }
     }
 
+    const reverbMix = revW > 0 ? { concrete: sumC / revW, forest: sumF / revW, open: sumO / revW } : { concrete: 0, forest: 0, open: 1 };
+    if (audioActive && ambBed) {
+      const now = ctx.currentTime;
+      const swell = 0.88 + 0.12 * Math.sin(now * 0.35);
+      const airLevel = (0.014 + 0.014 * clamp(reverbMix.open + reverbMix.forest * 0.7, 0, 1)) * speedDuck * swell;
+      const venueCrowd = world?.trackType === 'oval' ? 1.15 : world?.trackType === 'street' ? 0.95 : world?.trackType === 'kart' ? 0.35 : 0.7;
+      const crowdLevel = (0.003 + 0.024 * clamp(reverbMix.concrete, 0, 1) * venueCrowd) * speedDuck * (0.9 + 0.1 * Math.sin(now * 0.23 + 1.4));
+      safeSet(ambBed.ambAirGain.gain, airLevel, now, 0.15);
+      safeSet(ambBed.ambAirLp.frequency, 280 + clamp(mic.z || 10, 0, 80) * 2.2, now, 0.2);
+      safeSet(ambBed.ambCrowdGain.gain, crowdLevel, now, 0.15);
+    }
+
     lastDebug = {
       enabled,
       running: audioActive,
@@ -1019,7 +1152,7 @@ export function createAudioEngine() {
       mic,
       focusCarId,
       focusDrivetrain: focusDt,
-      reverbMix: revW > 0 ? { concrete: sumC / revW, forest: sumF / revW, open: sumO / revW } : { concrete: 0, forest: 0, open: 1 },
+      reverbMix,
       loadedBanks: Array.from(customBanks.keys()),
       rays: raysOut,
     };

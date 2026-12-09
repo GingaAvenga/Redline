@@ -14,8 +14,10 @@ import {
   findFallbackGarage,
   findFallbackGrandstand,
   evalWheelFx,
+  planBarrierBoards,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
+import { createHudOverlay } from '../js/render-hud.js';
 import { TRACKS } from '../js/tracks.js';
 
 function makeMockCtx(calls) {
@@ -100,6 +102,22 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   assert.equal(art.pitStalls.length, 10, `${id} should have 10 pit stalls`);
   if (tr.type !== 'oval') {
     assert.ok(art.kerbs.length > 0, `${id} should generate continuous kerbs`);
+    for (const [label, arr] of [['L', G.kerbL], ['R', G.kerbR]]) {
+      const firstOff = arr.indexOf(0);
+      if (firstOff < 0) continue;
+      let p = 0;
+      while (p < G.N) {
+        if (!arr[(firstOff + p) % G.N]) { p++; continue; }
+        let q = p;
+        while (q < G.N && arr[(firstOff + q) % G.N]) q++;
+        const lenM = (q - p) * G.ds;
+        assert.ok(lenM >= 10 - 1e-6, `${id} kerb${label} run too short: ${lenM.toFixed(2)}m`);
+        p = q;
+      }
+    }
+  }
+  if (tr.type === 'kart') {
+    assert.equal(art.runoffs.length, 0, `${id} kart track must not generate concrete runoffs`);
   }
 
   const [x0, y0, x1, y1] = G.bounds;
@@ -179,6 +197,54 @@ for (const [id, tr] of Object.entries(TRACKS)) {
     const vi = i * vTrack.sub;
     assert.ok(Math.hypot(vTrack.cx[vi] - G.cx[i], vTrack.cy[vi] - G.cy[i]) < 1e-6, `${id} visual sample must match node ${i}`);
     assert.ok(Math.abs(Math.hypot(vTrack.nx[vi], vTrack.ny[vi]) - 1) < 1e-6, `${id} visual normal must be unit length`);
+  }
+
+  // Barrier boards: grouped runs on straights/approaches, flush on walls, no singletons, 3-color cycle
+  const boards = planBarrierBoards({
+    G,
+    vTrack,
+    profile,
+    clearance,
+    art,
+    scale,
+    isOval: tr.type === 'oval',
+    isStreet: tr.type === 'street',
+    overlapsBuilding: overlapsBldg,
+  });
+  if (tr.type === 'oval') {
+    assert.equal(boards.length, 0, `${id} oval must not generate barrier boards`);
+  } else {
+    assert.ok(boards.length > 0, `${id} non-oval must generate barrier boards`);
+    const runsByKey = new Map();
+    for (const b of boards) {
+      assert.ok(Number.isFinite(b.mx) && Number.isFinite(b.my) && Number.isFinite(b.yBase) && Number.isFinite(b.yaw), `${id} board coords must be finite`);
+      assert.ok(b.ci === 0 || b.ci === 1 || b.ci === 2, `${id} board color index must be 0..2, got ${b.ci}`);
+      assert.ok(clearance.asphaltClearance(b.mx, b.my) > 0.5, `${id} board must clear asphalt`);
+      assert.ok(clearance.otherTrackClearance(b.mx, b.my, b.i) > 1.5, `${id} board must clear other track branches`);
+      assert.ok(clearance.pitClearance(b.mx, b.my) > 2.0, `${id} board must clear pit lane`);
+      assert.ok(!overlapsBldg(b.mx, b.my, 1.5), `${id} board must not overlap buildings`);
+      assert.ok((G.cn[b.i] || 0) < 0.30, `${id} board must sit on straight/approach (cn < 0.30)`);
+      assert.ok(!profile.inPitCorridor(b.s, b.side, tr.type === 'street' ? 6 : 10), `${id} board must skip pit corridor`);
+      if (tr.type !== 'street' && G.wallFromOsm) {
+        assert.equal(G.wallFromOsm[b.i] & (b.side > 0 ? 1 : 2), 0, `${id} board must skip OSM wall segments`);
+      }
+      const key = `${b.side}:${b.runIdx}`;
+      let arr = runsByKey.get(key);
+      if (!arr) { arr = []; runsByKey.set(key, arr); }
+      arr.push(b);
+    }
+    for (const side of [-1, 1]) {
+      const sideRuns = [...runsByKey.entries()]
+        .filter(([k]) => k.startsWith(`${side}:`))
+        .map(([, arr]) => arr)
+        .sort((a, b) => a[0].runIdx - b[0].runIdx);
+      for (let r = 0; r < sideRuns.length; r++) {
+        const run = sideRuns[r];
+        assert.ok(run.length >= 2 && run.length <= 4, `${id} run length must be 2..4 (no singletons), got ${run.length}`);
+        assert.equal(run[0].ci, r % 3, `${id} side ${side} run ${r} must cycle red->yellow->blue`);
+        for (const p of run) assert.equal(p.ci, run[0].ci, `${id} all panels in run must share color`);
+      }
+    }
   }
 }
 
@@ -268,6 +334,11 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(modelsSrc.includes('map: createRoofTexture('), 'OSM building roofs must use procedural roof texture');
   assert.ok(modelsSrc.includes('map: createGrandstandTexture()'), 'OSM grandstand decks must use terraced seating texture');
   assert.ok(modelsSrc.includes('unfoldOffsetPolyline(pts, rawYs, closed)'), 'walls and kerbs must unfold offset self-intersections');
+  assert.ok(modelsSrc.includes('!hasEnoughOsmGravel && G.gravelSide?.[rf.i] === side'), 'concrete runoffs must not overlap procedural gravel');
+  assert.ok(modelsSrc.includes('if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11;'), 'left edge line must render after trackMesh');
+  assert.ok(modelsSrc.includes('if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11;'), 'right edge line must render after trackMesh');
+  assert.ok(modelsSrc.includes('kerbMesh.renderOrder = 12;'), 'kerbMesh must render after edge lines');
+  assert.ok(modelsSrc.includes('const ys = [y0 + 0.0022, y0 + hTop, y0 + hTop, y0 - 0.001 * taper];'), 'buildKerbRibbonGeo must clear edge lines and verge');
   assert.ok(modelsSrc.includes('function buildMonacoHarbor('), 'Monaco must build Port Hercule quays and yachts');
   assert.ok(modelsSrc.includes('new THREE.InstancedMesh(hullGeo, matHull, count)'), 'Monaco yachts must use InstancedMesh');
   assert.ok(modelsSrc.includes('function buildTrackOccMask('), 'track scene must build sightline occlusion mask');
@@ -298,6 +369,15 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   }
   assert.ok(renderSrc.includes('evalWheelFx('), 'renderer must gate tire FX through evalWheelFx');
   assert.ok(renderSrc.includes('1 - Math.exp(-rate * dt)'), 'renderer must scale FX emission probability by dt');
+  assert.ok(renderSrc.includes('lastShExtent') && renderSrc.includes('lastCamHalfW'), 'renderer must guard redundant projection matrix updates');
+  const fxSrc = fs.readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8');
+  assert.ok(fxSrc.includes('new THREE.InstancedMesh(geo, mat, maxCount)'), 'render-fx must use pooled InstancedMesh');
+  assert.ok(fxSrc.includes('aInstAlpha') && fxSrc.includes('diffuseColor.a *= vInstAlpha;'), 'render-fx must use per-instance alpha attribute');
+  assert.ok(!fxSrc.includes('new THREE.SpriteMaterial('), 'render-fx must not allocate per-particle SpriteMaterials');
+  const scenerySrc = fs.readFileSync(new URL('../js/scenery3d.js', import.meta.url), 'utf8');
+  assert.ok(!scenerySrc.includes('0x23272e'), 'dark charcoal board color must be removed');
+  assert.ok(scenerySrc.includes('planBarrierBoards('), 'buildChaseScenery must use planBarrierBoards');
+  assert.ok(!scenerySrc.includes('isCamForeground(bx'), 'boards must not be culled by isCamForeground');
 }
 
 // 8. Tire smoke & skidmark gating (unloaded wheel suppressed, lock/spin/sustained slip power gated)
@@ -323,6 +403,56 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   const sustained = evalWheelFx(fzNom * 1.1, mass, false, false, mass * 20, 0.05, 0.016);
   assert.equal(sustained.mark, true, 'sustained high lateral slip must emit skidmark');
   assert.ok(sustained.smokeRate > 10, 'sustained high lateral slip must emit smoke');
+}
+
+// 9. HUD overlay offscreen minimap cache & label width cache
+{
+  const hgCalls = [];
+  const offCalls = [];
+  const hg = makeMockCtx(hgCalls);
+  let measureCalls = 0;
+  hg.measureText = txt => { measureCalls++; return { width: String(txt).length * 6 }; };
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return { width: 0, height: 0, getContext: () => makeMockCtx(offCalls) };
+    },
+  };
+  try {
+    const G = geo(TRACKS.southgarda);
+    const cam = { zoom: 2.0, targetId: 0 };
+    const st = { G, W: 1280, H: 720, dpr: 1, cx0: 0, cy0: 0, scale: 1, cam, camMode: 'iso', elevation: 0.7, showAcousticOverlay: false, audioDbg: null, flashT: 0 };
+    const overlay = createHudOverlay(hg, {
+      toWorld: (x, y) => ({ x, y: 0, z: y }),
+      carWorldPose: c => ({ x: c.x, y: c.y, a: 0 }),
+      projectTo2D: (x, y, z) => ({ x: 640 + x * 4, y: 360 + z * 4, vis: true }),
+      getState: () => st,
+    });
+    const R = {
+      L: 2.0,
+      sc: 0,
+      cars: [
+        { id: 0, me: true, p: 0.2, s: 10, d: 0, x: 0, y: 0, c1: '#e3261b', c2: '#fff', num: 1, out: false, pitT: 0, pitDur: 0 },
+        { id: 1, me: false, p: 0.1, s: 5, d: 2, x: 5, y: 0, c1: '#35c27a', c2: '#fff', num: 2, out: false, pitT: 0, pitDur: 0 },
+      ],
+    };
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    const offLinesFrame1 = offCalls.filter(c => c.op === 'lineTo').length;
+    const drawImgFrame1 = hgCalls.filter(c => c.op === 'drawImage').length;
+    const measFrame1 = measureCalls;
+    assert.ok(offLinesFrame1 >= G.N - 1, `expected minimap circuit cached on offscreen canvas (${offLinesFrame1} vs ${G.N})`);
+    assert.equal(drawImgFrame1, 1, 'minimap should blit cached offscreen background');
+    assert.equal(measFrame1, 2, 'frame 1 should measure both visible car labels');
+
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    overlay.draw(R, R.cars[0], [], 0, 0, 40, 22, 2.0, false);
+    assert.equal(offCalls.filter(c => c.op === 'lineTo').length, offLinesFrame1, 'unchanged G/size must not redraw minimap circuit');
+    assert.equal(hgCalls.filter(c => c.op === 'drawImage').length, 3, 'subsequent frames should keep blitting cached minimap');
+    assert.equal(measureCalls, measFrame1, 'repeated frames must reuse cached label widths without measureText');
+  } finally {
+    globalThis.document = prevDoc;
+  }
 }
 
 console.log('render-env-test: all assertions passed');
