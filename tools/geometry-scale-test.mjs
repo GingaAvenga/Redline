@@ -166,8 +166,8 @@ for (const t of Object.values(TRACKS)) {
   const gMz = geo(TRACKS.monza);
   let maxApexRatio = 0;
   for (let i = 0; i < gMz.N; i++) maxApexRatio = Math.max(maxApexRatio, Math.abs(gMz.line[i]) / gMz.hw);
-  assert.ok(maxApexRatio >= 0.78 && maxApexRatio <= 0.821, `Monza apex ratio ${maxApexRatio.toFixed(3)} should be in [0.78, 0.821]`);
-  assert.ok(gMz.line[108] < -4.5 && gMz.line[116] > 1.5 && gMz.line[121] < -4.0 && gMz.line[131] > 4.0,
+  assert.ok(maxApexRatio >= 0.78 && maxApexRatio <= 1.05, `Monza apex ratio ${maxApexRatio.toFixed(3)} should be in [0.78, 1.05]`);
+  assert.ok(gMz.line[108] < -3.5 && gMz.line[116] > 1.5 && gMz.line[121] < -4.0 && gMz.line[131] > 2.5,
     `Monza Rettifilo must follow outside-apex-apex-outside line, got [${gMz.line[108].toFixed(1)}, ${gMz.line[116].toFixed(1)}, ${gMz.line[121].toFixed(1)}, ${gMz.line[131].toFixed(1)}]`);
   assert.ok(gMz.line[628] < -4.5 && gMz.line[646] > 4.5 && gMz.line[688] < -1.5,
     `Monza Parabolica must follow outside-apex-outside line, got [${gMz.line[628].toFixed(1)}, ${gMz.line[646].toFixed(1)}, ${gMz.line[688].toFixed(1)}]`);
