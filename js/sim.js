@@ -14,6 +14,7 @@ const MODES = {
   push:     { pace: 1.03, wear: 1.7, risk: 1.9 },
 };
 const DURABILITY = { kart: .78, formula: .72, gp: .70, indy: .74, gt: 1.05, proto: .95, hyper: .95, stock: 1.35, truck: 1.40 };
+const SLIPSTREAM_CLASS = { kart: .09, gt: .17, truck: .20, formula: .22, stock: .24, proto: .24, hyper: .25, indy: .26, gp: .28 };
 const tireLoss = w => .06 * w + .75 * Math.max(0, w - .65) ** 2;
 export const lapTime = (tier, track) => geo(track).T / (tier.vmax / 3.6);
 export const raceLaps = (tier, track) => Math.min(40, Math.max(3, Math.round(tier.dur * 3 / lapTime(tier, track))));
@@ -49,6 +50,8 @@ function mkCar(o, me, id, st) {
     dragPen: 0, massDelta: 0, underfloorDragPen: 0, underfloorAeroPen: 0, debrisCutRisk: 0, slotDmg: {}, parts: o.parts ? { ...o.parts } : {}, pitRepairT: 0,
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
     tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
+    brkHoldT: 0, brkActive: false, vTrafficSmooth: 0, dragMultiplier: 1,
+    _brakeCurveReq: false, _trafficBrakeReq: false, _trafficCoast: false,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
     adaptV: null, adaptD: null, _adaptBin: -1, _binPeakMiss: 0, _binPeakSat: 0, _binPeakCn: 0, _binLocked: false, _binOff: false, _binTraffic: false, _binTurnSign: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false },
@@ -89,17 +92,8 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   R.kLocal = new Float64Array(G.N);
   R.lockLim = new Float64Array(G.N);
   R.alphaPeak = R.veh.alphaPeak || 0.14;
-  const rawKLoc = new Float64Array(G.N);
-  pathCurvature(G.rx, G.ry, null, rawKLoc);
   for (let i = 0; i < G.N; i++) {
     R.lockLim[i] = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
-  }
-  const gw3 = [1, 2, 1];
-  for (let i = 0; i < G.N; i++) {
-    let kl = 0;
-    for (let j = -1; j <= 1; j++) kl += rawKLoc[(i + j + G.N) % G.N] * gw3[j + 1];
-    const kTight = kl / 4;
-    R.kLocal[i] = kTight > 0.022 ? Math.max(G.ks[i], kTight) : G.ks[i];
   }
   // Vehicle- and kerb-aware global minimum-curvature corridor (straight-lines S-chicanes, including street circuits)
   const baseLim = G.hw - W * 0.62;
@@ -122,24 +116,39 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   R.corridorHi = corrHi;
   R.corridorLine = R.oval ? new Float64Array(G.line) : solveRacingLine(G.cx, G.cy, G.nx, G.ny, G.ds, G.hw, corrLo, false, corrHi);
   R.corridorD1 = new Float64Array(G.N);
-  R.corridorSignedK = new Float64Array(G.signedK);
+  R.corridorSignedK = new Float64Array(G.N);
   for (let i = 0; i < G.N; i++) {
     R.corridorD1[i] = (R.corridorLine[(i + 1) % G.N] - R.corridorLine[(i - 1 + G.N) % G.N]) / (2 * G.ds);
   }
-  // Compute signed curvature of the solved corridor for steering feed-forward and chicane speed-up
-  if (!R.oval) {
-    const crx = new Float64Array(G.N), cry = new Float64Array(G.N), cSk = new Float64Array(G.N);
-    for (let i = 0; i < G.N; i++) {
-      crx[i] = G.cx[i] + R.corridorLine[i] * G.nx[i];
-      cry[i] = G.cy[i] + R.corridorLine[i] * G.ny[i];
+  // Compute curvature from the AI's actual racing-line corridor (using track width + apex kerbs)
+  // and apply an ~8-15m spatial rolling average so spline kinks do not trigger mid-bend speed dips.
+  const crx = new Float64Array(G.N), cry = new Float64Array(G.N);
+  const cSk = new Float64Array(G.N), cAbsK = new Float64Array(G.N);
+  for (let i = 0; i < G.N; i++) {
+    crx[i] = G.cx[i] + R.corridorLine[i] * G.nx[i];
+    cry[i] = G.cy[i] + R.corridorLine[i] * G.ny[i];
+  }
+  pathCurvature(crx, cry, cSk, cAbsK);
+  const smoothWinM = clamp(G.hw * 1.35, 8.5, 12.5);
+  const smoothRad = Math.max(1, Math.round((smoothWinM * 0.5) / G.ds));
+  const smoothW = new Float64Array(2 * smoothRad + 1);
+  let wSum = 0;
+  for (let j = -smoothRad; j <= smoothRad; j++) {
+    const w = 1 - Math.abs(j) / (smoothRad + 1.25);
+    smoothW[j + smoothRad] = w;
+    wSum += w;
+  }
+  for (let i = 0; i < G.N; i++) {
+    let sumAbs = 0, sumSigned = 0;
+    for (let j = -smoothRad; j <= smoothRad; j++) {
+      const kIdx = (i + j + G.N) % G.N;
+      const w = smoothW[j + smoothRad];
+      sumAbs += cAbsK[kIdx] * w;
+      sumSigned += cSk[kIdx] * w;
     }
-    pathCurvature(crx, cry, cSk);
-    const kw7 = [1, 4, 10, 14, 10, 4, 1];
-    for (let i = 0; i < G.N; i++) {
-      let sSk = 0;
-      for (let j = -3; j <= 3; j++) sSk += cSk[(i + j + G.N) % G.N] * kw7[j + 3];
-      R.corridorSignedK[i] = sSk / 44;
-    }
+    const kSmooth = sumAbs / wSum;
+    R.kLocal[i] = cAbsK[i] > 0.028 ? Math.max(kSmooth, cAbsK[i] * 0.85) : kSmooth;
+    R.corridorSignedK[i] = sumSigned / wSum;
   }
   R.chicaneFactor = new Float64Array(G.N).fill(1.0);
   if (!R.oval) {
@@ -193,6 +202,8 @@ export function grid(R, rng) {
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.gridPos = i + 1;
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.vdPrev = 0; c.vdDropSmooth = 0; c.lapStart = 0;
+    c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
+    c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
     c.passSide = 0; c.passSideT = 0; c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     const ps = pose(R.G, c.s, c.d);
     c.x = ps.x; c.y = ps.y; c.theta = ps.a; c.vx = 0; c.vy = 0; c.omega = 0; c.segIdx = idx(R.G, c.s);
@@ -227,6 +238,8 @@ function syncIfTeleported(R, c) {
     c.vdSmooth = 0;
     c.vdPrev = 0;
     c.vdDropSmooth = 0;
+    c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
+    c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
     c.inCmd.thr = c.in.thr; c.inCmd.brk = c.in.brk; c.inCmd.str = c.in.str; c.inCmd.rev = c.in.rev;
   }
 }
@@ -263,7 +276,7 @@ function sub(R, h, rng, ev) {
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     if (c.me && c.policy && !c.done && c.pitState === 'none') c.mode = evalPolicyMode(R, c);
-    const pace = paceAndBoosts(R, c, h);
+    const pace = paceAndBoosts(R, c, act, h);
   if (c.back > 0) c.back -= h;
   if (c.lockT > 0) c.lockT = Math.max(0, c.lockT - h);
   const isStalled = c.recState === 'NORMAL' ? c.vLon < 2.0 : (c.recState === 'REJOINING' && c.v < 1.2);
@@ -287,20 +300,34 @@ function sub(R, h, rng, ev) {
       syncExtTgt(G, c);
     } else {
       const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
-      const blendDist = urgent ? Math.max(8, c.v * 0.28) : Math.max(20, c.v * 0.75);
-      const maxSlope = urgent ? Math.min(0.24, 6.0 / Math.max(c.v, 10)) : Math.min(0.14, 3.6 / Math.max(c.v, 10));
+      const blendDist = urgent ? Math.max(8, c.v * 0.28) : Math.max(20, c.v * 0.78);
+      const maxSlope = urgent ? Math.min(0.22, 5.5 / Math.max(c.v, 10)) : Math.min(0.12, 3.0 / Math.max(c.v, 10));
       const diff = c.laneOffTgt - c.laneOff;
-      c.laneSlope = clamp(diff / blendDist, -maxSlope, maxSlope);
+      const wantSlope = clamp(diff / blendDist, -maxSlope, maxSlope);
+      const reversing = (c.laneSlope || 0) * wantSlope < 0;
+      const maxSlopeRate = (urgent || reversing) ? 1.8 : 0.85;
+      c.laneSlope += clamp(wantSlope - (c.laneSlope || 0), -maxSlopeRate * h, maxSlopeRate * h);
       const stepOff = c.laneSlope * Math.max(c.v, 5) * h;
-      if (Math.abs(stepOff) >= Math.abs(diff)) {
+      if (Math.abs(diff) < 0.02 && Math.abs(c.laneSlope) < 0.01) {
         c.laneOff = c.laneOffTgt;
         c.laneSlope = 0;
+      } else if (Math.sign(stepOff) === Math.sign(diff) && Math.abs(stepOff) >= Math.abs(diff)) {
+        c.laneOff = c.laneOffTgt;
+        c.laneSlope *= 0.5;
       } else {
         c.laneOff += stepOff;
       }
+      const lineNow = lineAt(G, c.s);
       const loLim = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
       const hiLim = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
-      c.tgt = clamp(lineAt(G, c.s) + c.laneOff, loLim, hiLim);
+      const rawTgt = lineNow + c.laneOff;
+      c.tgt = clamp(rawTgt, loLim, hiLim);
+      if (c.tgt !== rawTgt) {
+        c.laneOff = c.tgt - lineNow;
+        if ((c.tgt <= loLim + 1e-4 && c.laneSlope < 0) || (c.tgt >= hiLim - 1e-4 && c.laneSlope > 0)) {
+          c.laneSlope = 0;
+        }
+      }
       c.tgtSmooth = c.tgt;
       c._lastTgt = c.tgt;
     }
@@ -395,6 +422,7 @@ function tickTimers(c, h) {
   if (c.errT > 0) c.errT = Math.max(0, c.errT - h);
   if (c.errCool > 0) c.errCool = Math.max(0, c.errCool - h);
   if (c.passSideT > 0) c.passSideT = Math.max(0, c.passSideT - h);
+  if (c.brkHoldT > 0) c.brkHoldT = Math.max(0, c.brkHoldT - h);
 }
 
 // A retired car: coasts or slides to rest, then waits for recovery.
@@ -451,7 +479,7 @@ function stepCoolDown(R, c, h) {
 // Car pace this substep: map upgrades, field spread, modes, wear, damage, dirty air, draft and boosts into physics scales.
 const _paceOut = { i: 0, cn: 0, m: 0, powerScale: 1, dragScale: 1, downforceScale: 1, muScale: 1 };
 
-function paceAndBoosts(R, c, h) {
+function paceAndBoosts(R, c, act, h) {
   const G = R.G;
   const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
   const basePerf = c.st.pace * c.form * c.noise * c.ballast;
@@ -462,23 +490,44 @@ function paceAndBoosts(R, c, h) {
   let downforceScale = Math.pow(c.st.grip || 1, 0.85) * Math.max(0.4, 1 - c.damage * 0.8);
   c.boost = '';
   const A = c.ahead;
-  let inDraft = false, dirtyMu = 1, draftFrac = 0;
-  if (A && onTrack(A)) {
-    const g = gapOf(R, A, c);
+  let inDraft = false, dirtyMu = 1, dirtyDf = 1, bestWake = 0;
+  const wakeLatMax = R.W * 1.4;
+  const bendW = clamp(1 - (cn - 0.12) / 0.22, 0.15, 1.0);
+  const scanCars = act && act.length ? act : (A ? [A] : []);
+  for (let si = 0; si < scanCars.length; si++) {
+    const o = scanCars[si];
+    if (o === c || !onTrack(o)) continue;
+    const g = gapOf(R, o, c);
+    if (g <= 0 || g > R.L + 22.5) continue;
+    const latAbs = Math.abs(o.d - c.d);
     // dirty air: following closely through corners costs downforce and tire grip
-    if (g > 0 && g < R.L * 4 && cn > 0.15 && Math.abs(A.d - c.d) < R.W * 1.5) {
-      downforceScale *= 1 - clamp(R.dirty * 4.5 * (1 - g / (R.L * 4)), 0, 0.30);
-      dirtyMu = 1 - clamp(R.dirty * 0.65 * (1 - g / (R.L * 4)), 0, 0.06);
+    if (g < R.L * 4 && cn > 0.15 && latAbs < R.W * 1.5) {
+      const dfLoss = clamp(R.dirty * 4.5 * (1 - g / (R.L * 4)), 0, 0.30);
+      const muLoss = clamp(R.dirty * 0.65 * (1 - g / (R.L * 4)), 0, 0.06);
+      dirtyDf = Math.min(dirtyDf, 1 - dfLoss);
+      dirtyMu = Math.min(dirtyMu, 1 - muLoss);
     }
-    if (g > 0 && g < R.L * 5 && cn < 0.15 && Math.abs(A.d - c.d) < R.W * 1.2) {
-      inDraft = true;
-      draftFrac = 0.11 * R.draft * (c.st.draft ?? 1) * (1 - g / (R.L * 5));
-      if (R.feat.draft && R.sc <= 0) c.boost = 'DRAFT';
+    // slipstream wake cone: 2m-22m bumper-to-bumper behind a lead car, within ~1.4 car widths laterally
+    const distBehind = g - R.L;
+    if (distBehind > 0.2 && distBehind < 22.0 && latAbs < wakeLatMax) {
+      const lonW = distBehind >= 2.0
+        ? Math.pow(clamp((22.0 - distBehind) / 20.0, 0, 1), 1.15)
+        : (0.75 + 0.25 * clamp(distBehind / 2.0, 0, 1));
+      const latU = latAbs / wakeLatMax;
+      const latW = (1 - latU * latU) * (1 - latU * latU);
+      const wake = lonW * latW * bendW;
+      if (wake > bestWake) bestWake = wake;
     }
   }
+  downforceScale *= dirtyDf;
+  const classDraft = SLIPSTREAM_CLASS[R.carKind] ?? 0.20;
+  inDraft = bestWake > 0.04;
   c.draftT = inDraft ? Math.min(2.5, c.draftT + h) : Math.max(0, c.draftT - h * 0.9);
-  if (cn < 0.18 && c.draftT > 0.1) draftFrac += 0.045 * R.draft * (c.st.draft ?? 1) * (c.draftT / 2.5);
-  if (R.sc <= 0 && draftFrac > 0) dragScale *= 1 - clamp(draftFrac, 0, 0.38);
+  let draftFrac = bestWake * classDraft * (R.draft || 1) * (c.st.draft ?? 1);
+  if (inDraft && c.draftT > 0.1) draftFrac += 0.03 * classDraft * (R.draft || 1) * (c.st.draft ?? 1) * (c.draftT / 2.5);
+  c.dragMultiplier = (R.sc <= 0 && draftFrac > 0) ? (1 - clamp(draftFrac, 0, 0.38)) : 1.0;
+  dragScale *= c.dragMultiplier;
+  if (inDraft && R.feat.draft && R.sc <= 0 && bestWake > 0.18) c.boost = 'DRAFT';
   if (R.feat.drs && R.sc <= 0 && c.drsArmed && c.pitState === 'none' && (c.in?.brk || 0) < 0.15) {
     const fNow = c.s / G.L;
     for (let zi = 0; zi < R.drsZones.length; zi++) {
