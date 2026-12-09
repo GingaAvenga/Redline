@@ -52,6 +52,7 @@ function mkCar(o, me, id, st) {
     tgtSmooth: 0, vd: 0, vdSmooth: 0, vdPrev: 0, vdDropSmooth: 0, brkOverT: 0, brkOverAmt: 0,
     brkHoldT: 0, brkActive: false, vTrafficSmooth: 0, dragMultiplier: 1,
     _brakeCurveReq: false, _trafficBrakeReq: false, _trafficCoast: false,
+    _inCorner: false, _projEdgeDist: 10, _vdHard: 0, _backLift: false,
     stuckT: 0, errT: 0, errCool: 0, errKind: '', frontSatSmooth: 0, pitYieldT: 0,
     adaptV: null, adaptD: null, _adaptBin: -1, _binPeakMiss: 0, _binPeakSat: 0, _binPeakCn: 0, _binLocked: false, _binOff: false, _binTraffic: false, _binTurnSign: 0,
     in: { thr: 0, brk: 0, str: 0, rev: false },
@@ -153,8 +154,10 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   R.chicaneFactor = new Float64Array(G.N).fill(1.0);
   if (!R.oval) {
     const rawCf = new Float64Array(G.N).fill(1.0);
-    const minSteps = Math.max(2, Math.round(18 / G.ds));
-    const maxSteps = Math.max(minSteps + 2, Math.round(115 / G.ds));
+    const speedScale = clamp(R.veh.vmax / 72, 0.25, 1.15);
+    const minDistM = 18 * speedScale, maxDistM = 115 * speedScale;
+    const minSteps = Math.max(2, Math.round(minDistM / G.ds));
+    const maxSteps = Math.max(minSteps + 2, Math.round(maxDistM / G.ds));
     for (let i = 0; i < G.N; i++) {
       const k0 = G.signedK[i];
       if (Math.abs(k0) < 0.0055) continue;
@@ -163,13 +166,14 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
         const k1 = G.signedK[(i + stepK) % G.N];
         if (k0 * k1 < 0 && Math.abs(k1) > 0.0055) {
           const dist = stepK * G.ds;
-          const prox = clamp(1 - (dist - 25) / 95, 0.25, 1.0);
+          const prox = clamp(1 - (dist - 25 * speedScale) / Math.max(10, 95 * speedScale), 0.25, 1.0);
           const rev = Math.sqrt(Math.abs(k0) * Math.abs(k1)) * prox;
           if (rev > maxRev) maxRev = rev;
         }
       }
       if (maxRev > 0.0055) {
-        rawCf[i] = clamp(1 - (maxRev - 0.0055) * 6.5, 0.89, 1.0);
+        const cfFloor = R.carKind === 'kart' ? 0.97 : 0.89;
+        rawCf[i] = clamp(1 - (maxRev - 0.0055) * 6.5, cfFloor, 1.0);
       }
     }
     for (let i = 0; i < G.N; i++) {
@@ -204,6 +208,7 @@ export function grid(R, rng) {
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.vdPrev = 0; c.vdDropSmooth = 0; c.lapStart = 0;
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
     c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
+    c._inCorner = false; c._projEdgeDist = 10; c._vdHard = 0; c._backLift = false;
     c.passSide = 0; c.passSideT = 0; c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     const ps = pose(R.G, c.s, c.d);
     c.x = ps.x; c.y = ps.y; c.theta = ps.a; c.vx = 0; c.vy = 0; c.omega = 0; c.segIdx = idx(R.G, c.s);
@@ -240,6 +245,7 @@ function syncIfTeleported(R, c) {
     c.vdDropSmooth = 0;
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
     c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
+    c._inCorner = false; c._projEdgeDist = 10; c._vdHard = 0; c._backLift = false;
     c.inCmd.thr = c.in.thr; c.inCmd.brk = c.in.brk; c.inCmd.str = c.in.str; c.inCmd.rev = c.in.rev;
   }
 }

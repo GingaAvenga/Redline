@@ -231,4 +231,112 @@ function findStraightS(G) {
   console.log('6. Side-by-side racing room & rate-limited lateral transitions: PASS');
 }
 
-console.log('\nai-overhaul-test: all 6 overhaul suites passed!');
+// 7. Mid-apex brake ban: inside corner, moderate overspeed uses throttle/coast only;
+// only way-over-speed (>1.18x) or projected track-edge departure (<0) allows braking
+{
+  const { R, rng } = makeTestRace('kart', 'newcastle', 0, 707);
+  const c = R.cars[0];
+  const pace = { cn: 0.85, powerScale: 1, dragScale: 1, downforceScale: 1, muScale: 1 };
+  const vd = 13.0;
+  c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
+  c._inCorner = true; c._vdHard = vd; c._backLift = false;
+  c.brkActive = false; c.brkHoldT = 0;
+  c.alphaF = 0.09; c.frontSatSmooth = 0.84; c.rearSat = 0.82;
+
+  // 1.12x targetSpeed safely on track -> NO brakes, coast/modulated throttle (<= 0.80)
+  c.v = vd * 1.12;
+  c._projEdgeDist = 1.2;
+  pedals(R, c, vd, pace, rng);
+  assert.equal(c.inCmd.brk, 0, `Mid-apex 1.12x overspeed on track must NOT brake, got brk=${c.inCmd.brk}`);
+  assert.ok(c.inCmd.thr <= 0.80, `Mid-apex overspeed should coast/modulate throttle, got thr=${c.inCmd.thr}`);
+
+  // 1.20x targetSpeed (>1.18x) -> braking allowed
+  c.v = vd * 1.20;
+  pedals(R, c, vd, pace, rng);
+  assert.ok(c.inCmd.brk > 0, `Way over speed (>1.18x) mid-corner must allow braking, got brk=${c.inCmd.brk}`);
+
+  // Reset and test projected track-edge departure (<0) at 1.06x -> braking allowed
+  c.brkActive = false; c.brkHoldT = 0;
+  c.v = vd * 1.06;
+  c._projEdgeDist = -0.2;
+  pedals(R, c, vd, pace, rng);
+  assert.ok(c.inCmd.brk > 0, `Projected off-track departure (<0) must allow braking, got brk=${c.inCmd.brk}`);
+  console.log('7. Mid-apex brake ban & edge-departure safety gate: PASS');
+}
+
+// 8. Nose-to-tail relative-velocity following (kart):
+//    - closingSpeed <= 0 at ~1.0L clear gap -> 0% brake, 100% throttle (no brick-wall lift)
+//    - slow closing in traffic -> coast/throttle-only gap management (0% brake)
+//    - high closing speed where coasting cannot prevent rear-end within 0.45s -> brakes fire
+{
+  const { R, rng } = makeTestRace('kart', 'newcastle', 2, 808);
+  const G = R.G;
+  const s0 = findStraightS(G);
+  const lim = G.hw - R.W * 0.72;
+  const c = R.cars[0], lead = R.cars[1], blocker = R.cars[2];
+  const pace = { cn: 0, powerScale: 1, dragScale: 1, downforceScale: 1, muScale: 1 };
+
+  // A: 1.0L bumper-to-bumper (bg = 2.0 * R.L), same speed (closingSpeed = 0)
+  c.p = 1.0 + s0 / G.L; c.s = s0; c.d = 0; c.v = 24; c.laneOffTgt = -lineAt(G, s0);
+  lead.p = 1.0 + ((s0 + R.L * 2.0) % G.L) / G.L; lead.s = (s0 + R.L * 2.0) % G.L; lead.d = 0; lead.v = 24;
+  blocker.p = 1.0 + ((s0 + R.L * 1.9) % G.L) / G.L; blocker.s = (s0 + R.L * 1.9) % G.L; blocker.d = R.W * 1.3; blocker.v = 24;
+  step(R, 0.01, rng);
+  c.laneOffTgt = -lineAt(G, c.s);
+  c.brkActive = false; c.brkHoldT = 0;
+  const vdMatch = planSpeed(R, c, [c, lead, blocker], pace, lim, rng);
+  pedals(R, c, vdMatch, pace, rng);
+  assert.equal(c._trafficBrakeReq, false, 'Must not traffic-brake when closingSpeed <= 0 at 1.0L');
+  assert.equal(c._trafficCoast, false, 'Must not coast/lift when closingSpeed <= 0 at 1.0L');
+  assert.equal(c.inCmd.brk, 0, `Must not apply brakes at 1.0L when closingSpeed <= 0, got brk=${c.inCmd.brk}`);
+  assert.equal(c.inCmd.thr, 1.0, `Must keep 100% throttle nose-to-tail when closingSpeed <= 0, got thr=${c.inCmd.thr}`);
+
+  // B: Slowly closing (dv = 1.5 m/s) at 1.2L clear gap -> coast/throttle-only, 0% brake
+  lead.p = c.p + (R.L * 2.2) / G.L; lead.s = (c.s + R.L * 2.2) % G.L; lead.v = c.v - 1.5;
+  step(R, 0.01, rng);
+  c.laneOffTgt = -lineAt(G, c.s);
+  const vdSlow = planSpeed(R, c, [c, lead, blocker], pace, lim, rng);
+  pedals(R, c, vdSlow, pace, rng);
+  assert.equal(c._trafficCoast, true, 'Slow closing in boxed traffic should engage coast/throttle management');
+  assert.equal(c._trafficBrakeReq, false, 'Slow closing must not trigger emergency traffic braking');
+  assert.equal(c.inCmd.brk, 0, `Slow closing must not brake, got brk=${c.inCmd.brk}`);
+
+  // C: High closing speed (dv = 9 m/s) at 1.0L clear gap -> coasting cannot save within 0.45s -> brake
+  lead.p = c.p + (R.L * 2.0) / G.L; lead.s = (c.s + R.L * 2.0) % G.L; lead.v = c.v - 9.0;
+  step(R, 0.01, rng);
+  c.laneOffTgt = -lineAt(G, c.s);
+  const vdFast = planSpeed(R, c, [c, lead, blocker], pace, lim, rng);
+  pedals(R, c, vdFast, pace, rng);
+  assert.equal(c._trafficBrakeReq, true, 'High closing speed within 0.45s coast window must trigger traffic brake');
+  assert.ok(c.inCmd.brk > 0, `High closing speed must apply brakes, got brk=${c.inCmd.brk}`);
+  console.log('8. Nose-to-tail relative-velocity following & coast-first gap management: PASS');
+}
+
+// 9. Kart Newcastle race integration audit: low mid-apex braking, 0 DNFs, fast lap pace
+{
+  const { R, rng } = makeTestRace('kart', 'newcastle', 9, 909);
+  const G = R.G;
+  let apexTicks = 0, apexBrkTicks = 0;
+  for (let k = 0; k < 2400 && R.state === 'racing'; k++) {
+    step(R, 0.05, rng);
+    if (R.t < 4.0) continue;
+    for (const c of R.cars) {
+      if (c.out || c.done || c.pitState !== 'none') continue;
+      const cn = G.cn[c.segIdx] || 0;
+      const kHere = R.kLocal[c.segIdx] || 0;
+      const kNext = R.kLocal[(c.segIdx + 3) % G.N] || 0;
+      if (cn > 0.25 && kHere >= kNext * 0.90) {
+        apexTicks++;
+        if (c.inCmd.brk > 0.01) apexBrkTicks++;
+      }
+    }
+  }
+  const apexBrkPct = (apexBrkTicks / Math.max(1, apexTicks)) * 100;
+  const dnfs = R.cars.filter(c => c.out).length;
+  const bestLap = Math.min(...R.cars.map(c => c.best || 999));
+  assert.ok(apexBrkPct < 6.0, `Kart Newcastle mid-apex braking rate (${apexBrkPct.toFixed(2)}%) must stay < 6.0%`);
+  assert.equal(dnfs, 0, `Kart Newcastle must have 0 DNFs, got ${dnfs}`);
+  assert.ok(bestLap < 88.5, `Kart Newcastle best lap (${bestLap.toFixed(2)}s) must reflect committed corner speed (< 88.5s)`);
+  console.log(`9. Kart Newcastle race audit (apexBrk=${apexBrkPct.toFixed(2)}%, bestLap=${bestLap.toFixed(2)}s, dnfs=${dnfs}): PASS`);
+}
+
+console.log('\nai-overhaul-test: all 9 overhaul suites passed!');
