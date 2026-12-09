@@ -1320,10 +1320,13 @@ export function buildTrackScene(G, T, toWorld, scale) {
     setPitTeams,
     updatePitCrew,
     setOccluderView: occGhost.setView,
-    dispose: occGhost.dispose,
+    dispose() {
+      occGhost.dispose();
+      grassUniforms.dispose();
+    },
     grassUniforms,
-    update(timeSec, camInfo = null) {
-      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale);
+    update(timeSec, camInfo = null, grassWear = undefined) {
+      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale, grassWear);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
     },

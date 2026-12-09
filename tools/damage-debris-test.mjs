@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { TIER, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { pose } from '../js/geometry.js';
+import { pose, surfaceAt } from '../js/geometry.js';
 import {
   newRace, grid, step,
   recomputeCarDamageFromSlots, applySlotImpulseDamage,
   spawnTrackDebris, stepDebris, computePitRepairTime,
+  sampleGrassWear, stampGrassWear, addSpill, querySpill,
 } from '../js/sim.js';
 import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
 import { playerStats, driverTraits } from '../js/skills.js';
@@ -257,6 +258,87 @@ test('6. Local yellow, Safety Car cleanup threshold, AI debris avoidance & pit-s
   assert.equal(cp.slotDmg.frontWing.D, 0, 'pit stop must restore slot D to 0');
   assert.equal(cp.frontAeroLoss, 0, 'pit stop must clear frontAeroLoss');
   assert.equal(cp.massDelta, 0, 'pit stop must restore massDelta to 0');
+});
+
+test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud), deposit, and tire cleanup', () => {
+  const { R, rng } = makeRace('gp', 'monza', 1, 77);
+  const G = R.G;
+  const c = R.cars[0];
+  // Find a point on grass off-track
+  let sTest = 400;
+  const dGrass = G.hw + 3.5;
+  for (let s = 300; s < G.L - 100; s += 20) {
+    const seg = Math.floor(s / G.ds) % G.N;
+    if (surfaceAt(G, s, dGrass, seg, false) === 'grass') { sTest = s; break; }
+  }
+  const segTest = Math.floor(sTest / G.ds) % G.N;
+  assert.equal(surfaceAt(G, sTest, dGrass, segTest, false), 'grass', 'test point must be on grass');
+  const pGrass = pose(G, sTest, dGrass);
+  assert.equal(sampleGrassWear(R, pGrass.x, pGrass.y), 0, 'fresh grass starts at wear 0');
+  assert.equal(R.grassWear, undefined, 'grassWear grid is lazily allocated');
+
+  // Stamp wear and verify version increments only on modification
+  const w1 = stampGrassWear(R, pGrass.x, pGrass.y, 0.25, 0.7);
+  assert(w1 > 0.1 && w1 < 0.5, `first stamp should yield partial wear, got ${w1}`);
+  const ver1 = R.grassWear.ver;
+  assert(ver1 > 0, 'stamping must increment grassWear.ver');
+
+  // Place car on intact grass (wear < 0.5): tire loads grass_clippings
+  c.s = sTest; c.d = dGrass; c.segIdx = segTest; c.p = sTest / G.L; c.x = pGrass.x; c.y = pGrass.y; c.theta = pGrass.a;
+  c.v = 18; c.vx = Math.cos(pGrass.a) * 18; c.vy = Math.sin(pGrass.a) * 18;
+  c.tireDirt = [0, 0, 0, 0]; c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
+  step(R, 0.05, rng);
+  assert(c.tireDirt.some(v => v > 0), 'driving on grass must load tireDirt');
+  assert(c.tireDirtKind.some(k => k === 'grass_clippings'), 'intact grass (<0.5 wear) must load grass_clippings');
+
+  // Tear up the grass past 0.5 wear at a fresh spot, then drive through -> loads dark_mud
+  let sRut = sTest + 40;
+  for (let s = sTest + 40; s < G.L - 100; s += 20) {
+    const seg = Math.floor(s / G.ds) % G.N;
+    if (surfaceAt(G, s, dGrass, seg, false) === 'grass') { sRut = s; break; }
+  }
+  const segRut = Math.floor(sRut / G.ds) % G.N;
+  const pRut = pose(G, sRut, dGrass);
+  for (let k = -2; k <= 2; k++) {
+    const pk = pose(G, sRut + k * 1.5, dGrass);
+    stampGrassWear(R, pk.x, pk.y, 0.85, 2.5);
+  }
+  assert(sampleGrassWear(R, pRut.x, pRut.y) >= 0.7, 'torn rut must exceed 0.7 wear');
+  c.s = sRut; c.d = dGrass; c.segIdx = segRut; c.p = sRut / G.L; c.x = pRut.x; c.y = pRut.y; c.theta = pRut.a;
+  c.v = 16; c.vx = Math.cos(pRut.a) * 16; c.vy = Math.sin(pRut.a) * 16;
+  c.tireDirt = [0, 0, 0, 0]; c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
+  step(R, 0.05, rng);
+  assert(c.tireDirtKind.some(k => k === 'dark_mud'), 'torn grass (>=0.5 wear) must load dark_mud');
+
+  // Return loaded car to asphalt -> deposits dark_mud spill, then subsequent passes sweep/clear it
+  const sAsph = 520;
+  const segAsph = Math.floor(sAsph / G.ds) % G.N;
+  const pAsph = pose(G, sAsph, 0);
+  c.s = sAsph; c.d = 0; c.segIdx = segAsph; c.p = sAsph / G.L; c.x = pAsph.x; c.y = pAsph.y; c.theta = pAsph.a;
+  c.v = 24; c.vx = Math.cos(pAsph.a) * 24; c.vy = Math.sin(pAsph.a) * 24;
+  c.tireDirt = [0.9, 0.9, 0.9, 0.9]; c.tireDirtKind = ['dark_mud', 'dark_mud', 'dark_mud', 'dark_mud'];
+  c.spillCool = 0;
+  step(R, 0.05, rng);
+  assert(R.spills.some(sp => sp.kind === 'dark_mud'), 'muddy tire returning to asphalt must deposit dark_mud spill');
+
+  // Verify tire-cleanup sweeps both grass_clippings and dark_mud spills
+  const spG = addSpill(R, 700, 0, 'grass_clippings', 0.8, 2.0);
+  const spM = addSpill(R, 720, 0, 'dark_mud', 0.8, 2.0);
+  assert(spG && spM, 'both grass_clippings and dark_mud spills must be created');
+  const amtG0 = spG.amount, amtM0 = spM.amount;
+  const pG = pose(G, 700, 0);
+  c.s = 700; c.d = 0; c.segIdx = Math.floor(700 / G.ds) % G.N; c.p = 700 / G.L; c.x = pG.x; c.y = pG.y; c.theta = pG.a;
+  c.v = 30; c.vx = Math.cos(pG.a) * 30; c.vy = Math.sin(pG.a) * 30;
+  c.tireDirt = [0, 0, 0, 0];
+  step(R, 0.05, rng);
+  assert(spG.amount < amtG0, 'driving over grass_clippings spill must sweep/reduce its amount');
+
+  const pM = pose(G, 720, 0);
+  c.s = 720; c.d = 0; c.segIdx = Math.floor(720 / G.ds) % G.N; c.p = 720 / G.L; c.x = pM.x; c.y = pM.y; c.theta = pM.a;
+  c.v = 30; c.vx = Math.cos(pM.a) * 30; c.vy = Math.sin(pM.a) * 30;
+  c.tireDirt = [0, 0, 0, 0];
+  step(R, 0.05, rng);
+  assert(spM.amount < amtM0, 'driving over dark_mud spill must sweep/reduce its amount');
 });
 
 console.log(`\nAll ${passed} damage & debris unit tests passed!`);

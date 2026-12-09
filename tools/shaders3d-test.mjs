@@ -180,7 +180,14 @@ function createThreeMock() {
   }
   class CanvasTexture extends Texture {}
   class DataTexture extends Texture {
-    constructor(data, w, h) { super(); this.data = data; this.width = w; this.height = h; }
+    constructor(data, w, h, format) {
+      super();
+      this.data = data;
+      this.width = w;
+      this.height = h;
+      this.format = format;
+      this.image = { data, width: w, height: h };
+    }
   }
   class Material {
     constructor(opts = {}) {
@@ -236,7 +243,7 @@ function createThreeMock() {
     MeshStandardMaterial, MeshPhysicalMaterial, MeshBasicMaterial, ShaderMaterial,
     Object3D, Group, Mesh, InstancedMesh, ShapeUtils,
     RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb',
-    RGBAFormat: 1023, LinearFilter: 1006,
+    RGBAFormat: 1023, RedFormat: 1028, LinearFilter: 1006,
   };
 }
 
@@ -572,6 +579,37 @@ for (const id of TEST_IDS) {
   const boardHalfThickM = 0.5 * Math.max(0.03, 0.14 * scale) / scale;
   const boardBackM = (dWall - boardHalfThickM - 0.02) + boardHalfThickM;
   assert.ok(boardBackM < innerFaceM, `sponsor board back (${boardBackM}) must clear wall inner face (${innerFaceM})`);
+}
+
+// Verify grass wear shader uniforms, shell discard, base mud blend, and dirty-flag upload guard
+{
+  const uniforms = shaders3d.createGrassSharedUniforms(0.25);
+  assert.ok(uniforms.uGrassWearMap && uniforms.uGrassWearMap.value, 'grass uniforms must provide default uGrassWearMap');
+  assert.ok(uniforms.uGrassWearInvSpan, 'grass uniforms must provide uGrassWearInvSpan');
+
+  const g = new THREE_MOCK.Group();
+  const geo = new THREE_MOCK.PlaneGeometry(4, 4);
+  const baseMat = new THREE_MOCK.MeshStandardMaterial({ color: 0x3a6e2a });
+  const meshes = shaders3d.addGrassShellMeshes(g, geo, baseMat, uniforms, 0.055, 2, false);
+  const topShell = meshes.find(m => m.userData.grassLayer === shaders3d.GRASS_SHELL_LAYERS);
+  const baseLayer = meshes.find(m => m.userData.grassLayer === 0);
+  const topShader = compileMaterialHook(topShell.material, 'grass-wear-top');
+  const baseShader = compileMaterialHook(baseLayer.material, 'grass-wear-base');
+  assert.ok(topShader.vertexShader.includes('rlSampleGrassWear'), 'upper shell vertex shader must sample wear map');
+  assert.ok(topShader.fragmentShader.includes('gWear > 0.70'), 'upper shell fragment shader must discard blades at wear > 0.70');
+  assert.ok(baseShader.fragmentShader.includes('gMudCol'), 'base grass layer must blend toward dark mud albedo');
+  assert.ok(baseShader.fragmentShader.includes('mix(0.55, 0.70,'), 'base grass layer must lower roughness toward 0.55-0.70 in mud');
+
+  // Dirty-flag guardrail: needsUpdate only flips when grassWear.ver advances
+  const gw = { size: 16, invSpanX: 0.01, invSpanY: 0.01, data: new Uint8Array(256), ver: 1 };
+  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), true, 'initial wear map bind must upload');
+  uniforms._wearTex.needsUpdate = false;
+  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), false, 'unchanged wear ver must skip upload');
+  assert.equal(uniforms._wearTex.needsUpdate, false, 'needsUpdate must stay false when clean');
+  gw.ver = 2;
+  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), true, 'incremented wear ver must trigger upload');
+  assert.equal(uniforms._wearTex.needsUpdate, true, 'needsUpdate must flip true on dirty frame');
+  uniforms.dispose();
 }
 
 console.log(`shaders3d-test: all assertions passed across ${TEST_IDS.length} circuits`);

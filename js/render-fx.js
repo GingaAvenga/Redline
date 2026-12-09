@@ -161,12 +161,16 @@ export function createFxSystem(scene, view) {
   }
   const spillGeo = new THREE.PlaneGeometry(2, 2);
   spillGeo.rotateX(-Math.PI / 2);
-  const makeSpillTex = isGravel => {
+  const makeSpillTex = kind => {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d');
-    let seed = isGravel ? 1337 : 4242;
+    const isGravel = kind === 'gravel';
+    const isGrass = kind === 'grass_clippings';
+    const isMud = kind === 'dark_mud';
+    let seed = isGravel ? 1337 : isGrass ? 7331 : isMud ? 9001 : 4242;
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const streakCol = isGravel ? '184,164,130' : isGrass ? '82,114,42' : isMud ? '50,36,24' : '96,72,46';
     // Wispy longitudinal streaks (no round polka-dot blob)
     for (let s = 0; s < 14; s++) {
       const x0 = 8 + rnd() * 34;
@@ -174,36 +178,39 @@ export function createFxSystem(scene, view) {
       const y0 = 64 + (rnd() - 0.5) * 34;
       const y1 = y0 + (rnd() - 0.5) * 14;
       const lg = g.createLinearGradient(x0, y0, x1, y1);
-      const col = isGravel ? '184,164,130' : '96,72,46';
-      const aPeak = (isGravel ? 0.16 : 0.20) + rnd() * 0.14;
-      lg.addColorStop(0, `rgba(${col},0)`);
-      lg.addColorStop(0.32, `rgba(${col},${aPeak.toFixed(2)})`);
-      lg.addColorStop(0.70, `rgba(${col},${(aPeak * 0.72).toFixed(2)})`);
-      lg.addColorStop(1, `rgba(${col},0)`);
+      const aPeak = (isGravel ? 0.16 : isMud ? 0.28 : isGrass ? 0.18 : 0.20) + rnd() * 0.14;
+      lg.addColorStop(0, `rgba(${streakCol},0)`);
+      lg.addColorStop(0.32, `rgba(${streakCol},${aPeak.toFixed(2)})`);
+      lg.addColorStop(0.70, `rgba(${streakCol},${(aPeak * 0.72).toFixed(2)})`);
+      lg.addColorStop(1, `rgba(${streakCol},0)`);
       g.strokeStyle = lg;
-      g.lineWidth = 2.5 + rnd() * 6.5;
+      g.lineWidth = (isMud ? 3.2 : 2.5) + rnd() * 6.5;
       g.lineCap = 'round';
       g.beginPath();
       g.moveTo(x0, y0);
       g.quadraticCurveTo((x0 + x1) * 0.5, (y0 + y1) * 0.5 + (rnd() - 0.5) * 10, x1, y1);
       g.stroke();
     }
-    // Scattered loose grains & pebbles flung along and outward from the streak
-    const nGrains = isGravel ? 240 : 190;
+    // Scattered loose grains, shredded blades, or wet mud clods flung along the streak
+    const nGrains = isGravel ? 240 : isGrass ? 230 : isMud ? 180 : 190;
     for (let k = 0; k < nGrains; k++) {
       const u = (rnd() + rnd()) * 0.5; // denser in middle along length
       const x = 6 + u * 116;
       const spread = 12 + (1 - Math.abs(u - 0.5) * 1.4) * 32;
       const y = 64 + (rnd() - 0.5) * 2 * spread * Math.pow(rnd(), 0.7);
-      const rx = isGravel ? (0.8 + rnd() * 2.1) : (0.9 + rnd() * 2.4);
-      const ry = rx * (0.45 + rnd() * 0.45);
+      const rx = isGrass ? (1.5 + rnd() * 2.8) : isMud ? (1.1 + rnd() * 2.8) : isGravel ? (0.8 + rnd() * 2.1) : (0.9 + rnd() * 2.4);
+      const ry = isGrass ? rx * (0.22 + rnd() * 0.24) : rx * (0.45 + rnd() * 0.45);
       const a = 0.35 + rnd() * 0.5;
       g.fillStyle = isGravel
         ? (rnd() > 0.45 ? `rgba(208,190,158,${a.toFixed(2)})` : `rgba(138,120,94,${a.toFixed(2)})`)
-        : (rnd() > 0.5 ? `rgba(116,88,58,${a.toFixed(2)})` : `rgba(68,50,32,${a.toFixed(2)})`);
+        : isGrass
+          ? (rnd() > 0.55 ? `rgba(104,138,48,${a.toFixed(2)})` : rnd() > 0.25 ? `rgba(74,108,36,${a.toFixed(2)})` : `rgba(128,144,58,${a.toFixed(2)})`)
+          : isMud
+            ? (rnd() > 0.45 ? `rgba(61,46,30,${a.toFixed(2)})` : `rgba(40,28,18,${a.toFixed(2)})`)
+            : (rnd() > 0.5 ? `rgba(116,88,58,${a.toFixed(2)})` : `rgba(68,50,32,${a.toFixed(2)})`);
       g.save();
       g.translate(x, y);
-      g.rotate((rnd() - 0.5) * 0.7);
+      g.rotate((rnd() - 0.5) * (isGrass ? 1.8 : 0.7));
       g.beginPath();
       g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       g.fill();
@@ -214,10 +221,14 @@ export function createFxSystem(scene, view) {
     return tex;
   };
   const SPILL_TEX_SIZE = 128;
-  const gravelSpillTex = makeSpillTex(true);
-  const dirtSpillTex = makeSpillTex(false);
-  function stampSpillTexture(ctx, isGravel, ang, seed, alpha = 1) {
-    const src = (isGravel ? gravelSpillTex : dirtSpillTex).image;
+  const SPILL_TEX = {
+    gravel: makeSpillTex('gravel'),
+    dirt: makeSpillTex('dirt'),
+    grass_clippings: makeSpillTex('grass_clippings'),
+    dark_mud: makeSpillTex('dark_mud'),
+  };
+  function stampSpillTexture(ctx, kind, ang, seed, alpha = 1) {
+    const src = (SPILL_TEX[kind] || SPILL_TEX.dirt).image;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = alpha;
@@ -228,11 +239,11 @@ export function createFxSystem(scene, view) {
     ctx.drawImage(src, -SPILL_TEX_SIZE * 0.5, -SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
     ctx.restore();
   }
-  function createSpillCanvas(isGravel, ang, seed) {
+  function createSpillCanvas(kind, ang, seed) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = SPILL_TEX_SIZE;
     const ctx = canvas.getContext('2d');
-    stampSpillTexture(ctx, isGravel, ang, seed, 1);
+    stampSpillTexture(ctx, kind, ang, seed, 1);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     return { canvas, ctx, tex };
@@ -483,9 +494,8 @@ export function createFxSystem(scene, view) {
           emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'smoke');
         }
       } else if (e.type === 'spill' || e.type === 'spillKick') {
-        const isGrv = e.kind === 'gravel';
-        const col = isGrv ? 0xc8b28e : 0x7d6245;
-        const hexCol = isGrv ? '#b8a484' : '#6b533b';
+        const col = e.kind === 'gravel' ? 0xc8b28e : e.kind === 'grass_clippings' ? 0x5d8232 : e.kind === 'dark_mud' ? 0x3b2c1d : 0x7d6245;
+        const hexCol = e.kind === 'gravel' ? '#b8a484' : e.kind === 'grass_clippings' ? '#4f7628' : e.kind === 'dark_mud' ? '#2f2216' : '#6b533b';
         const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
         const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
         const nPuff = e.type === 'spill' ? 2 : 1;
@@ -558,7 +568,7 @@ export function createFxSystem(scene, view) {
         activeSpillIds.add(sp.id);
         let rec = spillMeshes.get(sp.id);
         if (!rec) {
-          const { canvas, ctx, tex } = createSpillCanvas(sp.kind === 'gravel', sp.ang, sp.seed);
+          const { canvas, ctx, tex } = createSpillCanvas(sp.kind, sp.ang, sp.seed);
           const mat = new THREE.MeshBasicMaterial({
             map: tex,
             transparent: true,
@@ -578,7 +588,7 @@ export function createFxSystem(scene, view) {
           rec = { mesh, canvas, ctx, tex, depositVer: sp.depositVer || 1, dirty: false };
           spillMeshes.set(sp.id, rec);
         } else if ((sp.depositVer || 1) > rec.depositVer) {
-          stampSpillTexture(rec.ctx, sp.kind === 'gravel', sp.ang, (sp.seed || 0) + sp.depositVer * 17, 0.55);
+          stampSpillTexture(rec.ctx, sp.kind, sp.ang, (sp.seed || 0) + sp.depositVer * 17, 0.55);
           rec.depositVer = sp.depositVer;
           rec.tex.needsUpdate = true;
         }

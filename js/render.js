@@ -981,7 +981,10 @@ export function makeView(cv) {
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
             const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt, _wheelFxOut);
             entry.wheelSlipT[i] = fx.slipT;
-            if (!fx.mark && fx.smokeRate <= 0) continue;
+            const ws = c.wheelSurf?.[i];
+            const td = c.tireDirt?.[i] || 0;
+            const hasSurfFx = ws === 'gravel' || ws === 'grass' || ws === 'dirt' || (ws === 'asphalt' && td > 0.35 && c.v > 6);
+            if (!fx.mark && fx.smokeRate <= 0 && !hasSurfFx) continue;
             const wx = wq.x + cosA * _lx[i] - sinA * _ly[i];
             const wy = wq.y + sinA * _lx[i] + cosA * _ly[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
@@ -994,14 +997,24 @@ export function makeView(cv) {
               const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
               fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
             }
-            const ws = c.wheelSurf?.[i];
             if (ws === 'gravel' && Math.random() < 0.40) {
               fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.12, 0xc8b28e, 0.42, 'smoke');
               if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
-            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.30) {
+            } else if (ws === 'grass' && Math.random() < 0.34) {
+              const torn = (c.wheelGrassWear?.[i] || 0) >= 0.5;
+              const backSpd = Math.min(4.5, c.v * 0.12);
+              const pVx = -cosA * backSpd + (Math.random() - 0.5) * carW * 0.45;
+              const pVy = -sinA * backSpd + (Math.random() - 0.5) * carW * 0.45;
+              fxSys.emit(wx, wy, c.s, pVx, pVy, carW * (torn ? 0.11 : 0.10), torn ? 0x3b2c1d : 0x5d8232, 0.38, 'smoke');
+              if (Math.random() < 0.28) {
+                fxSys.spawnDebris(wx, wy, c.s, pVx * 1.3, pVy * 1.3, 'rubber', torn ? '#2f2216' : '#4f7628', carW * 0.34);
+              }
+            } else if (ws === 'dirt' && Math.random() < 0.30) {
               fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.38, (Math.random() - 0.5) * carW * 0.38, carW * 0.10, 0x7d6847, 0.38, 'smoke');
-            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.20) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.28, (Math.random() - 0.5) * carW * 0.28, carW * 0.08, 0x9b8669, 0.30, 'smoke');
+            } else if (ws === 'asphalt' && td > 0.35 && c.v > 6 && Math.random() < 0.20) {
+              const dk = c.tireDirtKind?.[i];
+              const shedCol = dk === 'dark_mud' ? 0x3b2c1d : dk === 'grass_clippings' ? 0x5d8232 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
+              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.28, (Math.random() - 0.5) * carW * 0.28, carW * 0.08, shedCol, 0.30, 'smoke');
             }
           }
         } else {
@@ -1212,7 +1225,7 @@ export function makeView(cv) {
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
-      trackObj.update(fxT, _trackUpd);
+      trackObj.update(fxT, _trackUpd, R ? R.grassWear : null);
     }
     syncVehicles(R, kind, carL, useDotAssist, dt);
     fxSys.update(R, dt);

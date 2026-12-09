@@ -212,6 +212,89 @@ function wrapDs(ds, L) {
 
 const SPILL_BINS = 8;
 const TRACK_CLEAN_COLS = 6;
+const GRASS_WEAR_SIZE = 1024;
+const GRASS_WEAR_MARGIN = 60;
+
+export function ensureGrassWear(R) {
+  if (!R || !R.G) return null;
+  if (R.grassWear) return R.grassWear;
+  const [x0, y0, x1, y1] = R.G.bounds;
+  const cx0 = (x0 + x1) * 0.5;
+  const cy0 = (y0 + y1) * 0.5;
+  const spanX = Math.max(1, (x1 - x0) + GRASS_WEAR_MARGIN * 2);
+  const spanY = Math.max(1, (y1 - y0) + GRASS_WEAR_MARGIN * 2);
+  R.grassWear = {
+    size: GRASS_WEAR_SIZE,
+    cx0,
+    cy0,
+    spanX,
+    spanY,
+    invSpanX: 1 / spanX,
+    invSpanY: 1 / spanY,
+    data: new Uint8Array(GRASS_WEAR_SIZE * GRASS_WEAR_SIZE),
+    ver: 0,
+  };
+  return R.grassWear;
+}
+
+export function sampleGrassWear(R, wx, wy) {
+  const gw = R && R.grassWear;
+  if (!gw) return 0;
+  const u = (wx - gw.cx0) * gw.invSpanX + 0.5;
+  const v = (wy - gw.cy0) * gw.invSpanY + 0.5;
+  if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
+  const ix = Math.floor(u * gw.size);
+  const iy = Math.floor(v * gw.size);
+  return gw.data[iy * gw.size + ix] / 255;
+}
+
+export function stampGrassWear(R, wx, wy, deltaWear, radiusM = 0.55) {
+  if (!R || !R.G || deltaWear <= 0) return sampleGrassWear(R, wx, wy);
+  const gw = ensureGrassWear(R);
+  const size = gw.size;
+  const u = (wx - gw.cx0) * gw.invSpanX + 0.5;
+  const v = (wy - gw.cy0) * gw.invSpanY + 0.5;
+  if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
+  const fx = u * size;
+  const fy = v * size;
+  const rx = clamp(radiusM * gw.invSpanX * size, 1.0, 6.0);
+  const ry = clamp(radiusM * gw.invSpanY * size, 1.0, 6.0);
+  const invRx = 1 / rx;
+  const invRy = 1 / ry;
+  const xMin = Math.max(0, Math.floor(fx - rx));
+  const xMax = Math.min(size - 1, Math.ceil(fx + rx));
+  const yMin = Math.max(0, Math.floor(fy - ry));
+  const yMax = Math.min(size - 1, Math.ceil(fy + ry));
+  const data = gw.data;
+  const baseInc = deltaWear * 255;
+  let changed = false;
+  for (let iy = yMin; iy <= yMax; iy++) {
+    const dy = (iy + 0.5 - fy) * invRy;
+    const dy2 = dy * dy;
+    if (dy2 >= 1) continue;
+    const row = iy * size;
+    for (let ix = xMin; ix <= xMax; ix++) {
+      const dx = (ix + 0.5 - fx) * invRx;
+      const d2 = dx * dx + dy2;
+      if (d2 >= 1) continue;
+      const inc = Math.round(baseInc * (1 - d2));
+      if (inc <= 0) continue;
+      const idx = row + ix;
+      const cur = data[idx];
+      if (cur < 255) {
+        const next = cur + inc > 255 ? 255 : cur + inc;
+        if (next !== cur) {
+          data[idx] = next;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) gw.ver++;
+  const cx = clamp(Math.floor(fx), 0, size - 1);
+  const cy = clamp(Math.floor(fy), 0, size - 1);
+  return data[cy * size + cx] / 255;
+}
 
 export function ensureTrackClean(R) {
   if (R.trackClean) return R.trackClean;

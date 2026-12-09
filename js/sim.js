@@ -3,10 +3,10 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 
-export { evalPolicyMode, computePitRepairTime, addSpill, querySpill, retire, deploySafetyCar };
+export { evalPolicyMode, computePitRepairTime, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar };
 
 const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
@@ -44,7 +44,7 @@ function mkCar(o, me, id, st) {
     pitState: 'none', aiT: 0,
     wanderD: 0, wanderTgt: 0, wanderT: 0, paceBias: 0, paceT: 0, strNoise: 0, strNoiseTgt: 0, peekSide: (id % 2 ? 1 : -1),
     z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0, isAirborne: false, landImp: 0, bottomImp: 0, rollImp: 0, fz: [0, 0, 0, 0], comp: [0, 0, 0, 0], alpha: [0, 0, 0, 0], wheelLock: [false, false, false, false], wheelSpin: [false, false, false, false], slipPower: [0, 0, 0, 0], cornerDmg: [0, 1, 2, 3].map(() => ({ D: 0, toe: 0, grip: 1, flat: false, detached: false, tethered: true })), interlockT: 0,
-    tireDirt: [0, 0, 0, 0], tireDirtKind: ['dirt', 'dirt', 'dirt', 'dirt'], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'], wheelGroundZ: [0, 0, 0, 0], spillCool: 0,
+    tireDirt: [0, 0, 0, 0], tireDirtKind: ['dirt', 'dirt', 'dirt', 'dirt'], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'], wheelGroundZ: [0, 0, 0, 0], wheelGrassWear: [0, 0, 0, 0], spillCool: 0,
     steerBias: 0, baseSteerBias: 0, latGripPen: 0, baseLatGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0,
     dragPen: 0, massDelta: 0, underfloorDragPen: 0, underfloorAeroPen: 0, debrisCutRisk: 0, slotDmg: {}, parts: o.parts ? { ...o.parts } : {}, pitRepairT: 0,
     passSide: 0, passSideT: 0, laneOff: 0, laneOffTgt: 0, laneSlope: 0, _lastTgt: 0, _extTgt: false,
@@ -545,6 +545,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   const surf = surfaceAt(G, c.s, c.d, c.segIdx, pitActive);
   if (!c.tireDirt) c.tireDirt = [0, 0, 0, 0];
   if (!c.tireDirtKind) c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
+  if (!c.wheelGrassWear) c.wheelGrassWear = [0, 0, 0, 0];
   c.spillCool = Math.max(0, (c.spillCool || 0) - h);
   c.kerbSparkCool = Math.max(0, (c.kerbSparkCool || 0) - h);
 
@@ -594,9 +595,31 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     }
 
     const wx_i = c.x + dxW, wy_i = c.y + dyW;
+    c.wheelGrassWear[i] = 0;
     if (surf_i === 'gravel' || surf_i === 'grass' || surf_i === 'dirt') {
-      const pickKind = surf_i === 'gravel' ? 'gravel' : 'dirt';
-      c.tireDirt[i] = Math.min(1, c.tireDirt[i] + h * (surf_i === 'gravel' ? 1.15 : 0.70));
+      let pickKind = surf_i === 'gravel' ? 'gravel' : 'dirt';
+      let loadRate = surf_i === 'gravel' ? 1.15 : 0.70;
+      if (surf_i === 'grass') {
+        const wearBefore = sampleGrassWear(R, wx_i, wy_i);
+        let wearNow = wearBefore;
+        const vWx = c.vx - c.omega * dyW;
+        const vWy = c.vy + c.omega * dxW;
+        const vW = Math.hypot(vWx, vWy);
+        if (vW > 0.5 && !c.cornerDmg?.[i]?.detached && (c.z || 0) < 0.25) {
+          const vLatW = Math.abs(-sinT * vWx + cosT * vWy);
+          const slipBoost = 1 + Math.min(4.0, vLatW * 0.45) + (c.wheelSpin?.[i] ? 1.8 : 0) + (c.wheelLock?.[i] ? 1.4 : 0);
+          const tearDelta = h * Math.min(1.5, vW / 28) * 0.35 * slipBoost;
+          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.45, R.W * 0.28));
+        }
+        c.wheelGrassWear[i] = wearNow;
+        pickKind = wearBefore >= 0.5 ? 'dark_mud' : 'grass_clippings';
+        loadRate = pickKind === 'dark_mud' ? 0.95 : 0.70;
+        if (wearNow > 0.05) {
+          muMult *= 1 - wearNow * 0.16;
+          crrAdd += wearNow * 0.055;
+        }
+      }
+      c.tireDirt[i] = Math.min(1, c.tireDirt[i] + h * loadRate);
       c.tireDirtKind[i] = pickKind;
       if (!pitActive && c.v > 7 && Math.abs(d_i) < G.hw + 3.2 && c.spillCool <= 0) {
         const vLatTrack = c.vx * nx + c.vy * ny;
@@ -610,12 +633,14 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       }
     } else if (surf_i === 'asphalt' || surf_i === 'kerb') {
       if (c.tireDirt[i] > 0.02) {
-        muMult *= 1 - c.tireDirt[i] * 0.22;
+        const dk = c.tireDirtKind[i];
+        const carryPen = dk === 'dark_mud' ? 0.26 : dk === 'grass_clippings' ? 0.24 : 0.22;
+        muMult *= 1 - c.tireDirt[i] * carryPen;
         if (c.tireDirt[i] > 0.35 && c.v > 4 && c.spillCool <= 0) {
           const sSpill = s_i + (rng() - 0.5) * 1.4;
-          const sp = addSpill(R, sSpill, d_i + (rng() - 0.5) * 0.55, c.tireDirtKind[i], 0.16 + c.tireDirt[i] * 0.26, 0.75 + rng() * 1.25, c.theta);
+          const sp = addSpill(R, sSpill, d_i + (rng() - 0.5) * 0.55, dk, 0.16 + c.tireDirt[i] * 0.26, 0.75 + rng() * 1.25, c.theta);
           c.spillCool = 0.03 + rng() * rng() * 0.32;
-          if (sp) ev.push({ type: 'spill', kind: c.tireDirtKind[i], s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
+          if (sp) ev.push({ type: 'spill', kind: dk, s: s_i, d: d_i, wx: wx_i, wy: wy_i, c });
         }
         c.tireDirt[i] = Math.max(0, c.tireDirt[i] - h * (0.14 + 0.007 * c.v));
       }
@@ -623,9 +648,13 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       if (q) {
         const w = q.density;
         if (w > 0.02) {
-          muMult *= 1 - w * (q.spill.kind === 'gravel' ? 0.36 : 0.24);
-          crrAdd += w * (q.spill.kind === 'gravel' ? 0.085 : 0.035);
-          gz_i += w * (q.spill.kind === 'gravel' ? 0.012 : 0.006) * Math.sin(s_i * 6.5 + i);
+          const sk = q.spill.kind;
+          const spMuPen = sk === 'dark_mud' ? 0.38 : sk === 'gravel' ? 0.36 : sk === 'grass_clippings' ? 0.30 : 0.24;
+          const spCrrPen = sk === 'gravel' ? 0.085 : sk === 'dark_mud' ? 0.050 : sk === 'grass_clippings' ? 0.025 : 0.035;
+          const spBump = sk === 'gravel' ? 0.012 : sk === 'grass_clippings' ? 0.003 : 0.006;
+          muMult *= 1 - w * spMuPen;
+          crrAdd += w * spCrrPen;
+          gz_i += w * spBump * Math.sin(s_i * 6.5 + i);
           if (q.spill.bins) {
             const bins = q.spill.bins, nB = bins.length;
             const bc = Math.round(q.binF);
