@@ -108,6 +108,7 @@ export function createFxSystem(scene, view) {
     carbon: getDebrisGeometry('carbon'),
     rubber: getDebrisGeometry('rubber'),
     grass: getDebrisGeometry('grass'),
+    turf: getDebrisGeometry('turf'),
   };
   const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
   const glowGeo = new THREE.PlaneGeometry(1.8, 1.8);
@@ -495,7 +496,7 @@ export function createFxSystem(scene, view) {
   }), 'redline-fx-debris-v1');
   const debrisPools = {};
   for (const dk of Object.keys(debrisGeos)) {
-    const mat = (dk === 'rubber' || dk === 'grass') ? debrisMatRubber : (dk === 'carbon' || dk === 'wishbone') ? debrisMatCarbon : debrisMatBody;
+    const mat = (dk === 'rubber' || dk === 'grass' || dk === 'turf') ? debrisMatRubber : (dk === 'carbon' || dk === 'wishbone') ? debrisMatCarbon : debrisMatBody;
     debrisPools[dk] = makeInstPool(debrisGeos[dk] || debrisGeo, mat, MAX_DEBRIS, { hasAlpha: true, hasColor: true, castShadow: true });
   }
   const spillGeo = new THREE.PlaneGeometry(2, 2);
@@ -754,24 +755,120 @@ export function createFxSystem(scene, view) {
     rings.push({ x: w.x, y: w.y + 0.08, z: w.z, maxR: Math.max(0.35, maxR * scale), t: 0, life, r: _col.r, g: _col.g, b: _col.b });
   }
 
+  const GRASS_FRESH_COLS = ['#4c7a24', '#638c2d', '#3e621c', '#749c36'];
+  const GRASS_TORN_COLS = ['#4c7a24', '#3e621c', '#543c24', '#638c2d'];
+  const TURF_CLOD_COLS = ['#3d2a18', '#543c24', '#4a3520', '#3e4f1e'];
+
   function spawnDebris(wx, wy, s, vx, vz, kind, col, carW, opts) {
     const scale = view.getScale();
     if (debris.length >= MAX_DEBRIS) debris.shift();
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'grass' ? 0.28 : kind === 'wheel' ? 0.16 : 0.14));
+    const worldUnits = !!(opts && (opts.worldUnits || Number.isFinite(opts.sxM)));
     const dk = debrisPools[kind] ? kind : 'carbon';
+    let sx, sy, sz, y0, groundY, vy, grav, settleVy;
+    if (worldUnits) {
+      sx = Math.max(0.004 * scale, (opts.sxM ?? 0.04) * scale);
+      sy = Math.max(0.002 * scale, (opts.syM ?? opts.sxM ?? 0.04) * scale);
+      sz = Math.max(0.004 * scale, (opts.szM ?? opts.sxM ?? 0.04) * scale);
+      y0 = w.y + (opts.z0M ?? 0.03) * scale;
+      groundY = w.y + sy * 0.5;
+      vy = (opts.vyMps ?? 1.5) * scale;
+      grav = (opts.gravityMps2 ?? 9.81) * scale;
+      settleVy = 0.25 * scale;
+    } else {
+      const sBase = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'grass' ? 0.28 : kind === 'wheel' ? 0.16 : 0.14));
+      sx = sBase; sy = sBase; sz = sBase;
+      y0 = w.y + 0.16;
+      groundY = w.y + sBase * 0.25;
+      vy = opts?.vy ?? (1.8 + Math.random() * 2.8);
+      grav = 12;
+      settleVy = 0.25;
+    }
     _col.set(col);
     const spin = opts?.spin || 14;
-    const drag = opts && Number.isFinite(opts.drag) ? opts.drag : (dk === 'grass' ? 1.5 : 0);
+    const drag = opts && Number.isFinite(opts.drag) ? opts.drag : 0;
+    const vertDrag = opts && Number.isFinite(opts.vertDrag) ? opts.vertDrag : 0;
+    const restitution = opts && Number.isFinite(opts.restitution) ? opts.restitution : 0.28;
+    const spinDamp = opts && Number.isFinite(opts.spinDamp) ? opts.spinDamp : 1;
+    const settleFadeSec = opts && Number.isFinite(opts.settleFadeSec) ? opts.settleFadeSec : 0;
+    const maxLifeSec = opts && Number.isFinite(opts.maxLifeSec) ? opts.maxLifeSec : 0;
     debris.push({
       kind: dk,
-      x: w.x, y: w.y + 0.16, z: w.z, groundY: w.y + sz * 0.25,
-      rotX: 0, rotY: 0, rotZ: 0, sz,
-      vx: vx * scale, vy: opts?.vy ?? (1.8 + Math.random() * 2.8), vz: vz * scale,
-      rx: (Math.random() - 0.5) * spin, ry: (Math.random() - 0.5) * spin, rz: (Math.random() - 0.5) * spin,
-      drag, t: 0, moving: true, sweeps: 0, fade: 1,
+      x: w.x, y: y0, z: w.z, groundY,
+      rotX: opts?.rotX ?? 0, rotY: opts?.rotY ?? 0, rotZ: opts?.rotZ ?? 0,
+      sx, sy, sz,
+      vx: vx * scale, vy, vz: vz * scale,
+      grav, settleVy, restitution, spinDamp,
+      rx: opts?.rx ?? (Math.random() - 0.5) * spin,
+      ry: opts?.ry ?? (Math.random() - 0.5) * spin,
+      rz: opts?.rz ?? (Math.random() - 0.5) * spin,
+      drag, vertDrag, t: 0, settledT: 0, settleFadeSec, maxLifeSec,
+      moving: true, sweeps: 0, fade: 1,
       r: _col.r, g: _col.g, b: _col.b,
     });
+  }
+
+  function spawnGrassRoost(wx, wy, s, tireAng, wheelRadius, vWx, vWy, speedMps, slipG, spinningW, torn, count) {
+    const tCos = Math.cos(tireAng), tSin = Math.sin(tireAng);
+    const patchBack = 0.7 * wheelRadius;
+    const baseKick = 2.4 + Math.min(4.2, speedMps * 0.09) + slipG * 1.8 + (spinningW ? 1.4 : 0);
+    const grassCols = torn ? GRASS_TORN_COLS : GRASS_FRESH_COLS;
+    const coneHalfRad = 22 * (Math.PI / 180);
+    for (let k = 0; k < count; k++) {
+      const isClod = Math.random() >= 0.70;
+      const latJit = (Math.random() - 0.5) * 0.14;
+      const px = wx - tCos * patchBack - tSin * latJit;
+      const py = wy - tSin * patchBack + tCos * latJit;
+      const z0M = 0.02 + Math.random() * 0.03;
+      const launchSpd = baseKick * (0.65 + Math.random() * 0.70);
+      const launchAng = tireAng + Math.PI + (Math.random() * 2 - 1) * coneHalfRad;
+      const elev = (12 + Math.random() * 18) * (Math.PI / 180);
+      const horizSpd = launchSpd * Math.cos(elev);
+      const vyMps = Math.min(3.2, Math.max(0.8, launchSpd * Math.sin(elev)));
+      const inherit = 0.12 + Math.random() * 0.10;
+      const gVx = vWx * inherit + Math.cos(launchAng) * horizSpd;
+      const gVy = vWy * inherit + Math.sin(launchAng) * horizSpd;
+      const energy = Math.min(2.2, Math.max(0.5, launchSpd / 5.0));
+      const spinMax = (isClod ? 12 : 18) * energy;
+      let sxM, syM, szM, drag, vertDrag, restitution, settleFadeSec, col;
+      if (isClod) {
+        const clodM = 0.04 + Math.random() * 0.04;
+        sxM = clodM * (0.85 + Math.random() * 0.30);
+        syM = clodM * (0.65 + Math.random() * 0.30);
+        szM = clodM * (0.80 + Math.random() * 0.30);
+        drag = 0.35 + Math.random() * 0.30;
+        vertDrag = 0.15;
+        restitution = 0.20 + Math.random() * 0.10;
+        settleFadeSec = 1.8 + Math.random() * 0.8;
+        col = TURF_CLOD_COLS[(Math.random() * TURF_CLOD_COLS.length) | 0];
+      } else {
+        const lenM = 0.02 + Math.random() * 0.03;
+        const aspect = 1.8 + Math.random() * 0.7;
+        sxM = lenM;
+        szM = lenM / aspect;
+        syM = szM * 0.35;
+        drag = 4.2 + Math.random() * 1.6;
+        vertDrag = 0.65;
+        restitution = 0.05;
+        settleFadeSec = 1.6 + Math.random() * 0.8;
+        col = grassCols[(Math.random() * grassCols.length) | 0];
+      }
+      spawnDebris(px, py, s, gVx, gVy, isClod ? 'turf' : 'grass', col, 0, {
+        worldUnits: true,
+        sxM, syM, szM, z0M, vyMps,
+        gravityMps2: 9.81,
+        drag, vertDrag, restitution,
+        spinDamp: 0.55,
+        settleFadeSec,
+        maxLifeSec: 4.0,
+        rotX: Math.random() * 6.283,
+        rotY: Math.random() * 6.283,
+        rotZ: Math.random() * 6.283,
+        rx: (Math.random() * 2 - 1) * spinMax,
+        ry: (Math.random() * 2 - 1) * spinMax,
+        rz: (Math.random() * 2 - 1) * spinMax,
+      });
+    }
   }
 
   function addImpactShake(wx, wy, norm, involvesTarget) {
@@ -1148,27 +1245,35 @@ export function createFxSystem(scene, view) {
 
       for (let i = debris.length - 1; i >= 0; i--) {
         const d = debris[i];
-        if (d.moving || d.t < 0.85) {
+        if (d.moving || (d.settleFadeSec === 0 && d.t < 0.85)) {
           if (d.drag > 0) {
             const dd = Math.exp(-d.drag * dt);
             d.vx *= dd;
             d.vz *= dd;
+            if (d.vertDrag > 0) d.vy *= Math.exp(-d.drag * d.vertDrag * dt);
           }
-          d.vy -= 12 * dt;
+          d.vy -= d.grav * dt;
           d.x += d.vx * dt;
           d.y = Math.max(d.groundY, d.y + d.vy * dt);
           d.z += d.vz * dt;
           if (d.y <= d.groundY) {
-            d.vy *= -0.28; d.vx *= 0.68; d.vz *= 0.68;
-            if (Math.hypot(d.vx, d.vz) < 0.08 * scale && Math.abs(d.vy) < 0.25) {
+            d.vy *= -d.restitution; d.vx *= 0.68; d.vz *= 0.68;
+            if (d.spinDamp < 1) {
+              d.rx *= d.spinDamp; d.ry *= d.spinDamp; d.rz *= d.spinDamp;
+            }
+            if (Math.hypot(d.vx, d.vz) < 0.08 * scale && Math.abs(d.vy) < d.settleVy) {
               d.moving = false; d.vx = d.vy = d.vz = 0;
+              if (d.spinDamp < 1) { d.rx = d.ry = d.rz = 0; }
             }
           }
           d.rotX += d.rx * dt;
           d.rotY += d.ry * dt;
           d.rotZ += d.rz * dt;
+        } else if (d.settleFadeSec > 0) {
+          d.settledT += dt;
         }
-        if (d.sweeps >= 4) {
+        const autoFade = (d.settleFadeSec > 0 && d.settledT >= d.settleFadeSec) || (d.maxLifeSec > 0 && d.t >= d.maxLifeSec);
+        if (d.sweeps >= 4 || autoFade) {
           d.fade -= dt * 1.4;
           if (d.fade <= 0) {
             debris.splice(i, 1);
@@ -1205,7 +1310,7 @@ export function createFxSystem(scene, view) {
         const idx = debCounts[d.kind]++;
         _dummy.position.set(d.x, d.y, d.z);
         _dummy.rotation.set(d.rotX, d.rotY, d.rotZ);
-        _dummy.scale.setScalar(d.sz);
+        _dummy.scale.set(d.sx, d.sy, d.sz);
         _dummy.updateMatrix();
         pool.inst.setMatrixAt(idx, _dummy.matrix);
         _col.r = d.r; _col.g = d.g; _col.b = d.b;
@@ -1531,6 +1636,8 @@ export function createFxSystem(scene, view) {
     addMark,
     addWheelRibbon,
     spawnDebris,
+    spawnGrassRoost,
+    getDebrisStats: () => debris,
     onEvents,
     update: updateSpillsAndFx,
     reset: resetFx,

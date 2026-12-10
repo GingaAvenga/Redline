@@ -1217,18 +1217,11 @@ export function makeView(cv) {
               fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.42, rDust * 3.2), pVx, pVy, rDust, torn ? 0x4a3826 : 0x6b5a42, lifeG, 'dust', 0, { heat: 0.0, mass: 0.32, vyMps: 0.04, rCapMul: 3.5, lifeSec: lifeG });
               if (Math.random() < Math.min(0.98, kick * 1.25)) {
                 const nTuft = kick > 0.75 ? 6 : kick > 0.45 ? 4 : 2;
-                const grassCols = torn
-                  ? ['#3d2a18', '#543c24', '#3e621c', '#4c7a24']
-                  : ['#4c7a24', '#638c2d', '#3e621c', '#543c24'];
-                for (let k = 0; k < nTuft; k++) {
-                  if (Math.random() < 0.9) {
-                    const rearKick = 3.0 + Math.random() * 5.0 + slipG * 2.0;
-                    const gVx = vWx * 0.08 - cosA * rearKick + (Math.random() - 0.5) * carW * 1.2;
-                    const gVy = vWy * 0.08 - sinA * rearKick + (Math.random() - 0.5) * carW * 1.2;
-                    const col = grassCols[(Math.random() * grassCols.length) | 0];
-                    fxSys.spawnDebris(wx, wy, c.s, gVx, gVy, 'grass', col, carW * (0.65 + Math.random() * 0.55), { vy: 2.6 + Math.random() * 3.8, spin: 26, drag: 1.5 });
-                  }
-                }
+                const tAng = i < 2 ? ang + steerRad : ang;
+                const wheelR = R.carKind === 'kart'
+                  ? (i < 2 ? R.L * 0.088 : R.L * 0.098)
+                  : (i < 2 ? R.L * 0.072 : R.L * 0.076);
+                fxSys.spawnGrassRoost(wx, wy, c.s, tAng, wheelR, vWx, vWy, c.v, slipG, spinningW, torn, nTuft);
               }
             } else if (ws === 'dirt') {
               const rDust = Math.max(0.10, carW * 0.10);

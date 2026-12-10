@@ -319,12 +319,13 @@ function sub(R, h, rng, ev) {
       syncExtTgt(G, c);
     } else {
       const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
-      const blendDist = urgent ? Math.max(8, c.v * 0.28) : Math.max(20, c.v * 0.78);
-      const maxSlope = urgent ? Math.min(0.22, 5.5 / Math.max(c.v, 10)) : Math.min(0.12, 3.0 / Math.max(c.v, 10));
+      const activeMove = c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'PEEKING' || c.intent === 'DEFENDING' || c.intent === 'SWITCHBACK';
+      const blendDist = urgent ? Math.max(8, c.v * 0.28) : activeMove ? Math.max(12, c.v * 0.42) : Math.max(20, c.v * 0.78);
+      const maxSlope = urgent ? Math.min(0.22, 5.5 / Math.max(c.v, 10)) : activeMove ? Math.min(0.18, 4.4 / Math.max(c.v, 10)) : Math.min(0.12, 3.0 / Math.max(c.v, 10));
       const diff = c.laneOffTgt - c.laneOff;
       const wantSlope = clamp(diff / blendDist, -maxSlope, maxSlope);
       const reversing = (c.laneSlope || 0) * wantSlope < 0;
-      const maxSlopeRate = (urgent || reversing) ? 1.8 : 0.85;
+      const maxSlopeRate = (urgent || reversing) ? 1.8 : activeMove ? 1.45 : 0.85;
       c.laneSlope += clamp(wantSlope - (c.laneSlope || 0), -maxSlopeRate * h, maxSlopeRate * h);
       const stepOff = c.laneSlope * Math.max(c.v, 5) * h;
       if (Math.abs(diff) < 0.02 && Math.abs(c.laneSlope) < 0.01) {

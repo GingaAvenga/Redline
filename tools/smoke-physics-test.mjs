@@ -251,4 +251,80 @@ function makeFx(scale = 1) {
   console.log('PASS: 5. Inverted drag curve, fire drag k=3.5, and low-expansion grass soil mist');
 }
 
+// 6. Grass/turf debris: world-unit size decoupling, contact-patch roost, clamped vy, tumble, drag, bounce, and auto-fade
+{
+  const verifyRoost = (scale, wheelR, speedMps) => {
+    const { fx } = makeFx(scale);
+    const N = 200;
+    fx.spawnGrassRoost(10, 0, 0, 0, wheelR, speedMps, 0, speedMps, 0.8, true, false, N);
+    const list = fx.getDebrisStats();
+    assert.equal(list.length, N, `expected ${N} spawned grass/turf particles`);
+    let nGrass = 0, nTurf = 0;
+    let minGrassLen = Infinity, maxGrassLen = 0;
+    let minTurfMax = Infinity, maxTurfMax = 0;
+    let maxVyMps = 0, minZ0M = Infinity, maxZ0M = 0;
+    let maxLatAbs = 0;
+    for (const d of list) {
+      const z0M = d.y / scale;
+      const vyMps = d.vy / scale;
+      const vxMps = d.vx / scale;
+      const vzMps = d.vz / scale;
+      const xM = d.x / scale;
+      minZ0M = Math.min(minZ0M, z0M);
+      maxZ0M = Math.max(maxZ0M, z0M);
+      maxVyMps = Math.max(maxVyMps, vyMps);
+      maxLatAbs = Math.max(maxLatAbs, Math.abs(vzMps));
+      // Contact patch rearward offset: wx=10, tireAng=0 -> px = 10 - 0.7 * wheelR
+      assert.ok(Math.abs(xM - (10 - 0.7 * wheelR)) < 0.02, `spawn X (${xM}) must sit at rear edge of contact patch (${10 - 0.7 * wheelR})`);
+      // Low forward velocity inheritance: particle must kick rearward relative to car
+      assert.ok(vxMps < speedMps * 0.25, `particle vx (${vxMps}) must stay well below car speed (${speedMps})`);
+      // 3D tumble
+      assert.ok(Math.abs(d.rx) > 0 || Math.abs(d.ry) > 0 || Math.abs(d.rz) > 0, 'particle must have 3D angular velocity');
+      if (d.kind === 'grass') {
+        nGrass++;
+        const lenM = d.sx / scale;
+        const widM = d.sz / scale;
+        const thkM = d.sy / scale;
+        minGrassLen = Math.min(minGrassLen, lenM);
+        maxGrassLen = Math.max(maxGrassLen, lenM);
+        const aspect = lenM / widM;
+        assert.ok(aspect >= 1.79 && aspect <= 2.51, `grass blade aspect (${aspect}) must be 1.8x-2.5x`);
+        assert.ok(thkM < widM * 0.5, 'grass blade must be flat');
+        assert.ok(d.drag >= 4.2 && d.drag <= 5.8, `grass drag (${d.drag}) must be high (4.2-5.8)`);
+      } else if (d.kind === 'turf') {
+        nTurf++;
+        const sxM = d.sx / scale, syM = d.sy / scale, szM = d.sz / scale;
+        const avgM = (sxM + syM + szM) / 3;
+        minTurfMax = Math.min(minTurfMax, avgM);
+        maxTurfMax = Math.max(maxTurfMax, avgM);
+        assert.ok(d.drag >= 0.35 && d.drag <= 0.65, `turf clod drag (${d.drag}) must be low (0.35-0.65)`);
+        assert.ok(d.restitution >= 0.20 && d.restitution <= 0.30, `turf clod restitution (${d.restitution}) must be 0.20-0.30`);
+      } else {
+        assert.fail(`unexpected debris kind: ${d.kind}`);
+      }
+    }
+    assert.ok(nGrass / N > 0.55 && nGrass / N < 0.85, `grass ratio (${nGrass / N}) should be ~70%`);
+    assert.ok(nTurf / N > 0.15 && nTurf / N < 0.45, `turf clod ratio (${nTurf / N}) should be ~30%`);
+    assert.ok(minGrassLen >= 0.019 && maxGrassLen <= 0.051, `grass blade size (${minGrassLen}-${maxGrassLen}m) must be 0.02-0.05m`);
+    assert.ok(minTurfMax >= 0.03 && maxTurfMax <= 0.095, `turf clod size (${minTurfMax}-${maxTurfMax}m) must be ~0.04-0.08m`);
+    assert.ok(minZ0M >= 0.019 && maxZ0M <= 0.051, `spawn height (${minZ0M}-${maxZ0M}m) must be 0.02-0.05m`);
+    assert.ok(maxVyMps <= 3.21, `max upward velocity (${maxVyMps} m/s) must be clamped <= 3.2 m/s`);
+    assert.ok(maxLatAbs > 0.4, `lateral cone spread must produce lateral velocity (got ${maxLatAbs})`);
+    return { fx, list };
+  };
+
+  // Compare kart track (scale=1.0, small wheelR=0.17m) vs large F4 circuit (scale=0.16, wheelR=0.36m, 50 m/s)
+  verifyRoost(1.0, 0.17, 18);
+  const { fx: f4Fx } = verifyRoost(0.16, 0.36, 50);
+
+  // Verify differentiated drag, ground bounce + spin damping, and auto-fade cleanup
+  const R = { L: 4.8, W: 1.8, veh: { mass: 570, ClA: 1.85, lf: 1.5, lr: 1.25, trackW: 1.45 }, cars: [], spills: [], debris: [] };
+  const before = f4Fx.getDebrisStats().length;
+  assert.equal(before, 200);
+  // Step 5.5s: all grass/turf particles must settle and auto-fade out of the pool
+  for (let i = 0; i < 110; i++) f4Fx.update(R, 0.05);
+  assert.equal(f4Fx.getDebrisStats().length, 0, 'settled grass/turf debris must auto-fade out of the debris pool');
+  console.log('PASS: 6. Grass/turf world-unit size, contact-patch roost, clamped vy, tumble, drag, bounce, and auto-fade');
+}
+
 console.log('smoke-physics-test: all assertions passed');
