@@ -118,17 +118,30 @@ function laneClear(R, c, act, d, minG, maxG, ignore = null) {
   }
   return true;
 }
+function tacticalBounds(R, s, lim) {
+  const G = R.G;
+  const baseCap = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.25 : (G.hw - R.W * 0.5 - 0.40);
+  let lo = -baseCap, hi = baseCap;
+  for (const ds of [0, 15, 30]) {
+    const j = idx(G, s + ds);
+    const cHi = R.corridorHi ? Math.min(R.corridorHi[j] - 0.05, G.kerbR?.[j] === 1 ? R.corridorHi[j] - 0.05 : baseCap) : baseCap;
+    const cLo = R.corridorLo ? Math.max(R.corridorLo[j] + 0.05, G.kerbL?.[j] === 1 ? R.corridorLo[j] + 0.05 : -baseCap) : -baseCap;
+    if (cHi < hi) hi = cHi;
+    if (cLo > lo) lo = cLo;
+  }
+  return { lo, hi };
+}
 function pickPassLane(R, c, act, A, ag, lim, apex, idealD) {
-  const passLim = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.25 : lim;
-  const passGap = R.carKind === 'kart' ? R.W * 1.36 : R.W * 1.45, minClr = R.carKind === 'kart' ? R.W * 1.24 : R.W * 1.28;
-  const goal = apex ? Math.sign(apex) * passLim * 0.85 : idealD;
+  const { lo: tacLo, hi: tacHi } = tacticalBounds(R, c.s, lim);
+  const passGap = R.carKind === 'kart' ? R.W * 1.36 : R.W * 1.45;
+  const goal = apex ? clamp(Math.sign(apex) * Math.min(Math.abs(tacLo), Math.abs(tacHi)) * 0.85, tacLo, tacHi) : clamp(idealD, tacLo, tacHi);
   let bestD = null, bestSide = 0, bestScore = Infinity;
   for (const side of [1, -1]) {
-    const raw = clamp(A.d + side * passGap, -passLim, passLim);
-    if (Math.abs(raw - A.d) < minClr) continue;
+    const raw = A.d + side * passGap;
+    if (raw > tacHi || raw < tacLo) continue; // reject grass-side pass completely
     const outer = side > 0
-      ? Math.max(raw, Math.min(passLim, Math.max(c.d, idealD)))
-      : Math.min(raw, Math.max(-passLim, Math.min(c.d, idealD)));
+      ? Math.max(raw, Math.min(tacHi, Math.max(c.d, idealD)))
+      : Math.min(raw, Math.max(tacLo, Math.min(c.d, idealD)));
     const cand = laneClear(R, c, act, outer, -R.L * 1.1, ag + R.L * 2.5, A) ? outer : raw;
     if (!laneClear(R, c, act, cand, -R.L * 1.1, ag + R.L * 2.5, A)) continue;
     let score = Math.abs(cand - goal) * 0.65 + Math.abs(cand - c.d) * 0.55;
@@ -232,11 +245,14 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     const cosB = cosBank[j], sinB = sinBank[j];
     const vRaw = maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase, dfPlan, Infinity);
     const vRef = vRaw < vTerm ? vRaw : vTerm;
+    const fastCorner = clamp((vRaw - 22) / 28, -1, 1);
+    const speedAff = c.drv?.speedAffinity ?? 0;
+    const muStyle = muPlan * Math.min(effMuCap, classMuFrac * drvMargin * (1 + speedAff * fastCorner * 0.044));
     const ls = clamp(1 - loadSens * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
     const chicane = R.chicaneFactor ? R.chicaneFactor[j] : 1.0;
     const adaptM = c.adaptV ? adaptValAt(c.adaptV, G, j * G.ds) : 1.0;
     const sbsOffM = isBeside ? 0.95 : ((off > 0.35 * R.W || offLineNow) ? 0.965 : 1.0);
-    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM * sbsOffM;
+    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muStyle * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM * sbsOffM;
   };
   const stepBrake = (vCur, kEff) => {
     const fzNorm = 1 + aeroK * vCur * vCur;
@@ -322,17 +338,34 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       const tr = R.trucks[ti];
       if (Math.abs(tr.d) > G.hw + R.W) continue;
       const gT = sGapOf(G, tr, c);
-      if (gT > 0 && gT < Math.max(30, c.v * 2.2)) { vd = Math.min(vd, Math.max(10, (R.scPaceV || R.k * 0.45) * 0.85)); break; }
+      const vClose = Math.max(c.v, c.v - (tr.v || 0) * (tr.dir || 1));
+      if (gT > 0 && gT < Math.max(40, vClose * 2.5)) { vd = Math.min(vd, Math.max(10, (R.scPaceV || R.k * 0.45) * 0.85)); break; }
     }
   }
   c._backLift = c.back > 0;
+  let inLocalYellowSpeed = false;
   if (R.localYellows && R.localYellows.length && c.pitState === 'none') {
+    const scPaceRef = R.scPaceV || R.k * 0.48;
     for (let yi = 0; yi < R.localYellows.length; yi++) {
       const yz = R.localYellows[yi];
       let ds = yz.s - c.s;
       if (ds < -G.L * 0.5) ds += G.L;
       else if (ds > G.L * 0.5) ds -= G.L;
-      if (ds > -yz.r * 0.5 && ds < yz.r) {
+      if (yz.source === 'recovery') {
+        const coreR = (yz.lenHalf || 8) + 18;
+        if (ds > -coreR * 0.6 && ds < yz.r) {
+          inLocalYellowSpeed = true;
+          // Under SC, allow cars in the clear corridor to pass slower tow trucks and catch the safety car
+          const capV = R.sc > 0
+            ? Math.min(vd, Math.max(scPaceRef * 0.95, 18))
+            : Math.min(vd * 0.65, scPaceRef * 0.85);
+          // Smooth ramp-in across the upstream warning zone from yz.r down to coreR
+          const u = ds <= coreR ? 1 : clamp(1 - (ds - coreR) / Math.max(1, yz.r - coreR), 0, 1);
+          const vRamp = vd + (capV - vd) * u;
+          vd = Math.min(vd, vRamp);
+        }
+      } else if (ds > -yz.r * 0.5 && ds < yz.r) {
+        inLocalYellowSpeed = true;
         vd *= yz.source === 'marshal' ? 0.80 : 0.88;
         break;
       }
@@ -381,6 +414,32 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     if (latEff < sideClear) {
       bg = g; blk = o;
       blkLatW = clamp(1 - (latEff - R.W * 0.85) / Math.max(0.05, sideClear - R.W * 0.85), 0, 1);
+    }
+  }
+  // Include active on-track tow trucks in predictive traffic braking (accounting for counter-flow closing speed)
+  if (R.trucks && R.trucks.length && c.pitState === 'none') {
+    const truckSideClr = sideClear + 0.5;
+    for (let ti = 0; ti < R.trucks.length; ti++) {
+      const tr = R.trucks[ti];
+      if (Math.abs(tr.d) > G.hw + R.W) continue;
+      const g = sGapOf(G, tr, c);
+      const vTrSigned = (tr.v || 0) * (tr.dir || 1);
+      const scanTr = Math.max(trafficScan, Math.max(0, c.v - vTrSigned) * 2.6 + R.L * 6);
+      if (g <= 0 || g >= scanTr || g >= bg) continue;
+      const latNow = Math.abs(tr.d - c.d);
+      if (g < R.L * 1.15 && latNow > R.W * 1.15) continue;
+      const dv = c.v - vTrSigned;
+      const tProj = dv > 0.3 ? clamp(g / Math.max(c.v, 8), 0.12, 0.75) : 0.25;
+      const dStep = clamp(planTgt - c.d, -3.5 * tProj, 3.5 * tProj);
+      const dProj = c.d + dStep * 0.7 + clamp(vLatTrack * tProj, -1.8, 1.8) * 0.3;
+      const latProj = Math.abs(tr.d - dProj);
+      const closeW = clamp(1 - (g - R.L * 1.1) / Math.max(R.L * 1.8, 6), 0, 1);
+      const latEff = latProj + (latNow - latProj) * closeW;
+      if (latEff < truckSideClr) {
+        bg = g;
+        blk = { v: Math.max(0, vTrSigned), d: tr.d, s: tr.s, braking: false, axLon: 0, laneOffTgt: 0, _isTruck: true };
+        blkLatW = clamp(1 - (latEff - R.W * 0.9) / Math.max(0.05, truckSideClr - R.W * 0.9), 0, 1);
+      }
     }
   }
   // Under caution the string controller owns spacing to the car ahead; the racing block only handles close or stopped hazards
@@ -441,7 +500,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
             c._trafficBrakeReq = c.v > vd + 0.25;
           }
         } else if (dv > 0.15 || clearGap < minClear) {
-          const canDartOut = R.sc <= 0 && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > minClear
+          const canDartOut = R.sc <= 0 && !inLocalYellowSpeed && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > minClear
             && !!pickPassLane(R, c, act, blk, bg, lim, 0, lineAt(G, c.s));
           const coastStopDist = dv > 0 ? (dv * dv) / (2 * Math.max(1.2, aCoast)) : 0;
           const coastWin = Math.max(noseTailGap + R.L * 1.5, coastStopDist + noseTailGap);
@@ -746,12 +805,17 @@ export function applyActuators(c, h) {
     c.in.thr = 0; c.in.brk = 1; c.in.str = 0; c.in.rev = false;
     return;
   }
-  const strTau = c.recState === 'OUT_OF_CONTROL' ? 0.08 : 0.065;
-  const maxStrRate = Math.abs(c.beta || 0) > 0.2 ? 6.0 : 4.2;
+  const snap = c.drv?.inputSnap ?? 0;
+  const strTau = c.recState === 'OUT_OF_CONTROL' ? 0.08 : 0.065 * (1 - 0.25 * snap);
+  const maxStrRate = Math.abs(c.beta || 0) > 0.2 ? 6.0 : 4.2 * (1 + 0.28 * snap);
+  const thrTau = 0.085 * (1 - 0.22 * snap);
+  const thrRate = 5.5 * (1 + 0.25 * snap);
+  const brkTau = 0.065 * (1 - 0.25 * snap);
+  const brkRate = 7.5 * (1 + 0.25 * snap);
   const dStr = clamp((c.inCmd.str - c.in.str) * (1 - Math.exp(-h / strTau)), -maxStrRate * h, maxStrRate * h);
   c.in.str = clamp(c.in.str + dStr, -1, 1);
-  const dThr = clamp((c.inCmd.thr - c.in.thr) * (1 - Math.exp(-h / 0.085)), -5.5 * h, 5.5 * h);
-  const dBrk = clamp((c.inCmd.brk - c.in.brk) * (1 - Math.exp(-h / 0.065)), -7.5 * h, 7.5 * h);
+  const dThr = clamp((c.inCmd.thr - c.in.thr) * (1 - Math.exp(-h / thrTau)), -thrRate * h, thrRate * h);
+  const dBrk = clamp((c.inCmd.brk - c.in.brk) * (1 - Math.exp(-h / brkTau)), -brkRate * h, brkRate * h);
   c.in.thr = clamp(c.in.thr + dThr, 0, 1);
   c.in.brk = clamp(c.in.brk + dBrk, 0, 1);
   c.in.rev = !!c.inCmd.rev;
@@ -971,15 +1035,20 @@ export function think(R, c, act, rng, lim) {
   const baseLine = lineAt(G, c.s);
   const cnNow = G.cn[c.segIdx];
   const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
-  const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? (0.72 + 0.28 * modeAgg(c)) : 0;
+  const cornerShape = c.drv?.cornerShape ?? 0;
+  const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? clamp(0.72 + 0.28 * modeAgg(c) + cornerShape * 0.14, 0.35, 1.0) : 0;
   const smoothLine = kerbWeight > 0 ? corridorAt(R, c.s, kerbWeight) : baseLine;
   const adaptBias = (R.sc <= 0 && c.adaptD) ? adaptValAt(c.adaptD, G, c.s) : 0;
-  const segLo = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
-  const segHi = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
+  const segLo = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
+  const segHi = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
+  const tac = tacticalBounds(R, c.s, lim);
+  const turnDir = R.corridorSignedK ? Math.sign(R.corridorSignedK[c.segIdx]) : 0;
+  const shapeActive = R.sc <= 0 && !R.oval && R.kSlope && c.intent !== 'SIDE_BY_SIDE' && c.intent !== 'AVOIDING';
+  const shapeOffset = shapeActive ? (-cornerShape * R.kSlope[c.segIdx] * turnDir * G.hw * 0.14) : 0;
   let wantD = R.sc > 0
     ? baseLine
     : clamp(
-        smoothLine + adaptBias + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.12 : 0.03) + c.wanderD * (cnNow > 0.2 ? 0.22 : 0.04),
+        smoothLine + adaptBias + shapeOffset + c.drv.lineBias * G.hw * (cnNow > 0.2 ? 0.12 : 0.03) + c.wanderD * (cnNow > 0.2 ? 0.22 : 0.04),
         segLo,
         segHi
       );
@@ -1025,11 +1094,11 @@ export function think(R, c, act, rng, lim) {
   }
 
   // Check lateral overlap (SIDE_BY_SIDE) + 2D time-to-collision (TTC) avoidance + wall/blind-spot bounds
-  let lo = Math.max(sense.wallLo, R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim);
-  let hi = Math.min(sense.wallHi, R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim);
+  let lo = Math.max(sense.wallLo, segLo);
+  let hi = Math.min(sense.wallHi, segHi);
   if (sense.blindL) { const bLo = Math.max(lo, Math.min(c.d, sense.blindLo)); if (bLo <= hi) lo = bLo; }
   if (sense.blindR) { const bHi = Math.min(hi, Math.max(c.d, sense.blindHi)); if (bHi >= lo) hi = bHi; }
-  let beside = false;
+  let beside = false, besideOpp = null;
   let sbsLo = -Infinity, sbsHi = Infinity;
   const sideMargin = carSideMargin(R, c);
   const angC = G.ang[c.segIdx];
@@ -1041,6 +1110,7 @@ export function think(R, c, act, rng, lim) {
     const g = gapOf(R, o, c);
     if (Math.abs(g) < besideGap) {
       beside = true;
+      if (!besideOpp || Math.abs(o.d - c.d) < Math.abs(besideOpp.d - c.d)) besideOpp = o;
       if (o.d >= c.d) {
         hi = Math.min(hi, o.d - sideMargin);
         sbsHi = Math.min(sbsHi, o.d - sideMargin * 1.06);
@@ -1157,11 +1227,21 @@ export function think(R, c, act, rng, lim) {
     c.intent = 'AVOIDING';
     c.intentT = 0.22;
   } else if (beside) {
-    c.intent = 'SIDE_BY_SIDE';
-    c.intentT = 0.28;
-    // Constrain target lateral offset to this car's own lane so neither car cuts across into the other
-    if (sbsLo <= sbsHi) wantD = clamp(wantD, Math.max(lo, sbsLo), Math.min(hi, sbsHi));
-    else wantD = clamp(c.d, lo, hi);
+    const oppSpace = besideOpp ? (c.d >= besideOpp.d ? (tac.hi - besideOpp.d) : (besideOpp.d - tac.lo)) : Infinity;
+    if (R.sc <= 0 && besideOpp && gapOf(R, besideOpp, c) > R.L * 0.25 && oppSpace < R.W * 1.15) {
+      // Tuck-in abort: lift to drop behind while preserving lateral clearance until clear
+      c.intent = 'DRAFTING';
+      c.passSide = 0; c.passSideT = 0;
+      c.back = Math.max(c.back, 0.22);
+      if (sbsLo <= sbsHi) wantD = clamp(wantD, Math.max(lo, sbsLo), Math.min(hi, sbsHi));
+      else wantD = clamp(c.d, lo, hi);
+    } else {
+      c.intent = 'SIDE_BY_SIDE';
+      c.intentT = 0.28;
+      // Constrain target lateral offset to this car's own lane so neither car cuts across into the other
+      if (sbsLo <= sbsHi) wantD = clamp(wantD, Math.max(lo, sbsLo), Math.min(hi, sbsHi));
+      else wantD = clamp(c.d, lo, hi);
+    }
   } else if (lapper && R.sc <= 0) {
     const yieldSign = sense.lapperSide ? -sense.lapperSide : (baseLine > 0 ? -1 : 1);
     wantD = yieldSign * lim * .9; // blue flag: yield away from the approaching lapper
@@ -1243,7 +1323,7 @@ export function think(R, c, act, rng, lim) {
         c.defMoved = true;
       }
       if (c.defT > 0) {
-        wantD = c.defSide * lim * .72;
+        wantD = clamp(c.defSide * lim * .72, tac.lo, tac.hi);
         c.intent = 'DEFENDING';
       } else {
         c.intent = 'CLEAN_AIR';
@@ -1252,7 +1332,7 @@ export function think(R, c, act, rng, lim) {
       c.intent = 'CLEAN_AIR';
     }
   } else if (c.intent === 'DEFENDING' && c.defT > 0) {
-    wantD = c.defSide * lim * .72;
+    wantD = clamp(c.defSide * lim * .72, tac.lo, tac.hi);
   } else if (c.intent === 'DRAFTING' && A) {
     if (cnNow > 0.16) {
       // Follow the racing line through corners instead of tracking a lead car's lateral offset off-line
@@ -1264,7 +1344,8 @@ export function think(R, c, act, rng, lim) {
     }
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK') && A) {
     const pass = pickPassLane(R, c, act, A, ag, lim, apex, wantD);
-    if (pass) {
+    const passSpace = c.passSide > 0 ? (tac.hi - A.d) : c.passSide < 0 ? (A.d - tac.lo) : Infinity;
+    if (pass && passSpace >= R.W * 1.15) {
       wantD = pass.d;
       if (c.passSide !== pass.side || c.passSideT <= 0) {
         c.passSide = pass.side;
@@ -1273,12 +1354,43 @@ export function think(R, c, act, rng, lim) {
     } else {
       c.intent = 'DRAFTING';
       c.intentT = 0;
-      wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
+      c.passSide = 0; c.passSideT = 0;
+      if (passSpace < R.W * 1.15) c.back = Math.max(c.back, 0.20);
+      wantD = clamp(A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5), tac.lo, tac.hi);
     }
   }
 
-  // Give recovery trucks and working marshals a wide berth (opposite side, at least ~2 car widths)
+  // Give recovery trucks, recovery hazard zones, and working marshals an early, wide berth
   if (c.pitState === 'none') {
+    if (R.hazardZones && R.hazardZones.length) {
+      for (let hiIdx = 0; hiIdx < R.hazardZones.length; hiIdx++) {
+        const hz = R.hazardZones[hiIdx];
+        let g = hz.s - c.s;
+        if (g < -G.L * 0.5) g += G.L;
+        else if (g > G.L * 0.5) g -= G.L;
+        const aheadScan = Math.max(90, c.v * 4.5 + (hz.counterFlow ? 30 : 0));
+        const behindScan = (hz.lenHalf || 8) + R.L * 2.5;
+        if (g < -behindScan || g > aheadScan) continue;
+        // Clamp safe corridor inside sense.wallLo..sense.wallHi for narrow tracks
+        const safeLo = clamp(hz.safeLo, sense.wallLo, sense.wallHi);
+        const safeHi = clamp(hz.safeHi, sense.wallLo, sense.wallHi);
+        const targetCorr = clamp(wantD, Math.min(safeLo, safeHi), Math.max(safeLo, safeHi));
+        const nearDist = (hz.lenHalf || 8) + Math.max(25, c.v * 1.4);
+        const uShift = g <= nearDist ? 1 : clamp(1 - (g - nearDist) / Math.max(1, aheadScan - nearDist), 0, 1);
+        wantD = wantD + (targetCorr - wantD) * uShift;
+        // Tighten lo/hi bounds around [dMin, dMax] so cars cannot dart into the recovery lane
+        const clampDist = (hz.lenHalf || 8) + Math.max(30, c.v * 1.8);
+        if (g > -behindScan && g < clampDist) {
+          if (hz.safeSide > 0) {
+            const newLo = clamp(hz.dMax + R.W * 0.85, sense.wallLo, sense.wallHi);
+            if (newLo <= hi) lo = Math.max(lo, newLo);
+          } else {
+            const newHi = clamp(hz.dMin - R.W * 0.85, sense.wallLo, sense.wallHi);
+            if (newHi >= lo) hi = Math.min(hi, newHi);
+          }
+        }
+      }
+    }
     const give = (o, clr, behind, ahead) => {
       if (Math.abs(o.d) > G.hw + R.W * 1.5) return;
       const g = sGapOf(G, o, c);

@@ -5,6 +5,7 @@ import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, c
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
 import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
+import { hydrateDriverStyle } from './skills.js';
 
 export { evalPolicyMode, computePitRepairTime, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar };
 
@@ -37,7 +38,7 @@ function mkCar(o, me, id, st) {
     defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, interlockCool: 0, draftT: 0,
     intent: 'CLEAN_AIR', intentT: 0, reactT: 0,
     scGapPref: 1, scSightSide: 1, scSightAmp: 0.30, scWeavePhase: 0, scWeaveFreq: 0.55, restartReactT: 0, _scFollowing: false, _scEmergencyBrake: false, scAhead: null, scAhead2: null,
-    drv: o.drv || { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 },
+    drv: hydrateDriverStyle(o.drv ? { ...o.drv } : { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 }, o.name, o.num),
     rivalId: o.rivalId || null, policy: null,
     x: 0, y: 0, theta: 0, vx: 0, vy: 0, omega: 0, segIdx: 0,
     vLon: 0, vLat: 0, beta: 0, axLon: 0, frontSat: 0, rearSat: 0, surface: 'asphalt',
@@ -99,17 +100,18 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   for (let i = 0; i < G.N; i++) {
     R.lockLim[i] = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
   }
-  // Vehicle- and kerb-aware global minimum-curvature corridor (straight-lines S-chicanes, including street circuits)
-  const baseLim = G.hw - W * 0.62;
+  // Vehicle- and kerb-aware global minimum-curvature corridor (strict tires-on-asphalt discipline)
+  const baseLim = G.hw - W * 0.5 - 0.35;
   const corrLo = new Float64Array(G.N);
   const corrHi = new Float64Array(G.N);
+  const narrowKerb = R.carKind === 'kart' || G.hw < 5.5;
   for (let i = 0; i < G.N; i++) {
     const sPos = i * G.ds;
     const sRel = ((((sPos + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
     const inPitSpan = !!(G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS + 10);
     const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
     const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
-    const kerbAllow = G.hw - W * (R.street ? 0.26 : 0.48);
+    const kerbAllow = narrowKerb ? (G.hw - W * 0.5 - 0.20) : (G.hw - W * 0.5 + (R.street ? 0.12 : 0.04));
     const pitCap = G.hw - W * 0.78;
     const hiBase = Math.min(baseLim, wPos, (inPitSpan && G.pitSide > 0) ? pitCap : Infinity);
     const loBase = Math.min(baseLim, wNeg, (inPitSpan && G.pitSide < 0) ? pitCap : Infinity);
@@ -153,6 +155,19 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const kSmooth = sumAbs / wSum;
     R.kLocal[i] = cAbsK[i] > 0.028 ? Math.max(kSmooth, cAbsK[i] * 0.85) : kSmooth;
     R.corridorSignedK[i] = sumSigned / wSum;
+  }
+  R.kSlope = new Float64Array(G.N);
+  const rawKSlope = new Float64Array(G.N);
+  const slopeStep = Math.max(1, Math.round(9.0 / G.ds));
+  const slopeSpan = 2 * slopeStep * G.ds;
+  for (let i = 0; i < G.N; i++) {
+    const dk = (R.kLocal[(i + slopeStep) % G.N] - R.kLocal[(i - slopeStep + G.N) % G.N]) / slopeSpan;
+    rawKSlope[i] = clamp(dk / 0.0008, -1, 1);
+  }
+  for (let i = 0; i < G.N; i++) {
+    let ks = 0;
+    for (let j = -2; j <= 2; j++) ks += rawKSlope[(i + j + G.N) % G.N] * gw5[j + 2];
+    R.kSlope[i] = ks / 16;
   }
   R.chicaneFactor = new Float64Array(G.N).fill(1.0);
   if (!R.oval) {
@@ -275,7 +290,7 @@ export function step(R, dt, rng) {
 
 
 function sub(R, h, rng, ev) {
-  const G = R.G, lim = G.hw - R.W * 0.72;
+  const G = R.G, lim = Math.min(G.hw - R.W * 0.72, G.hw - R.W * 0.5 - 0.35);
   R.t += h;
   const act = R._act || (R._act = []);
   act.length = 0;
@@ -338,8 +353,8 @@ function sub(R, h, rng, ev) {
         c.laneOff += stepOff;
       }
       const lineNow = lineAt(G, c.s);
-      const loLim = R.corridorLo ? Math.min(-lim, R.corridorLo[c.segIdx]) : -lim;
-      const hiLim = R.corridorHi ? Math.max(lim, R.corridorHi[c.segIdx]) : lim;
+      const loLim = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
+      const hiLim = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
       const rawTgt = lineNow + c.laneOff;
       c.tgt = clamp(rawTgt, loLim, hiLim);
       if (c.tgt !== rawTgt) {
@@ -1204,7 +1219,7 @@ export function stepDebris(R, act, h, rng, ev) {
   const list = R.debris;
   if (!list || list.length === 0) {
     if (R.localYellows && R.localYellows.length) {
-      for (let i = R.localYellows.length - 1; i >= 0; i--) if (R.localYellows[i].source !== 'marshal') R.localYellows.splice(i, 1);
+      for (let i = R.localYellows.length - 1; i >= 0; i--) if (R.localYellows[i].source !== 'marshal' && R.localYellows[i].source !== 'recovery') R.localYellows.splice(i, 1);
     }
     return;
   }
@@ -1393,7 +1408,7 @@ export function stepDebris(R, act, h, rng, ev) {
 
   // 3. Local yellows & Safety Car cleanup threshold
   const yellows = R.localYellows || (R.localYellows = []);
-  for (let i = yellows.length - 1; i >= 0; i--) if (yellows[i].source !== 'marshal') yellows.splice(i, 1);
+  for (let i = yellows.length - 1; i >= 0; i--) if (yellows[i].source !== 'marshal' && yellows[i].source !== 'recovery') yellows.splice(i, 1);
   let heavyOnLine = 0, heavyOnTrack = 0;
   for (let i = 0; i < list.length; i++) {
     const deb = list[i];

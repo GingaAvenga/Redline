@@ -212,4 +212,121 @@ function wrapA(a) {
   console.log(`3. Kart marshals (no SC/truck, yellow flag, physical drag maxStep=${maxKartStep.toFixed(3)}m): PASS`);
 }
 
+// 4. Phase 1: Wall-pinned stranded car staging, reverse-align, smooth winch-in, and delivery
+{
+  const { R, rng } = makeField('f4', 'monza', 2026, 6);
+  const G = R.G;
+  for (let i = 0; i < 160; i++) step(R, 0.05, rng);
+  const wreck = R.cars[3];
+  const crashS = 0.08 * G.L;
+  const seg = Math.floor(crashS / G.ds) % G.N;
+  const wPos = G.wallPos?.[seg] ?? R.wall;
+  const wallD = wPos - R.W * 0.55;
+  wreck.p = Math.floor(wreck.p) + 0.08;
+  wreck.s = crashS;
+  wreck.d = wallD;
+  wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
+  const psW = pose(G, crashS, wallD);
+  wreck.x = psW.x; wreck.y = psW.y; wreck.theta = psW.a + 0.7; // angled against barrier
+  step(R, 0.01, rng);
+  retire(R, wreck, 'Crash', rng, []);
+  if (R.sc <= 0) deploySafetyCar(R, []);
+
+  let sawHooked = false, sawTow = false, sawDelivered = false;
+  let hookDistAtAttach = Infinity;
+  let workEntryV = null, workEntryDist = null, workEntryErr = null, crewWhileMoving = false;
+  let winchShortened = false, prevCableLen = null;
+  for (let i = 0; i < 7000; i++) {
+    step(R, 0.05, rng);
+    const tr = R.trucks.find(t => t.targetCarId === wreck.id);
+    if (tr) {
+      if (tr.state === 'work' && workEntryV === null) {
+        workEntryV = tr.v;
+        workEntryDist = tr.cableDist;
+        const boomX = tr.x + Math.cos(tr.theta) * tr.boomLocalX;
+        const boomY = tr.y + Math.sin(tr.theta) * tr.boomLocalX;
+        workEntryErr = Math.abs(wrapA(Math.atan2(tr.attachY - boomY, tr.attachX - boomX) - (tr.theta + Math.PI)));
+      }
+      if (tr.state === 'work' && tr.crewProg > 0 && Math.abs(tr.v) >= 0.25) crewWhileMoving = true;
+      if (tr.hooked && !sawHooked) {
+        sawHooked = true;
+        hookDistAtAttach = tr.cableDist;
+      }
+      if (tr.state === 'tow') {
+        sawTow = true;
+        if (prevCableLen !== null && tr.cableLen < prevCableLen - 1e-4) winchShortened = true;
+        prevCableLen = tr.cableLen;
+      }
+    }
+    if (sawTow && wreck.rec === 'done') {
+      sawDelivered = true;
+      break;
+    }
+  }
+  assert.ok(sawHooked, 'Expected tow truck to hitch onto wall-pinned car');
+  assert.ok(workEntryV !== null && Math.abs(workEntryV) < 0.25, `Expected truck stopped at work entry, got v=${workEntryV}`);
+  assert.ok(!crewWhileMoving, 'Crew must never exit (crewProg > 0) while truck is moving');
+  assert.ok(workEntryDist <= R.L * 0.72, `Expected tight bumper distance at work entry, got ${workEntryDist?.toFixed(2)}m`);
+  assert.ok(workEntryErr <= 0.28, `Expected aligned rear heading at work entry, got ${workEntryErr?.toFixed(3)}rad`);
+  assert.ok(sawTow && sawDelivered, 'Expected tow truck to tow and deliver wall-pinned car to pits');
+  console.log(`4. Phase 1 wall-pinned recovery (workEntry rDist=${workEntryDist.toFixed(2)}m, hErr=${workEntryErr.toFixed(3)}rad, v=${workEntryV.toFixed(2)}, winch=${winchShortened}): PASS`);
+}
+
+// 5. Phase 2: Dynamic recovery hazard zones, local yellow speed cap, no-overtaking, and corridor shift
+{
+  const { R, rng } = makeField('f4', 'monza', 3033, 8);
+  const G = R.G;
+  for (let i = 0; i < 200; i++) step(R, 0.05, rng);
+  const wreck = R.cars[4];
+  const crashS = 0.94 * G.L;
+  wreck.p = Math.floor(wreck.p) + 0.94;
+  wreck.s = crashS;
+  wreck.d = G.hw * 0.45;
+  wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
+  const psW = pose(G, crashS, wreck.d);
+  wreck.x = psW.x; wreck.y = psW.y; wreck.theta = psW.a;
+  // Place an approaching car 600m upstream so it arrives as the truck is actively working on track
+  const appCar = R.cars[1];
+  const appS = (crashS - 600 + G.L) % G.L;
+  appCar.s = appS; appCar.d = wreck.d; appCar.p = Math.floor(appCar.p) + appS / G.L;
+  const psA = pose(G, appS, appCar.d);
+  appCar.x = psA.x; appCar.y = psA.y; appCar.theta = psA.a;
+  appCar.vx = Math.cos(psA.a) * 25; appCar.vy = Math.sin(psA.a) * 25; appCar.v = 25;
+  step(R, 0.01, rng);
+  retire(R, wreck, 'Crash', rng, []);
+  if (R.sc <= 0) deploySafetyCar(R, []);
+
+  let sawHazardZone = false, sawRecoveryYellow = false, sawCorridorShift = false;
+  let overtakeInRecoveryYellow = false;
+  for (let i = 0; i < 3000; i++) {
+    step(R, 0.05, rng);
+    if (R.hazardZones && R.hazardZones.length > 0) sawHazardZone = true;
+    const recYellows = (R.localYellows || []).filter(y => y.source === 'recovery');
+    if (recYellows.length > 0) {
+      sawRecoveryYellow = true;
+      const hz = R.hazardZones[0];
+      for (const c of R.cars) {
+        if (c.out || c.done || c.pitState !== 'none') continue;
+        let ds = hz.s - c.s;
+        if (ds < -G.L * 0.5) ds += G.L;
+        else if (ds > G.L * 0.5) ds -= G.L;
+        if (ds > 0 && ds < hz.warnR) {
+          if (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK') {
+            overtakeInRecoveryYellow = true;
+          }
+          if (ds < 80 && Math.sign(c.d - (hz.dMin + hz.dMax) * 0.5) === hz.safeSide) {
+            sawCorridorShift = true;
+          }
+        }
+      }
+    }
+    if (sawHazardZone && sawRecoveryYellow && sawCorridorShift && i > 800) break;
+  }
+  assert.ok(sawHazardZone, 'Expected R.hazardZones to be populated for active tow truck');
+  assert.ok(sawRecoveryYellow, 'Expected source=recovery local yellow while tow truck is on track');
+  assert.ok(!overtakeInRecoveryYellow, 'Racing AI must not initiate overtakes inside recovery local yellow');
+  assert.ok(sawCorridorShift, 'Expected approaching racing AI to shift into safe corridor');
+  console.log('5. Phase 2 recovery hazard zones, local yellow no-overtaking & corridor shift: PASS');
+}
+
 console.log('race-control-test: all assertions passed');

@@ -520,6 +520,25 @@ function stepSafetyCar(R, lead, h) {
   const vd = sc.vd ?? R.scPaceV;
   const Ld = Math.max(R.L * 1.4, Math.min(24, R.L * 1.1 + sc.v * 0.32));
   let dLook = clamp(clampInside(R, sc.s + Ld, lineAt(G, sc.s + Ld)), -G.hw * 0.65, G.hw * 0.65);
+  // Guide the field around active tow trucks and recovery scenes
+  if (!deploying && !pitting && R.hazardZones && R.hazardZones.length) {
+    for (let hi = 0; hi < R.hazardZones.length; hi++) {
+      const hz = R.hazardZones[hi];
+      let g = hz.s - sc.s;
+      if (g < -G.L * 0.5) g += G.L;
+      else if (g > G.L * 0.5) g -= G.L;
+      const aheadScan = Math.max(85, sc.v * 4.2 + (hz.counterFlow ? 30 : 0));
+      const behindScan = (hz.lenHalf || 8) + R.L * 2.5;
+      if (g < -behindScan || g > aheadScan) continue;
+      const limSc = G.hw - R.W * 0.65;
+      const safeLo = clamp(hz.safeLo, -limSc, limSc);
+      const safeHi = clamp(hz.safeHi, -limSc, limSc);
+      const tgtD = clamp(dLook, Math.min(safeLo, safeHi), Math.max(safeLo, safeHi));
+      const nearDist = (hz.lenHalf || 8) + Math.max(22, sc.v * 1.4);
+      const u = g <= nearDist ? 1 : clamp(1 - (g - nearDist) / Math.max(1, aheadScan - nearDist), 0, 1);
+      dLook = dLook + (tgtD - dLook) * u;
+    }
+  }
   if (pit && deploying) {
     const sLookRel = sRelOf(G, sc.s + Ld);
     if (sLookRel >= pit.limitEndS - 60 && sLookRel <= pit.exitEndS + 4) dLook = pitOffsetAt(G, sLookRel);
@@ -735,15 +754,58 @@ export function trucksTick(R, h, rng, ev) {
         steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0, interlockT: 0,
         in: { thr: 0, brk: 0, str: 0, rev: false },
         state: 'enroute', targetCarId: wait.id, workT: 0, workDur: 4.2, crewProg: 0, hooked: false,
-        dir, retDir, counterFlow: dir < 0, afterTurn: 'work', turnT: 0, turnLegT: 0, turnLeg: 0, creepT: 0,
+        dir, retDir, counterFlow: dir < 0, afterTurn: 'stage', turnT: 0, turnLegT: 0, turnLeg: 0, creepT: 0,
+        stageT: 0, alignT: 0, alignResets: 0, alignStuckT: 0, alignParked: false,
         boomLocalX: -truckHalfL * 1.15, carAttachLocalX: R.L * 0.44,
-        cableLen: Math.max(1.2, R.L * 0.55), cableTension: 0, cableDist: 0, towLoad: 0,
+        cableLen: Math.max(1.2, R.L * 0.55), cableLenNom: Math.max(1.2, R.L * 0.55), cableTension: 0, cableDist: 0, towLoad: 0,
         boomX: ps0.x, boomY: ps0.y, attachX: ps0.x, attachY: ps0.y,
         _syncS: spawnS, stuckT: 0, stuckCycles: 0,
       });
       ev.push({ type: 'truckDispatch', c: wait });
     }
   }
+
+  // Choose accessible hitch end of tgt and compute two-point staging poses in (s, d).
+  const computeStaging = (tr, tgt) => {
+    const fX = tgt.x + Math.cos(tgt.theta) * (R.L * 0.44);
+    const fY = tgt.y + Math.sin(tgt.theta) * (R.L * 0.44);
+    const rX = tgt.x - Math.cos(tgt.theta) * (R.L * 0.44);
+    const rY = tgt.y - Math.sin(tgt.theta) * (R.L * 0.44);
+    const seg = tgt.segIdx ?? idx(G, tgt.s);
+    const wPos = (G.wallPos?.[seg] ?? R.wall);
+    const wNeg = (G.wallNeg?.[seg] ?? R.wall);
+    const fProj = project(G, fX, fY, seg);
+    const rProj = project(G, rX, rY, seg);
+    const fWallClr = Math.min(wPos - fProj.d, wNeg + fProj.d);
+    const rWallClr = Math.min(wPos - rProj.d, wNeg + rProj.d);
+    const retAng = headingFor(tgt.s, tr.retDir);
+    const fAlign = Math.cos(retAng) * (fX - tgt.x) + Math.sin(retAng) * (fY - tgt.y);
+    const rAlign = Math.cos(retAng) * (rX - tgt.x) + Math.sin(retAng) * (rY - tgt.y);
+    // Prefer an end with barrier clearance (> 1.1 m), then the end facing stagePose (+retDir)
+    const fScore = (fWallClr < 1.1 ? -10 : 0) + fAlign;
+    const rScore = (rWallClr < 1.1 ? -10 : 0) + rAlign;
+    const useFront = fScore >= rScore;
+    const ax = useFront ? fX : rX, ay = useFront ? fY : rY;
+    // stagePose sits ~1.3 truck lengths ahead of tgt's bumper along retDir so the reverse leg is short and straight
+    const dStage = truckHalfL * 2.6 + R.L * 0.55;
+    const stageS = modL(tgt.s + tr.retDir * dStage);
+    const stSeg = idx(G, stageS);
+    const stWPos = (G.wallPos?.[stSeg] ?? R.wall) - truckHalfW - 0.8;
+    const stWNeg = (G.wallNeg?.[stSeg] ?? R.wall) - truckHalfW - 0.8;
+    const stageD = clamp(tgt.d, -stWNeg, stWPos);
+    // Shift turnPose inward and give extra longitudinal room when tgt is near a wall
+    const nearWall = Math.min(wPos - tgt.d, wNeg + tgt.d) < 3.2;
+    const dTurn = nearWall ? Math.max(14.0, dStage + 5.5) : Math.max(11.0, dStage + 3.0);
+    const turnS = modL(tgt.s + tr.retDir * dTurn);
+    const tSeg = idx(G, turnS);
+    const tWPos = (G.wallPos?.[tSeg] ?? R.wall) - truckHalfW - 1.2;
+    const tWNeg = (G.wallNeg?.[tSeg] ?? R.wall) - truckHalfW - 1.2;
+    const turnMargin = nearWall ? Math.min(G.hw * 0.55, 4.2) : 0;
+    const maxTurnDPos = nearWall ? Math.min(G.hw * 0.85, Math.max(0, tWPos - turnMargin)) : Math.max(0, tWPos);
+    const maxTurnDNeg = nearWall ? Math.min(G.hw * 0.85, Math.max(0, tWNeg - turnMargin)) : Math.max(0, tWNeg);
+    const turnD = clamp(tgt.d, -maxTurnDNeg, maxTurnDPos);
+    return { useFront, ax, ay, stageS, stageD, turnS, turnD, axisAng: headingFor(stageS, tr.retDir) };
+  };
 
   const syncTruckIfTeleported = tr => {
     if (Math.abs(wrapDs(tr.s - (tr._syncS ?? tr.s), G.L)) > 1.5) {
@@ -813,6 +875,20 @@ export function trucksTick(R, h, rng, ev) {
       }
     }
 
+    // Single-file discipline between tow trucks: never run side-by-side across the track
+    if (!holdBrake && R.trucks.length > 1) {
+      for (let ti = 0; ti < R.trucks.length; ti++) {
+        const ot = R.trucks[ti];
+        if (ot === tr) continue;
+        const dsT = dir * wrapDs(ot.s - tr.s, G.L);
+        if (dsT > 0 && dsT < R.L * 4.5 && ot.dir === dir) {
+          const gapT = Math.max(0, dsT - truckHalfL * 2.6);
+          const vFollowT = gapT <= 1.0 ? 0 : Math.sqrt(Math.max(0, (ot.v || 0) * (ot.v || 0) + 2 * 3.5 * gapT));
+          trafficCap = Math.min(trafficCap, vFollowT);
+        }
+      }
+    }
+
     if (holdBrake) {
       tr.in.thr = 0; tr.in.brk = 1; tr.in.str = 0; tr.in.rev = false;
     } else {
@@ -872,12 +948,12 @@ export function trucksTick(R, h, rng, ev) {
         tr.in.rev = false;
       }
 
-      // Stuck recovery: latched reverse-and-realign cycle if blocked or pinned against a wall
-      if ((tr.revT || 0) > 0) {
+      // Stuck recovery: latched reverse-and-realign cycle if blocked or pinned against a wall (never reverse while towing)
+      if (tr.state !== 'tow' && (tr.revT || 0) > 0) {
         tr.revT = Math.max(0, tr.revT - h);
         tr.in.rev = true; tr.in.thr = 0.5; tr.in.brk = 0;
         tr.in.str = Math.sign(tr.yaw || tr.d || 1) * 0.85;
-      } else {
+      } else if (tr.state !== 'tow') {
         const fwdV = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
         if (vCap > 2.5 && fwdV < 0.6) tr.stuckT = (tr.stuckT || 0) + h;
         else tr.stuckT = Math.max(0, (tr.stuckT || 0) - h * 2);
@@ -897,13 +973,18 @@ export function trucksTick(R, h, rng, ev) {
     tr.turnT += h; tr.turnLegT += h;
     const err = wrapA(headingFor(tr.s, targetDir) - tr.theta), sgn = err >= 0 ? 1 : -1;
     const vFwd = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
-    if (tr.turnLegT > 1.5 || (tr.turnLegT > 0.5 && Math.abs(vFwd) < 0.2 && tr.turnT > 1.0)) { tr.turnLeg = 1 - tr.turnLeg; tr.turnLegT = 0; }
+    // Allow enough time in each leg to brake, reverse direction, and actually rotate before switching
+    if (tr.turnLegT > 2.2 || (tr.turnLegT > 1.15 && Math.abs(vFwd) < 0.15)) {
+      tr.turnLeg = 1 - tr.turnLeg; tr.turnLegT = 0;
+    }
     if (tr.turnLeg === 0) {
       tr.in.rev = false; tr.in.str = sgn;
-      tr.in.thr = vFwd < 3.0 ? 0.55 : 0; tr.in.brk = vFwd > 3.6 ? 0.4 : 0;
+      if (vFwd < -0.25) { tr.in.thr = 0; tr.in.brk = 0.75; }
+      else { tr.in.thr = vFwd < 3.8 ? 0.65 : 0; tr.in.brk = vFwd > 4.4 ? 0.4 : 0; }
     } else {
       tr.in.rev = true; tr.in.str = -sgn;
-      tr.in.thr = vFwd > -2.4 ? 0.55 : 0; tr.in.brk = vFwd < -3.0 ? 0.4 : 0;
+      if (vFwd > 0.25) { tr.in.thr = 0; tr.in.brk = 0.75; }
+      else { tr.in.thr = vFwd > -2.8 ? 0.65 : 0; tr.in.brk = vFwd < -3.4 ? 0.4 : 0; }
     }
     integrate(tr, pitActive, false, ignoreCar);
     return Math.abs(err);
@@ -918,76 +999,171 @@ export function trucksTick(R, h, rng, ev) {
     tr.counterFlow = dir < 0;
 
     if (tr.state === 'enroute') {
-      // Stop just short of the wreck, then turn round so the rear boom faces it for the tow home
-      const dStop = truckHalfL * 1.15 + R.L * 0.44 + 0.9;
-      const stopS = modL(tgt.s - dir * dStop);
-      const remDs = dir > 0 ? modL(stopS - tr.s) : modL(tr.s - stopS);
+      const stg = computeStaging(tr, tgt);
+      const sameDir = dir === tr.retDir;
+      // Always place stagePose on tgt.s + retDir * dStage so the truck's rear faces tgt.
+      // If arriving same-direction, route past tgt on the clear lateral side to reach stagePose.
+      const goalS = sameDir ? stg.stageS : stg.turnS;
+      const remDs = dir > 0 ? modL(goalS - tr.s) : modL(tr.s - goalS);
       const closeApproach = remDs < 55;
-      const farD = dir < 0 ? hugD : Math.sign(tgt.d || 1) * Math.min(G.hw * 0.72, Math.abs(tgt.d));
-      const wantD = closeApproach ? tgt.d : farD;
+      const clearSideD = tgt.d >= 0
+        ? Math.max(-G.hw * 0.78, tgt.d - R.W * 2.2)
+        : Math.min(G.hw * 0.78, tgt.d + R.W * 2.2);
+      const passingTgt = sameDir && Math.abs(wrapDs(tr.s - tgt.s, G.L)) < R.L * 2.5 && (dir * wrapDs(tgt.s - tr.s, G.L) > -R.L * 0.8);
+      // Keep enroute trucks single-file on the pit-side apron until close approach so racing cars have a clear lane
+      const farD = hugD;
+      const wantD = passingTgt ? clearSideD : (closeApproach ? (sameDir ? stg.stageD : stg.turnD) : farD);
       const approachSpd = (remDs < 35 ? Math.min(maxSpd, 10.5) : maxSpd) * (dir < 0 ? 0.85 : 1);
-      stepPhysicalTruck(tr, stopS, wantD, approachSpd, true, inPitSpan, false, tgt, closeApproach);
+      stepPhysicalTruck(tr, goalS, wantD, approachSpd, true, inPitSpan, false, tgt, closeApproach);
       tr.cableTension = 0; tr.towLoad = 0;
-      const stopPose = pose(G, stopS, tgt.d);
-      const distToStop = Math.hypot(tr.x - stopPose.x, tr.y - stopPose.y);
+      const goalPose = pose(G, goalS, sameDir ? stg.stageD : stg.turnD);
+      const distToGoal = Math.hypot(tr.x - goalPose.x, tr.y - goalPose.y);
       const distToCar = Math.hypot(tr.x - tgt.x, tr.y - tgt.y);
-      const postRem = dir > 0 ? modL(stopS - tr.s) : modL(tr.s - stopS);
-      const reached = (distToStop < R.L * 1.25 && tr.v < 4.5) || postRem < 1.2 || postRem > G.L - R.L * 1.2;
-      const stuckNear = distToCar < R.L * 2.6 && (tr.stuckCycles || 0) >= 2;
+      const postRem = dir > 0 ? modL(goalS - tr.s) : modL(tr.s - goalS);
+      const reached = (distToGoal < R.L * 1.35 && tr.v < 4.5) || postRem < 1.4 || postRem > G.L - R.L * 1.2;
+      const stuckNear = distToCar < R.L * 3.5 && (tr.stuckCycles || 0) >= 2;
       if (reached || stuckNear) {
-        tr.state = 'turnaround'; tr.afterTurn = 'work';
-        tr.turnT = 0; tr.turnLegT = 0; tr.turnLeg = 0;
         tr.stuckT = 0; tr.stuckCycles = 0;
+        if (sameDir) {
+          tr.dir = tr.retDir; tr.counterFlow = tr.dir < 0;
+          tr.state = 'stage'; tr.stageT = 0; tr.alignResets = 0;
+        } else {
+          tr.state = 'turnaround'; tr.afterTurn = 'stage';
+          tr.turnT = 0; tr.turnLegT = 0; tr.turnLeg = 0;
+        }
       }
     } else if (tr.state === 'turnaround') {
-      const err = turnaroundStep(tr, tr.retDir, inPitSpan, tr.afterTurn === 'work' ? tgt : null);
+      const err = turnaroundStep(tr, tr.retDir, inPitSpan, tr.afterTurn === 'stage' ? tgt : null);
       if ((err < 0.35 && tr.turnT > 0.8) || tr.turnT > 14) {
         tr.dir = tr.retDir; tr.counterFlow = tr.dir < 0;
         tr.state = tr.afterTurn;
-        if (tr.state === 'work') {
-          tr.workDur = (tgt.fire > 0.2 ? 4.8 : 4.0) + rng() * 0.8;
-          tr.workT = tr.workDur; tr.crewProg = 0; tr.hooked = false; tr.creepT = 0;
+        if (tr.state === 'stage') {
+          tr.stageT = 0; tr.alignResets = 0; tr.revT = 0; tr.stuckT = 0;
         }
       }
-    } else if (tr.state === 'work') {
-      // Choose whichever end of the wrecked car is closer to the truck's rear boom
+    } else if (tr.state === 'stage') {
+      // Drive forward cleanly onto stagePose (aligned to tgt.d and retDir) so the reverse leg is short and straight
+      syncTruckIfTeleported(tr);
+      const stg = computeStaging(tr, tgt);
+      tr.stageT = (tr.stageT || 0) + h;
+      const stPose = pose(G, stg.stageS, stg.stageD);
+      const dSt = Math.hypot(stPose.x - tr.x, stPose.y - tr.y);
+      const angErr = Math.abs(wrapA(stg.axisAng - tr.theta));
+      const remSt = tr.retDir * wrapDs(stg.stageS - tr.s, G.L);
+      const latSt = Math.abs(tr.d - stg.stageD);
+      const vFwd = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
+      const alignedAtStage = (dSt < 2.2 || (remSt < 1.2 && latSt < 1.6)) && angErr < 0.26;
+      if (alignedAtStage || tr.stageT > 8.5) {
+        tr.state = 'align';
+        tr.alignT = 0; tr.alignStuckT = 0; tr.alignParked = false;
+      } else {
+        // Pure-pursuit forward to stagePose (plus a short lead along axisAng when merging laterally so we finish straight)
+        const leadM = latSt > 1.2 ? Math.min(8.0, latSt * 1.1) : 1.5;
+        const goalS = remSt > 1.0 ? stg.stageS : modL(tr.s + tr.retDir * leadM);
+        const goalP = pose(G, goalS, stg.stageD);
+        const dx = goalP.x - tr.x, dy = goalP.y - tr.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const alpha = wrapA(Math.atan2(dy, dx) - tr.theta);
+        const delta = Math.atan2(2 * truckSpec.wb * Math.sin(alpha), Math.max(3.2, dist));
+        tr.in.rev = false;
+        tr.in.str = clamp(delta / truckSpec.maxSteer, -1, 1);
+        if (vFwd < -0.15) {
+          tr.in.thr = 0; tr.in.brk = 0.85;
+        } else {
+          const tgtSpd = clamp(Math.max(dSt, latSt * 1.4) * 0.65, 2.0, 6.0);
+          tr.in.thr = vFwd < tgtSpd ? clamp((tgtSpd - vFwd) / 3.0, 0.25, 0.75) : 0;
+          tr.in.brk = vFwd > tgtSpd + 0.6 ? 0.5 : 0;
+        }
+        integrate(tr, inPitSpan, false, tgt);
+      }
+      tr.cableTension = 0; tr.towLoad = 0;
+    } else if (tr.state === 'align') {
+      // Reverse straight back onto tgt's bumper; only enter 'work' once parked and stopped with brake held
+      const stg = computeStaging(tr, tgt);
       const boomX = tr.x + Math.cos(tr.theta) * tr.boomLocalX;
       const boomY = tr.y + Math.sin(tr.theta) * tr.boomLocalX;
-      const fX = tgt.x + Math.cos(tgt.theta) * (R.L * 0.44);
-      const fY = tgt.y + Math.sin(tgt.theta) * (R.L * 0.44);
-      const rX = tgt.x - Math.cos(tgt.theta) * (R.L * 0.44);
-      const rY = tgt.y - Math.sin(tgt.theta) * (R.L * 0.44);
-      const dFront = Math.hypot(fX - boomX, fY - boomY);
-      const dRear = Math.hypot(rX - boomX, rY - boomY);
-      const useFront = dFront <= dRear;
-      const ax = useFront ? fX : rX, ay = useFront ? fY : rY, near = Math.min(dFront, dRear);
-      if (near > R.L * 0.85 && tr.creepT < 6 && !tr.hooked) {
-        // Back the truck gently up to the wreck before the crew hooks on
-        syncTruckIfTeleported(tr);
-        tr.creepT += h;
-        const rearErr = wrapA(Math.atan2(ay - boomY, ax - boomX) - (tr.theta + Math.PI));
-        tr.in.rev = true; tr.in.str = clamp(-rearErr * 1.5, -1, 1);
-        const vFwd = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
-        tr.in.thr = vFwd > -1.6 ? 0.4 : 0; tr.in.brk = vFwd < -2.0 ? 0.4 : 0;
-        integrate(tr, inPitSpan, false, tgt);
-      } else {
-        stepPhysicalTruck(tr, tr.s, tr.d, 0, true, inPitSpan, true, tgt);
-        tr.workT -= h;
-        tr.crewProg = clamp(1 - tr.workT / Math.max(0.1, tr.workDur), 0, 1);
-      }
-      if (tr.crewProg >= 0.3 && tgt.fire > 0) tgt.fire = Math.max(0, tgt.fire - h * 0.5);
-      tr.carAttachLocalX = useFront ? R.L * 0.44 : -R.L * 0.44;
+      const ax = stg.ax, ay = stg.ay;
+      const near = Math.hypot(ax - boomX, ay - boomY);
+      const vFwd = (tr.vx || 0) * Math.cos(tr.theta) + (tr.vy || 0) * Math.sin(tr.theta);
+      const rearHeading = wrapA(tr.theta + Math.PI);
+      const toBumper = Math.atan2(ay - boomY, ax - boomX);
+      const headingErr = wrapA(toBumper - rearHeading);
+      const latErr = -(boomX - ax) * Math.sin(stg.axisAng) + (boomY - ay) * Math.cos(stg.axisAng);
+      tr.carAttachLocalX = stg.useFront ? R.L * 0.44 : -R.L * 0.44;
       tr.boomX = boomX; tr.boomY = boomY;
       tr.attachX = ax; tr.attachY = ay;
       tr.cableDist = near;
-      if (tr.crewProg >= 0.62) {
+      tr.cableTension = 0; tr.towLoad = 0;
+
+      if (!tr.alignParked) {
+        syncTruckIfTeleported(tr);
+        tr.alignT = (tr.alignT || 0) + h;
+        const closeEnough = near <= R.L * 0.65 && Math.abs(headingErr) <= 0.25;
+        const veryClose = near <= R.L * 0.55;
+        const seg = tr.segIdx ?? idx(G, tr.s);
+        const wPos = (G.wallPos?.[seg] ?? R.wall);
+        const wNeg = (G.wallNeg?.[seg] ?? R.wall);
+        const wallBlocked = Math.min(wPos - tr.d, wNeg + tr.d) < truckHalfW + 1.2;
+        if (Math.abs(vFwd) < 0.18 && tr.alignT > 0.7) tr.alignStuckT = (tr.alignStuckT || 0) + h;
+        else tr.alignStuckT = Math.max(0, (tr.alignStuckT || 0) - h * 2);
+
+        if (closeEnough || veryClose) {
+          tr.alignParked = true;
+        } else if (Math.abs(headingErr) > 0.35 && near > R.L * 0.95 && (tr.alignResets || 0) < 1 && tr.alignT > 0.8) {
+          // One pull-forward reset back to stagePose to straighten out
+          tr.alignResets = (tr.alignResets || 0) + 1;
+          tr.state = 'stage'; tr.stageT = 0;
+        } else if ((wallBlocked && (tr.alignStuckT || 0) > 1.0 && near <= R.L * 1.6) || (tr.alignStuckT || 0) > 2.0 || tr.alignT > 12.5) {
+          // Only fall back to wider winch envelope when wall-blocked or timed out
+          tr.alignParked = true;
+        } else {
+          // Pure reverse-align: steer rear directly toward bumper with gentle damped lateral bias
+          const latCorr = clamp(latErr / Math.max(4.5, near), -0.18, 0.18);
+          const aimErr = wrapA(headingErr + latCorr);
+          const tgtRevSpd = clamp((near - R.L * 0.35) * 0.55, 0.55, 2.4);
+          tr.in.rev = true;
+          tr.in.str = clamp(-aimErr * 1.8, -1, 1);
+          tr.in.thr = vFwd > -tgtRevSpd ? 0.48 : 0;
+          tr.in.brk = vFwd < -(tgtRevSpd + 0.35) ? 0.5 : 0;
+          integrate(tr, inPitSpan, false, tgt);
+        }
+      }
+      if (tr.alignParked) {
+        // Hold full brake until completely stopped before entering 'work' (crew exit)
+        stepPhysicalTruck(tr, tr.s, tr.d, 0, true, inPitSpan, true, tgt);
+        if (Math.abs(tr.v || 0) < 0.25) {
+          tr.vx = 0; tr.vy = 0; tr.v = 0; tr.omega = 0;
+          tr.state = 'work';
+          tr.workDur = (tgt.fire > 0.2 ? 4.8 : 4.0) + rng() * 0.8;
+          tr.workT = tr.workDur; tr.crewProg = 0; tr.hooked = false;
+        }
+      }
+    } else if (tr.state === 'work') {
+      // Parked and stopped with brake held: crew exits, extinguishes fire, and hooks cable
+      const stg = computeStaging(tr, tgt);
+      const boomX = tr.x + Math.cos(tr.theta) * tr.boomLocalX;
+      const boomY = tr.y + Math.sin(tr.theta) * tr.boomLocalX;
+      const ax = stg.ax, ay = stg.ay;
+      const near = Math.hypot(ax - boomX, ay - boomY);
+      stepPhysicalTruck(tr, tr.s, tr.d, 0, true, inPitSpan, true, tgt);
+      tr.workT -= h;
+      tr.crewProg = clamp(1 - tr.workT / Math.max(0.1, tr.workDur), 0, 1);
+      if (tr.crewProg >= 0.3 && tgt.fire > 0) tgt.fire = Math.max(0, tgt.fire - h * 0.5);
+      tr.carAttachLocalX = stg.useFront ? R.L * 0.44 : -R.L * 0.44;
+      tr.boomX = boomX; tr.boomY = boomY;
+      tr.attachX = ax; tr.attachY = ay;
+      tr.cableDist = near;
+      if (tr.crewProg >= 0.62 && !tr.hooked) {
         tr.hooked = true;
-        tr.cableLen = clamp(tr.cableDist + 0.15, R.L * 0.38, R.L * 1.15);
+        tr.cableLenNom = clamp(R.L * 0.55, R.L * 0.38, R.L * 0.75);
+        tr.cableLen = Math.max(tr.cableLenNom, Math.min(tr.cableDist + 0.15, R.L * 1.8));
       }
       if (tr.workT <= 0) {
         tr.hooked = true;
-        tr.cableLen = clamp(tr.cableDist + 0.12, R.L * 0.38, R.L * 1.15);
+        tr.cableLenNom = tr.cableLenNom || clamp(R.L * 0.55, R.L * 0.38, R.L * 0.75);
+        tr.cableLen = Math.max(tr.cableLenNom, Math.min(tr.cableDist + 0.12, R.L * 1.8));
         tr.state = 'tow';
+        tr.revT = 0; tr.stuckT = 0; tr.stuckCycles = 0;
         tgt.rec = 'towed';
         tgt.fire = 0;
         tgt.roll = 0; tgt.pitch = 0; tgt.z = 0; tgt.vz = 0; tgt.rollRate = 0; tgt.pitchRate = 0;
@@ -998,9 +1174,15 @@ export function trucksTick(R, h, rng, ev) {
       const exitS = pit ? pit.exitEndS : 80;
       const limEndS = pit ? (pit.limitEndS || 30) : 30;
       const nearPit = !!(pit && (dir > 0 ? (sRel >= entryS - 85 && sRel <= exitS) : (sRel <= exitS + 85 && sRel >= entryS)));
-      const wantD = dir < 0 ? hugD : G.pitSide * (G.hw * 0.72);
+      const wantD = hugD;
       const towSpd = Math.min(14, maxSpd * 0.78) * (dir < 0 ? 0.85 : 1);
       const homeS = pit ? (dir > 0 ? modL(entryS + 20) : modL(exitS - 20)) : modL(tr.s + 60);
+
+      // Smoothly winch-in cable from initial hook distance to nominal tow length without a jerk
+      const nomLen = tr.cableLenNom || clamp(R.L * 0.55, R.L * 0.38, R.L * 0.75);
+      if (tr.cableLen > nomLen) {
+        tr.cableLen = Math.max(nomLen, tr.cableLen - 1.4 * h);
+      }
 
       stepPhysicalTruck(tr, nearPit ? homeS : modL(tr.s + dir * 60), wantD, towSpd, false, nearPit, false, tgt, true);
 
@@ -1059,11 +1241,74 @@ export function trucksTick(R, h, rng, ev) {
           R.trucks.splice(i, 1);
         } else {
           const homeS = pit ? (dir > 0 ? modL(pit.entryStartS + 20) : modL(pit.exitEndS - 20)) : 0;
-          stepPhysicalTruck(tr, homeS, dir < 0 ? hugD : G.pitSide * G.hw * 0.72, maxSpd * (dir < 0 ? 0.85 : 1), false, inPitSpan, false, null);
+          stepPhysicalTruck(tr, homeS, hugD, maxSpd * (dir < 0 ? 0.85 : 1), false, inPitSpan, false, null);
           tr.cableTension = 0; tr.towLoad = 0;
         }
       }
     }
+  }
+  updateRecoveryHazards(R);
+}
+
+// Maintain track-space recovery hazard zones and recovery local yellows for active tow trucks and scenes.
+export function updateRecoveryHazards(R) {
+  const G = R.G;
+  const zones = R.hazardZones || (R.hazardZones = []);
+  zones.length = 0;
+  const ly = R.localYellows || (R.localYellows = []);
+  for (let i = ly.length - 1; i >= 0; i--) {
+    if (ly[i].source === 'recovery') ly.splice(i, 1);
+  }
+  if (!R.trucks || !R.trucks.length) return;
+  const truckHalfL = Math.max(2.3, R.L * 0.54);
+  const truckHalfW = Math.max(1.05, R.W * 0.56);
+  for (let i = 0; i < R.trucks.length; i++) {
+    const tr = R.trucks[i];
+    if (Math.abs(tr.d) > G.hw + R.W * 1.8) continue;
+    const tgt = tr.targetCarId != null ? R.cars[tr.targetCarId] : null;
+    const includeTgt = !!(tgt && tgt.rec !== 'done' && Math.abs(tgt.d) <= G.hw + R.W * 1.8
+      && (tr.state === 'stage' || tr.state === 'align' || tr.state === 'work' || tr.state === 'tow' || tr.state === 'turnaround'));
+    let dMin = tr.d - truckHalfW - 0.5;
+    let dMax = tr.d + truckHalfW + 0.5;
+    let sCenter = tr.s;
+    let lenHalf = truckHalfL + 2.0;
+    if (includeTgt) {
+      dMin = Math.min(dMin, tgt.d - R.W * 0.5 - 0.5);
+      dMax = Math.max(dMax, tgt.d + R.W * 0.5 + 0.5);
+      const ds = wrapDs(tgt.s - tr.s, G.L);
+      sCenter = (((tr.s + ds * 0.5) % G.L) + G.L) % G.L;
+      lenHalf = Math.abs(ds) * 0.5 + Math.max(truckHalfL, R.L * 0.5) + 2.5;
+    }
+    const posSpace = G.hw - dMax;
+    const negSpace = dMin + G.hw;
+    const safeSide = posSpace >= negSpace ? 1 : -1;
+    const margin = R.W * 0.95;
+    const safeLo = safeSide > 0 ? dMax + margin : -G.hw + R.W * 0.5;
+    const safeHi = safeSide > 0 ? G.hw - R.W * 0.5 : dMin - margin;
+    const counterFlow = (tr.dir || 1) < 0;
+    const warnR = counterFlow ? 160 : 120;
+    zones.push({
+      s: sCenter,
+      dMin,
+      dMax,
+      lenHalf,
+      safeSide,
+      safeLo,
+      safeHi,
+      warnR,
+      truckId: tr.id,
+      counterFlow,
+      vSigned: (tr.v || 0) * (tr.dir || 1),
+    });
+    ly.push({
+      s: sCenter,
+      d: (dMin + dMax) * 0.5,
+      r: warnR,
+      lenHalf,
+      source: 'recovery',
+      truckId: tr.id,
+      doubleYellow: true,
+    });
   }
 }
 export function maybeCaution(R, k, rng, ev) {
