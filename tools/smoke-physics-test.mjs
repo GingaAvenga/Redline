@@ -152,6 +152,7 @@ function makeFx(scale = 1) {
     const { fx } = makeFx(1);
     fx.setWind(0, 0);
     const car = { id: 0, x: 0, y: 0, theta: 0, s: 0, d: 0, v: 45, z: 0 };
+    const RnoCar = { L: 4.8, W, veh: { mass: 800, ClA, lf: 1.5, lr: 1.5, trackW: W * 0.8 }, cars: [], spills: [], debris: [] };
     const R = { L: 4.8, W, veh: { mass: 800, ClA, lf: 1.5, lr: 1.5, trackW: W * 0.8 }, cars: [car], spills: [], debris: [] };
     // Particle 0: front-right bow zone (along=+2.8, across=+0.6)
     fx.emit(2.8, 0.6, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
@@ -160,9 +161,15 @@ function makeFx(scale = 1) {
     // Particle 2 & 3: rear trailing vortex outer edges (along=-5.0, across=+1.8 and -1.8)
     fx.emit(-5.0, 1.8, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
     fx.emit(-5.0, -1.8, 0, 0, 0, 0.25, 0xf2f4f7, 2.0, 'tire', 0, { heat: 0.0, mass: 1.0, vyMps: 0 });
+    // Fresh puff (< 0.25s) must not be dragged forward by rear slipstream pullFwd
+    fx.update(R, 0.03);
+    const freshSlipFwd = fx.getVolStats().vx[1];
+    // Age lingering puffs past 0.25s gate, then test full wake suction
+    for (let i = 0; i < 16; i++) fx.update(RnoCar, 0.03);
     fx.update(R, 0.03);
     const st = fx.getVolStats();
     return {
+      freshSlipFwd,
       bowLat: st.vz[0],
       slipFwd: st.vx[1],
       vortRightY: st.vy[2],
@@ -171,11 +178,12 @@ function makeFx(scale = 1) {
   };
   const gp = runWake(3.4, 2.0);
   const kart = runWake(0.1, 1.3);
+  assert.ok(gp.freshSlipFwd < 0.3, `fresh rear puff (<0.25s) must not be dragged forward by pullFwd (vx=${gp.freshSlipFwd})`);
   assert.ok(gp.bowLat > 0.5, `bow wave must push front-right smoke laterally outward (vz=${gp.bowLat})`);
-  assert.ok(gp.slipFwd > 1.0, `slipstream must pull rear smoke forward along car velocity (vx=${gp.slipFwd})`);
+  assert.ok(gp.slipFwd > 0.4, `slipstream must pull lingering rear smoke forward along car velocity (vx=${gp.slipFwd})`);
   assert.ok(gp.vortRightY > 0 && gp.vortLeftY > 0, `outer trailing vortex edges must receive upwash (${gp.vortRightY}, ${gp.vortLeftY})`);
   assert.ok(gp.slipFwd > kart.slipFwd * 1.4, `Formula/GP wake (${gp.slipFwd}) must exceed Kart wake (${kart.slipFwd})`);
-  console.log('PASS: 3. Car bow wave, slipstream suction, trailing vortices, and aero scaling');
+  console.log('PASS: 3. Car bow wave, age-gated slipstream suction, trailing vortices, and aero scaling');
 }
 
 // 4. Distance-interpolated emitTrail, crash impact clouds, unified dust wake, and 4096 pool recycling
@@ -198,12 +206,12 @@ function makeFx(scale = 1) {
   assert.ok(afterImp - beforeImp >= 10, `emitImpactCloud must spawn radial multi-puff burst (got ${afterImp - beforeImp})`);
   assert.ok(fx.getVolStats().life[beforeImp] >= 7.5 && fx.getVolStats().life[beforeImp] <= 12.5, 'impact cloud lifetime must be 7.5-12.5s');
 
-  // Verify dust particles in rear slipstream also respond to car wake
-  fx.update(R, 0.03);
+  // Verify lingering dust particles in rear slipstream also respond to car wake
+  for (let i = 0; i < 16; i++) fx.update(R, 0.03);
   const stW = fx.getVolStats();
   let dustPulled = false;
   for (let i = beforeImp; i < stW.count; i++) {
-    if (stW.kind[i] === 3 && stW.vx[i] > 1.5) dustPulled = true;
+    if (stW.kind[i] === 3 && stW.vx[i] > 1.0) dustPulled = true;
   }
   assert.ok(dustPulled, 'dust clouds must react to car aerodynamic wake just like tire smoke');
 
@@ -213,6 +221,34 @@ function makeFx(scale = 1) {
   }
   assert.equal(fx.getVolStats().count, stCap.maxVol, 'pool must recycle gracefully at maxVol');
   console.log('PASS: 4. emitTrail, emitImpactCloud, unified dust wake, and 4096 O(1) pool recycling');
+}
+
+// 5. Inverted drag curve (high initial drag), fire drag k=3.5, and low-expansion zero-lift grass mist
+{
+  const { fx } = makeFx(1);
+  fx.setWind(0, 0);
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 2.8, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [], spills: [], debris: [] };
+  // Fresh tire puff with 10 m/s initial velocity
+  fx.emit(0, 0, 0, 10, 0, 0.20, 0xf2f4f7, 4.0, 'tire', 0, { heat: 0.5, mass: 1.0, lifeSec: 4.0 });
+  // Fire puff with 10 m/s initial velocity (k=3.5)
+  fx.emit(0, 2, 0, 10, 0, 0.20, 0xff6a1a, 0.5, 'fire', 0, { heat: 1.5, mass: 1.2, lifeSec: 0.5 });
+  // Grass soil mist: zero heat, capped expansion (rCapMul=3.5), short life
+  fx.emit(0, 4, 0, -4, 0, 0.15, 0x6b5a42, 2.0, 'dust', 0, { heat: 0.0, mass: 0.32, vyMps: 0.04, rCapMul: 3.5, lifeSec: 2.0 });
+  fx.update(R, 0.10);
+  const stEarly = fx.getVolStats();
+  // At age=0.10s, smoke dragK ~ 5.9 -> vx drops rapidly from 10 to ~5.5
+  assert.ok(stEarly.vx[0] < 6.5, `inverted drag must shed fresh smoke momentum quickly (vx=${stEarly.vx[0]})`);
+  // Fire dragK=3.5 -> exp(-0.35) ~ 0.705
+  assert.ok(stEarly.vx[1] < 7.6, `fire drag k=3.5 must shed forward velocity rapidly (vx=${stEarly.vx[1]})`);
+  for (let i = 0; i < 30; i++) fx.update(R, 0.05);
+  const stLate = fx.getVolStats();
+  // Find the grass mist particle (kind=3)
+  let grassIdx = -1;
+  for (let i = 0; i < stLate.count; i++) if (stLate.kind[i] === 3) { grassIdx = i; break; }
+  assert.ok(grassIdx >= 0, 'grass mist particle must still be alive at 1.6s');
+  assert.ok(stLate.r[grassIdx] <= 0.15 * 1.05 * 3.5 + 0.02, `grass mist radius must stay capped (${stLate.r[grassIdx]})`);
+  assert.ok(stLate.y[grassIdx] < 0.8, `zero-heat grass mist must stay low to ground (y=${stLate.y[grassIdx]})`);
+  console.log('PASS: 5. Inverted drag curve, fire drag k=3.5, and low-expansion grass soil mist');
 }
 
 console.log('smoke-physics-test: all assertions passed');

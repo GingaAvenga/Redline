@@ -6,7 +6,7 @@ import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 4096, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 260, MAX_RINGS = 16;
+  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 4096, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 520, MAX_RINGS = 16;
   let wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
@@ -107,6 +107,7 @@ export function createFxSystem(scene, view) {
     body: getDebrisGeometry('body'),
     carbon: getDebrisGeometry('carbon'),
     rubber: getDebrisGeometry('rubber'),
+    grass: getDebrisGeometry('grass'),
   };
   const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
   const glowGeo = new THREE.PlaneGeometry(1.8, 1.8);
@@ -452,7 +453,7 @@ export function createFxSystem(scene, view) {
   // Fixed-size zero-GC SoA pool for physically advected volumetric smoke/fire
   const vpX = new Float32Array(MAX_VOL), vpY = new Float32Array(MAX_VOL), vpZ = new Float32Array(MAX_VOL), vpGroundY = new Float32Array(MAX_VOL);
   const vpVx = new Float32Array(MAX_VOL), vpVy = new Float32Array(MAX_VOL), vpVz = new Float32Array(MAX_VOL);
-  const vpR0 = new Float32Array(MAX_VOL), vpR = new Float32Array(MAX_VOL), vpMass = new Float32Array(MAX_VOL), vpHeat = new Float32Array(MAX_VOL);
+  const vpR0 = new Float32Array(MAX_VOL), vpR = new Float32Array(MAX_VOL), vpRCap = new Float32Array(MAX_VOL), vpMass = new Float32Array(MAX_VOL), vpHeat = new Float32Array(MAX_VOL);
   const vpAge = new Float32Array(MAX_VOL), vpLife = new Float32Array(MAX_VOL), vpDilute = new Float32Array(MAX_VOL), vpSeed = new Float32Array(MAX_VOL);
   const vpCR = new Float32Array(MAX_VOL), vpCG = new Float32Array(MAX_VOL), vpCB = new Float32Array(MAX_VOL), vpGlow = new Float32Array(MAX_VOL);
   const vpKind = new Uint8Array(MAX_VOL);
@@ -494,7 +495,7 @@ export function createFxSystem(scene, view) {
   }), 'redline-fx-debris-v1');
   const debrisPools = {};
   for (const dk of Object.keys(debrisGeos)) {
-    const mat = dk === 'rubber' ? debrisMatRubber : (dk === 'carbon' || dk === 'wishbone') ? debrisMatCarbon : debrisMatBody;
+    const mat = (dk === 'rubber' || dk === 'grass') ? debrisMatRubber : (dk === 'carbon' || dk === 'wishbone') ? debrisMatCarbon : debrisMatBody;
     debrisPools[dk] = makeInstPool(debrisGeos[dk] || debrisGeo, mat, MAX_DEBRIS, { hasAlpha: true, hasColor: true, castShadow: true });
   }
   const spillGeo = new THREE.PlaneGeometry(2, 2);
@@ -670,9 +671,10 @@ export function createFxSystem(scene, view) {
     const initVy = opts && Number.isFinite(opts.vyMps) ? opts.vyMps * scale : (0.25 + heat * 0.60) * scale;
     const lifeSec = opts && Number.isFinite(opts.lifeSec) ? opts.lifeSec : Math.max(0.15, life * VOL_LIFE_MUL[k]);
     const r0 = Math.max(0.018, sz);
+    const rCapMul = opts && Number.isFinite(opts.rCapMul) ? opts.rCapMul : VOL_R_CAP[k];
     vpX[idx] = w.x; vpY[idx] = w.y + r0 * 0.45; vpZ[idx] = w.z; vpGroundY[idx] = w.y;
     vpVx[idx] = vx * scale; vpVy[idx] = initVy; vpVz[idx] = vy * scale;
-    vpR0[idx] = r0; vpR[idx] = r0; vpMass[idx] = mass; vpHeat[idx] = heat;
+    vpR0[idx] = r0; vpR[idx] = r0; vpRCap[idx] = r0 * rCapMul; vpMass[idx] = mass; vpHeat[idx] = heat;
     vpAge[idx] = 0; vpLife[idx] = Math.max(0.2, lifeSec); vpDilute[idx] = 0;
     vpSeed[idx] = ((++volSeq * 0.61803398875) % 1) * 64;
     vpKind[idx] = k;
@@ -756,17 +758,18 @@ export function createFxSystem(scene, view) {
     const scale = view.getScale();
     if (debris.length >= MAX_DEBRIS) debris.shift();
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'wheel' ? 0.16 : 0.14));
+    const sz = Math.max(0.025, carW * scale * (kind === 'rubber' ? 0.08 : kind === 'grass' ? 0.28 : kind === 'wheel' ? 0.16 : 0.14));
     const dk = debrisPools[kind] ? kind : 'carbon';
     _col.set(col);
     const spin = opts?.spin || 14;
+    const drag = opts && Number.isFinite(opts.drag) ? opts.drag : (dk === 'grass' ? 1.5 : 0);
     debris.push({
       kind: dk,
       x: w.x, y: w.y + 0.16, z: w.z, groundY: w.y + sz * 0.25,
       rotX: 0, rotY: 0, rotZ: 0, sz,
       vx: vx * scale, vy: opts?.vy ?? (1.8 + Math.random() * 2.8), vz: vz * scale,
       rx: (Math.random() - 0.5) * spin, ry: (Math.random() - 0.5) * spin, rz: (Math.random() - 0.5) * spin,
-      t: 0, moving: true, sweeps: 0, fade: 1,
+      drag, t: 0, moving: true, sweeps: 0, fade: 1,
       r: _col.r, g: _col.g, b: _col.b,
     });
   }
@@ -839,7 +842,7 @@ export function createFxSystem(scene, view) {
           const vWy = (c?.vy || 0) + (c?.omega || 0) * (wx - wq.x);
           const sideSign = i === 0 ? 1 : -1;
           const r0 = Math.max(0.11, carW * 0.095);
-          emit(wx, wy, e.s, vWx * 0.34 - sinA * sideSign * 0.6, vWy * 0.34 + cosA * sideSign * 0.6, r0, 0xf2f4f7, 0.72, 'tire', 0, { heat: 0.92, mass: 1.05 });
+          emit(wx, wy, e.s, vWx * 0.09 - sinA * sideSign * 0.6, vWy * 0.09 + cosA * sideSign * 0.6, r0, 0xf2f4f7, 0.72, 'tire', 0, { heat: 0.92, mass: 1.05 });
         }
       } else if (e.type === 'rub') {
         const q = Number.isFinite(e.px) && Number.isFinite(e.py) ? { x: e.px, y: e.py } : pose(G, e.s, e.d);
@@ -914,7 +917,7 @@ export function createFxSystem(scene, view) {
           emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'wreck');
         }
       } else if (e.type === 'spill' || e.type === 'spillKick') {
-        const col = e.kind === 'gravel' ? 0xc8b28e : e.kind === 'grass_clippings' ? 0x5d8232 : e.kind === 'dark_mud' ? 0x3b2c1d : 0x7d6245;
+        const col = e.kind === 'gravel' ? 0xc8b28e : e.kind === 'grass_clippings' ? 0x6b5a42 : e.kind === 'dark_mud' ? 0x3b2c1d : 0x7d6245;
         const hexCol = e.kind === 'gravel' ? '#b8a484' : e.kind === 'grass_clippings' ? '#4f7628' : e.kind === 'dark_mud' ? '#2f2216' : '#6b533b';
         const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
         const wy = Number.isFinite(e.wy) ? e.wy : pose(G, e.s, e.d).y;
@@ -1146,6 +1149,11 @@ export function createFxSystem(scene, view) {
       for (let i = debris.length - 1; i >= 0; i--) {
         const d = debris[i];
         if (d.moving || d.t < 0.85) {
+          if (d.drag > 0) {
+            const dd = Math.exp(-d.drag * dt);
+            d.vx *= dd;
+            d.vz *= dd;
+          }
           d.vy -= 12 * dt;
           d.x += d.vx * dt;
           d.y = Math.max(d.groundY, d.y + d.vy * dt);
@@ -1323,7 +1331,7 @@ export function createFxSystem(scene, view) {
             const last = volActive;
             vpX[i] = vpX[last]; vpY[i] = vpY[last]; vpZ[i] = vpZ[last]; vpGroundY[i] = vpGroundY[last];
             vpVx[i] = vpVx[last]; vpVy[i] = vpVy[last]; vpVz[i] = vpVz[last];
-            vpR0[i] = vpR0[last]; vpR[i] = vpR[last]; vpMass[i] = vpMass[last]; vpHeat[i] = vpHeat[last];
+            vpR0[i] = vpR0[last]; vpR[i] = vpR[last]; vpRCap[i] = vpRCap[last]; vpMass[i] = vpMass[last]; vpHeat[i] = vpHeat[last];
             vpAge[i] = vpAge[last]; vpLife[i] = vpLife[last]; vpDilute[i] = vpDilute[last]; vpSeed[i] = vpSeed[last];
             vpCR[i] = vpCR[last]; vpCG[i] = vpCG[last]; vpCB[i] = vpCB[last]; vpGlow[i] = vpGlow[last];
             vpKind[i] = vpKind[last];
@@ -1349,14 +1357,15 @@ export function createFxSystem(scene, view) {
         const airX = windWx + turbX;
         const airZ = windWz + turbZ;
 
-        // Exponential aerodynamic drag pulling puff velocity toward ambient air (heavier initial drag on dust)
-        const dragK = k === 2 ? 0.9 : k === 3 ? (3.2 + 1.8 * ageNorm) : (2.1 + 2.0 * ageNorm);
+        // Exponential aerodynamic drag pulling puff velocity toward ambient air (high at spawn, decays with age)
+        const dragK = k === 2 ? 3.5 : k === 3 ? (2.8 + 5.5 * Math.exp(-3.0 * ageSec)) : (2.2 + 5.0 * Math.exp(-3.0 * ageSec));
         const dragBlend = 1 - Math.exp(-dragK * dt);
         vx += (airX - vx) * dragBlend;
         vz += (airZ - vz) * dragBlend;
 
-        // Thermal buoyancy + gentle vertical billow: clouds rise and roll as they widen
-        const targetVy = vpHeat[i] * 2.05 * scale * Math.exp(-ageNorm * 0.95) + (k === 3 ? 0.22 * scale * Math.exp(-ageNorm * 1.1) : 0) + turbY;
+        // Thermal buoyancy + gentle vertical billow: clouds rise and roll as they widen (zero-heat soil mist stays low)
+        const dustLift = (k === 3 && vpHeat[i] > 0.01) ? 0.22 * scale * Math.exp(-ageNorm * 1.1) : 0;
+        const targetVy = vpHeat[i] * 2.05 * scale * Math.exp(-ageNorm * 0.95) + dustLift + turbY;
         vy += (targetVy - vy) * (1 - Math.exp(-2.6 * dt));
 
         // Car aerodynamic wake interaction: bow wave, slipstream suction, and counter-rotating trailing vortices
@@ -1390,7 +1399,8 @@ export function createFxSystem(scene, view) {
               const fAlong = 1 - Math.abs(along + hL * 2.2) / (hL * 3.0);
               const fLat = 1 - absAcross / (hW * 2.2);
               const slip = Math.max(0, fAlong) * fLat * wGain;
-              const pullFwd = slip * wc.speedW * 0.65;
+              const wakeAgeFade = Math.min(1, Math.max(0, (ageSec - 0.25) / 0.35));
+              const pullFwd = slip * wc.speedW * 0.20 * wakeAgeFade;
               const pullIn = -Math.sign(across || 1) * Math.min(1, absAcross / Math.max(1e-4, hW)) * slip * wc.speedW * 0.32;
               vx += (wc.fx * pullFwd + wc.rx * pullIn) * dt * 4.2;
               vz += (wc.fz * pullFwd + wc.rz * pullIn) * dt * 4.2;
@@ -1427,7 +1437,7 @@ export function createFxSystem(scene, view) {
           r = r0 * (ageNorm < 0.38 ? 0.75 + ageNorm * 0.9 : 1.1 - (ageNorm - 0.38) * 0.75);
         } else {
           const entrain = (1.35 + 0.34 * Math.min(20, relSpd) + 0.20 * windMps + wakeShear / Math.max(1e-4, scale) * 0.14);
-          const rCap = r0 * VOL_R_CAP[k];
+          const rCap = vpRCap[i];
           r = Math.min(rCap, r + (entrain * r0 * dt) / (1 + 0.22 * Math.max(0, r / r0 - 1)));
           vpDilute[i] = Math.min(1, vpDilute[i] + (0.022 + 0.006 * windMps) * (0.25 + 0.75 * ageNorm) * dt);
         }

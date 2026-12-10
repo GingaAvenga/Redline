@@ -1541,6 +1541,20 @@ export function buildDebrisGeometry(kind = 'carbon') {
     geo.computeVertexNormals();
   } else if (k === 'rubber') {
     geo = new THREE.SphereGeometry(0.08, 5, 4);
+  } else if (k === 'grass') {
+    // Chunky shredded turf/blade shard visible from both low orbit and 3D views
+    const pos = new Float32Array([
+      -0.42, 0.0, -0.14,   0.48, 0.04, -0.05,   0.34, 0.0, 0.15,   -0.36, 0.02, 0.12,
+      -0.04, 0.14, 0.0,
+    ]);
+    const idx = [
+      0, 1, 2,  0, 2, 3,
+      0, 1, 4,  1, 2, 4,  2, 3, 4,  3, 0, 4,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
   } else {
     // 'carbon' splinter (default)
     const pos = new Float32Array([

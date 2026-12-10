@@ -219,9 +219,15 @@ export function makeView(cv) {
   let camMode = 'iso';
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
-    if (qCam === 'ground') camMode = 'ground';
+    if (qCam === 'ground' || qCam === 'orbit') camMode = 'ground';
     else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
+  const ORBIT_DEF_PITCH = 0.26, ORBIT_MIN_PITCH = 0.06, ORBIT_MAX_PITCH = 1.35;
+  const ORBIT_DEF_DIST = 2.5, ORBIT_MIN_DIST = 1.2, ORBIT_MAX_DIST = 7.5;
+  let orbitYaw = 0, targetOrbitYaw = 0;
+  let orbitPitch = ORBIT_DEF_PITCH, targetOrbitPitch = ORBIT_DEF_PITCH;
+  let orbitDist = ORBIT_DEF_DIST, targetOrbitDist = ORBIT_DEF_DIST;
+  let orbitInit = false, orbitIdleT = 99;
   let activeCamera = camMode === 'ground' ? perspCamera : camera;
   let shadowExtent = 0;
   let camPitch = ELEVATION, targetPitch = ELEVATION;
@@ -447,7 +453,11 @@ export function makeView(cv) {
   function resetAngle() {
     targetPitch = ELEVATION;
     targetYaw = camYaw + shortestAngleDelta(camYaw, AZIMUTH);
-    if (calm) { camPitch = targetPitch; camYaw = targetYaw; syncCamOffset(); }
+    targetOrbitPitch = ORBIT_DEF_PITCH;
+    targetOrbitDist = ORBIT_DEF_DIST;
+    orbitIdleT = 99;
+    orbitInit = false;
+    if (calm) { camPitch = targetPitch; camYaw = targetYaw; orbitPitch = targetOrbitPitch; orbitDist = targetOrbitDist; syncCamOffset(); }
   }
 
   function resetCam() {
@@ -479,6 +489,11 @@ export function makeView(cv) {
   }
 
   function zoomBy(f) {
+    if (camMode === 'ground') {
+      targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
+      if (calm) orbitDist = targetOrbitDist;
+      return;
+    }
     manualZoom = true;
     targetZoom = clampZoom(targetZoom * f);
     if (calm) {
@@ -495,8 +510,13 @@ export function makeView(cv) {
 
   cv.addEventListener('wheel', e => {
     e.preventDefault();
-    const prevTgt = targetZoom;
     const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    if (camMode === 'ground') {
+      targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
+      if (calm) orbitDist = targetOrbitDist;
+      return;
+    }
+    const prevTgt = targetZoom;
     manualZoom = true;
     targetZoom = clampZoom(targetZoom * f);
     if (!cam.follow && targetZoom > 1.01 && prevTgt > 0) {
@@ -514,6 +534,13 @@ export function makeView(cv) {
   cv.addEventListener('contextmenu', e => e.preventDefault());
 
   cv.addEventListener('pointerdown', e => {
+    if (camMode === 'ground' && (e.button === 0 || e.button === 1 || e.button === 2)) {
+      e.preventDefault();
+      orbitIdleT = 0;
+      drag = { kind: 'ground-orbit', x: e.clientX, y: e.clientY, pitch: targetOrbitPitch, yaw: targetOrbitYaw, pointerId: e.pointerId };
+      cv.setPointerCapture(e.pointerId);
+      return;
+    }
     if ((e.button === 2 || e.button === 1) && camMode === 'iso') {
       e.preventDefault();
       drag = { kind: 'orbit', x: e.clientX, y: e.clientY, pitch: targetPitch, yaw: targetYaw, pointerId: e.pointerId };
@@ -550,6 +577,15 @@ export function makeView(cv) {
 
   cv.addEventListener('pointermove', e => {
     if (!drag) return;
+    if (drag.kind === 'ground-orbit') {
+      const pitchRadPerPx = (ORBIT_MAX_PITCH - ORBIT_MIN_PITCH) / Math.max(180, H * 0.5);
+      const yawRadPerPx = (Math.PI * 1.6) / Math.max(320, W * 0.75);
+      targetOrbitPitch = Math.max(ORBIT_MIN_PITCH, Math.min(ORBIT_MAX_PITCH, drag.pitch + (e.clientY - drag.y) * pitchRadPerPx));
+      targetOrbitYaw = drag.yaw + (e.clientX - drag.x) * yawRadPerPx;
+      orbitIdleT = 0;
+      if (calm) { orbitPitch = targetOrbitPitch; orbitYaw = targetOrbitYaw; }
+      return;
+    }
     if (drag.kind === 'orbit') {
       const pitchRadPerPx = (ISO_MAX_PITCH - ISO_MIN_PITCH) / Math.max(180, H * 0.45);
       const yawRadPerPx = (Math.PI * 1.5) / Math.max(320, W * 0.75);
@@ -848,24 +884,41 @@ export function makeView(cv) {
       const gTgt = tgt || (R && R.cars[0]);
       const gwq = gTgt ? carWorldPoseInto(gTgt, _wqOut) : pose(G, 0, 0);
       const gw = toWorldInto(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0, _wOut);
-      const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
-      const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
-      const sideX = -dirZ, sideZ = dirX;
-      const distBack = Math.max(carL * 2.2, 8.5 * scale);
-      const camH = Math.max(carL * 0.56, 2.0 * scale);
-      perspCamera.position.set(
-        gw.x - dirX * distBack + sideX * distBack * 0.16,
-        gw.y + camH,
-        gw.z - dirZ * distBack + sideZ * distBack * 0.16
-      );
+      const carAng = lookDirInit ? Math.atan2(lookDirZ, lookDirX) : gwq.a;
+      const behindYaw = carAng + Math.PI;
+      if (!orbitInit) {
+        orbitYaw = targetOrbitYaw = behindYaw;
+        orbitInit = true;
+      }
+      const isOrbitDragging = drag && drag.kind === 'ground-orbit';
+      if (!isOrbitDragging) {
+        orbitIdleT += dt;
+        const spd = gTgt?.v || 0;
+        if (orbitIdleT > 1.8 && spd > 2) {
+          const dYaw = Math.atan2(Math.sin(behindYaw - targetOrbitYaw), Math.cos(behindYaw - targetOrbitYaw));
+          const recRate = Math.min(3.5, 0.8 + spd * 0.04);
+          targetOrbitYaw += dYaw * (1 - Math.exp(-recRate * dt));
+        }
+      }
+      const damp = calm ? 1 : (1 - Math.exp(-10 * dt));
+      const yawErr = Math.atan2(Math.sin(targetOrbitYaw - orbitYaw), Math.cos(targetOrbitYaw - orbitYaw));
+      orbitYaw += yawErr * damp;
+      orbitPitch += (targetOrbitPitch - orbitPitch) * damp;
+      orbitDist += (targetOrbitDist - orbitDist) * damp;
+      const distW = Math.max(carL * orbitDist, 4.0 * scale);
+      const cosP = Math.cos(orbitPitch), sinP = Math.sin(orbitPitch);
+      const ox = Math.cos(orbitYaw) * cosP * distW;
+      const oz = Math.sin(orbitYaw) * cosP * distW;
+      const oy = Math.max(0.45 * scale, sinP * distW + carL * 0.14);
+      perspCamera.position.set(gw.x + ox, gw.y + oy, gw.z + oz);
       if (shake > 0) {
-        const gAmp = shake * 0.011 * distBack * 0.5;
+        const gAmp = shake * 0.011 * distW * 0.5;
         perspCamera.position.x += (Math.random() - 0.5) * gAmp;
         perspCamera.position.y += (Math.random() - 0.5) * gAmp;
         perspCamera.position.z += (Math.random() - 0.5) * gAmp;
       }
-      perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
-      updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);
+      perspCamera.lookAt(gw.x, gw.y + carL * 0.16, gw.z);
+      updateDynamicShadows(gw.x, gw.z, 36, 36);
     } else {
       scene.fog = null;
       activeCamera = camera;
@@ -1123,17 +1176,17 @@ export function makeView(cv) {
               const vLatW = vWx * tLatX + vWy * tLatY;
               const slipInt = Math.min(1, slipP / Math.max(1, mass * 32));
               const sideSign = i % 2 === 0 ? 1 : -1;
-              let ejVx = vWx * 0.34, ejVy = vWy * 0.34;
+              let ejVx = vWx * 0.08, ejVy = vWy * 0.08;
               if (spinningW) {
                 const jet = 5.0 + 9.0 * slipInt;
-                ejVx = vWx * 0.30 - tCos * jet;
-                ejVy = vWy * 0.30 - tSin * jet;
+                ejVx = vWx * 0.06 - tCos * jet;
+                ejVy = vWy * 0.06 - tSin * jet;
               } else if (lockedW) {
-                ejVx = vWx * 0.35 + tLatX * sideSign * 0.55;
-                ejVy = vWy * 0.35 + tLatY * sideSign * 0.55;
+                ejVx = vWx * 0.09 + tLatX * sideSign * 0.55;
+                ejVy = vWy * 0.09 + tLatY * sideSign * 0.55;
               } else {
-                ejVx = vWx * 0.35 - tLatX * vLatW * 0.45;
-                ejVy = vWy * 0.35 - tLatY * vLatW * 0.45;
+                ejVx = vWx * 0.09 - tLatX * vLatW * 0.45;
+                ejVy = vWy * 0.09 - tLatY * vLatW * 0.45;
               }
               const r0M = Math.max(0.09, carW * 0.082) * (0.85 + 0.28 * Math.min(1.5, fzN));
               const heat = lockedW ? 0.92 : spinningW ? 0.82 : Math.min(0.95, 0.38 + slipInt * 0.55);
@@ -1147,38 +1200,46 @@ export function makeView(cv) {
             if (!fx.mark && fx.smokeRate <= 0 && !hasSurfFx) continue;
             if (ws === 'gravel') {
               const rDust = Math.max(0.11, carW * 0.11);
-              const bSpd = Math.min(5.5, c.v * 0.14);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0xc8b28e, 8.2, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 8.2 });
+              const bSpd = Math.min(18, c.v * 0.16);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.06, -sinA * bSpd + vWy * 0.06, rDust, 0xc8b28e, 8.2, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 8.2 });
               if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
             } else if (ws === 'grass') {
-              // Carving through grass: continuous wispy dirt/grass cloud + flying tuft/clod debris
+              // Carving through grass: faint low earthy soil mist + shredded ballistic turf/clod shards
               const wearG = c.wheelGrassWear?.[i] || 0;
               const slipG = Math.min(1, slipAng * 3);
               const kick = 0.34 + 0.5 * Math.min(1, wearG) + 0.4 * slipG + (c.wheelSpin?.[i] ? 0.35 : 0) + (lockedW ? 0.25 : 0);
               const torn = wearG >= 0.45;
-              const backSpd = Math.min(6.5, c.v * 0.14 + slipG * 4);
-              const pVx = -cosA * backSpd + vWx * 0.20;
-              const pVy = -sinA * backSpd + vWy * 0.20;
-              const rDust = Math.max(0.10, carW * (torn ? 0.115 : 0.095));
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), pVx, pVy, rDust, torn ? 0x4a3826 : 0x627c38, 6.8 + slipG * 3.0, 'dust', 0, { heat: 0.10, mass: 0.80, lifeSec: 6.8 + slipG * 3.0 });
-              if (Math.random() < Math.min(0.95, kick)) {
-                const nTuft = kick > 0.85 ? 3 : kick > 0.6 ? 2 : 1;
+              const backSpd = Math.min(18, c.v * 0.16 + slipG * 4);
+              const pVx = -cosA * backSpd + vWx * 0.06;
+              const pVy = -sinA * backSpd + vWy * 0.06;
+              const rDust = Math.max(0.08, carW * (torn ? 0.09 : 0.075));
+              const lifeG = 1.5 + slipG * 1.0;
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.42, rDust * 3.2), pVx, pVy, rDust, torn ? 0x4a3826 : 0x6b5a42, lifeG, 'dust', 0, { heat: 0.0, mass: 0.32, vyMps: 0.04, rCapMul: 3.5, lifeSec: lifeG });
+              if (Math.random() < Math.min(0.98, kick * 1.25)) {
+                const nTuft = kick > 0.75 ? 6 : kick > 0.45 ? 4 : 2;
+                const grassCols = torn
+                  ? ['#3d2a18', '#543c24', '#3e621c', '#4c7a24']
+                  : ['#4c7a24', '#638c2d', '#3e621c', '#543c24'];
                 for (let k = 0; k < nTuft; k++) {
-                  if (Math.random() < 0.55) {
-                    const clod = Math.random() < (torn ? 0.65 : 0.2);
-                    fxSys.spawnDebris(wx, wy, c.s, pVx * 1.4 + (Math.random() - 0.5) * carW * 0.5, pVy * 1.4 + (Math.random() - 0.5) * carW * 0.5, 'rubber', clod ? '#2a1c11' : '#4a7524', carW * 0.34);
+                  if (Math.random() < 0.9) {
+                    const rearKick = 3.0 + Math.random() * 5.0 + slipG * 2.0;
+                    const gVx = vWx * 0.08 - cosA * rearKick + (Math.random() - 0.5) * carW * 1.2;
+                    const gVy = vWy * 0.08 - sinA * rearKick + (Math.random() - 0.5) * carW * 1.2;
+                    const col = grassCols[(Math.random() * grassCols.length) | 0];
+                    fxSys.spawnDebris(wx, wy, c.s, gVx, gVy, 'grass', col, carW * (0.65 + Math.random() * 0.55), { vy: 2.6 + Math.random() * 3.8, spin: 26, drag: 1.5 });
                   }
                 }
               }
             } else if (ws === 'dirt') {
               const rDust = Math.max(0.10, carW * 0.10);
-              const bSpd = Math.min(5.0, c.v * 0.13);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.22, -sinA * bSpd + vWy * 0.22, rDust, 0x826c4c, 7.8, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 7.8 });
+              const bSpd = Math.min(18, c.v * 0.15);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.06, -sinA * bSpd + vWy * 0.06, rDust, 0x826c4c, 7.8, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 7.8 });
             } else if (ws === 'asphalt' && td > 0.35 && c.v > 6) {
               const dk = c.tireDirtKind?.[i];
-              const shedCol = dk === 'dark_mud' ? 0x4a3826 : dk === 'grass_clippings' ? 0x627c38 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
+              const shedCol = dk === 'dark_mud' ? 0x4a3826 : dk === 'grass_clippings' ? 0x6b5a42 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
               const rDust = Math.max(0.08, carW * 0.08);
-              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), vWx * 0.25, vWy * 0.25, rDust, shedCol, 6.0, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 6.0 });
+              const bSpd = Math.min(14, c.v * 0.10);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), -cosA * bSpd + vWx * 0.08, -sinA * bSpd + vWy * 0.08, rDust, shedCol, 6.0, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 6.0 });
             }
           }
         } else {
@@ -1220,14 +1281,14 @@ export function makeView(cv) {
         const prevC = entry.prevCarXY;
         const c0x = prevC ? prevC.x : wq.x, c0y = prevC ? prevC.y : wq.y;
         if (c.fire > 0) {
-          const cvx = (c.vx || 0) * 0.38, cvy = (c.vy || 0) * 0.38;
+          const cvx = (c.vx || 0) * 0.14, cvy = (c.vy || 0) * 0.14;
           const rSm = carW * (0.16 + c.fire * 0.18);
           const lifeSm = 10.0 + Math.min(4.0, c.fire * 3.5);
           fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.24, rSm * 1.4), cvx, cvy, rSm, 0x20232a, lifeSm, 'wreck', Math.min(1, c.fire * 2.2), { heat: 1.20, mass: 1.15, lifeSec: lifeSm });
-          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, cvx * 0.6, cvy * 0.6, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
+          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, (c.vx || 0) * 0.08, (c.vy || 0) * 0.08, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
         } else if (!c.out && c.pitT <= 0 && (c.damage || 0) > 0.65 && c.v > 4) {
           // Heavily damaged engine/radiator smoke trail
-          const cvx = (c.vx || 0) * 0.35, cvy = (c.vy || 0) * 0.35;
+          const cvx = (c.vx || 0) * 0.12, cvy = (c.vy || 0) * 0.12;
           const rEng = carW * 0.12;
           fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 10.5, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 10.5 });
         }
@@ -1490,9 +1551,10 @@ export function makeView(cv) {
     resetAngle,
     resetCam,
     setCamMode: mode => {
-      const next = mode === 'ground' ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      const next = (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
       if (next === camMode) return;
       camMode = next;
+      if (next === 'ground') orbitInit = false;
       layout();
     },
     getCam: () => ({
