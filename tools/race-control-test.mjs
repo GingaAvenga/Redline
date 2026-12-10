@@ -80,6 +80,7 @@ function wrapA(a) {
   let restartReacts = [];
   let pacingSamples = 0, pacingBrakes = 0, pacingCoasts = 0;
   let sawWeave = false;
+  let lastTowTruck = null, deliveredEntry = null;
 
   for (let i = 0; i < 12000; i++) {
     const evs = step(R, 0.05, rng);
@@ -95,6 +96,7 @@ function wrapA(a) {
     if (R.trucks.length > 0) {
       const tr = R.trucks[0];
       if (tr.dir === -1 && tr.counterFlow) sawCounterFlowTruck = true;
+      if (tr.state === 'tow') lastTowTruck = { s: tr.s, d: tr.d, v: tr.v };
       if (tr.state === 'turnaround') {
         sawTurnaround = true;
         if (prevTruckTheta != null) {
@@ -104,6 +106,9 @@ function wrapA(a) {
       }
       prevTruckTheta = tr.theta;
     } else {
+      if (lastTowTruck && !deliveredEntry && wreck.rec === 'done') {
+        deliveredEntry = { tr: lastTowTruck, car: { s: wreck.s, d: wreck.d, v: wreck.v } };
+      }
       prevTruckTheta = null;
     }
     if (R.sc > 0 && (R.scPhase === 'PACING' || R.scPhase === 'PICKING_UP_FIELD')) {
@@ -130,6 +135,19 @@ function wrapA(a) {
   assert.ok(sawTurnaround, 'Expected tow truck to execute physical turnaround');
   assert.ok(maxTurnStep < 0.35, `Expected smooth turnaround without 180-deg snap (maxTurnStep=${maxTurnStep.toFixed(3)} rad)`);
   assert.ok(sawTruckClear, 'Expected tow truck to clear the wrecked car');
+  assert.ok(deliveredEntry, 'Expected pit-entry tow delivery to complete');
+  {
+    const pit = G.pit;
+    const sRel = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    const wallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+    const laneAbs = Math.abs(pit.laneD);
+    const trS = sRel(deliveredEntry.tr.s), carS = sRel(deliveredEntry.car.s);
+    assert.ok(trS >= pit.limitStartS + 2 && trS <= pit.limitEndS - 2, `Pit-entry truck must be inside pit wall span, got sRel=${trS.toFixed(1)}`);
+    assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `Pit-entry towed car must be inside pit wall span, got sRel=${carS.toFixed(1)}`);
+    assert.ok(deliveredEntry.tr.d * pit.side > wallAbs + 0.5 && deliveredEntry.tr.d * pit.side >= laneAbs, `Pit-entry truck must be behind pit wall and off fast lane, got d=${deliveredEntry.tr.d.toFixed(2)}`);
+    assert.ok(deliveredEntry.car.d * pit.side > wallAbs + 0.5 && deliveredEntry.car.d * pit.side >= laneAbs, `Pit-entry towed car must be behind pit wall and off fast lane, got d=${deliveredEntry.car.d.toFixed(2)}`);
+    assert.ok(deliveredEntry.tr.v < 0.8 && deliveredEntry.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredEntry.tr.v.toFixed(2)} car.v=${deliveredEntry.car.v.toFixed(2)}`);
+  }
   assert.equal(scInWhileTruckOut, false, 'SC must stay out until all recovery trucks are back in pits');
   const brakeFrac = pacingSamples > 0 ? pacingBrakes / pacingSamples : 0;
   assert.ok(brakeFrac < 0.08, `Expected string-stable coasting with minimal braking on straights (brakeFrac=${(brakeFrac * 100).toFixed(1)}%, samples=${pacingSamples})`);
@@ -159,7 +177,35 @@ function wrapA(a) {
     if (R.trucks.length > 0) fwdDir = R.trucks[0].dir;
   }
   assert.equal(fwdDir, 1, 'Expected tow truck to dispatch forward (dir=+1) for Turn 1 wreck');
-  console.log('2. Non-kart Turn 1 wreck dispatches forward tow truck (dir=+1): PASS');
+  // Recall the truck mid-dispatch and verify return state parks inside the pit bay behind the pit wall
+  for (let i = 0; i < 160; i++) step(R, 0.05, rng);
+  assert.ok(R.trucks.length > 0, 'Expected dispatched truck before recall');
+  const retId = R.trucks[0].id;
+  R.trucks[0].state = 'return';
+  R.trucks[0].hooked = false;
+  let lastRetTr = null, retDone = false;
+  for (let i = 0; i < 2000; i++) {
+    step(R, 0.05, rng);
+    const tr = R.trucks.find(t => t.id === retId);
+    if (tr) {
+      lastRetTr = { s: tr.s, d: tr.d, v: tr.v };
+    } else {
+      retDone = true;
+      break;
+    }
+  }
+  assert.ok(retDone && lastRetTr, 'Expected recalled truck to return and park inside pit bay');
+  {
+    const pit = G.pit;
+    const sRel = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    const wallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+    const laneAbs = Math.abs(pit.laneD);
+    const trS = sRel(lastRetTr.s);
+    assert.ok(trS >= pit.limitStartS + 2 && trS <= pit.limitEndS - 2, `Returned truck must be inside pit wall span, got sRel=${trS.toFixed(1)}`);
+    assert.ok(lastRetTr.d * pit.side > wallAbs + 0.5 && lastRetTr.d * pit.side >= laneAbs, `Returned truck must be behind pit wall and off fast lane, got d=${lastRetTr.d.toFixed(2)}`);
+    assert.ok(lastRetTr.v < 0.8, `Returned truck must stop in bay before despawn, got v=${lastRetTr.v.toFixed(2)}`);
+  }
+  console.log('2. Non-kart Turn 1 wreck dispatches forward (dir=+1) and return parks inside pit bay: PASS');
 }
 
 // 3. Kart crash: no SC, no tow truck, marshals wave yellow and physically pull kart behind barrier
@@ -236,6 +282,7 @@ function wrapA(a) {
   let hookDistAtAttach = Infinity;
   let workEntryV = null, workEntryDist = null, workEntryErr = null, crewWhileMoving = false;
   let winchShortened = false, prevCableLen = null;
+  let lastTowTr = null, deliveredExit = null;
   for (let i = 0; i < 7000; i++) {
     step(R, 0.05, rng);
     const tr = R.trucks.find(t => t.targetCarId === wreck.id);
@@ -254,12 +301,14 @@ function wrapA(a) {
       }
       if (tr.state === 'tow') {
         sawTow = true;
+        lastTowTr = { s: tr.s, d: tr.d, v: tr.v };
         if (prevCableLen !== null && tr.cableLen < prevCableLen - 1e-4) winchShortened = true;
         prevCableLen = tr.cableLen;
       }
     }
     if (sawTow && wreck.rec === 'done') {
       sawDelivered = true;
+      deliveredExit = { tr: lastTowTr, car: { s: wreck.s, d: wreck.d, v: wreck.v } };
       break;
     }
   }
@@ -268,7 +317,19 @@ function wrapA(a) {
   assert.ok(!crewWhileMoving, 'Crew must never exit (crewProg > 0) while truck is moving');
   assert.ok(workEntryDist <= R.L * 0.72, `Expected tight bumper distance at work entry, got ${workEntryDist?.toFixed(2)}m`);
   assert.ok(workEntryErr <= 0.28, `Expected aligned rear heading at work entry, got ${workEntryErr?.toFixed(3)}rad`);
-  assert.ok(sawTow && sawDelivered, 'Expected tow truck to tow and deliver wall-pinned car to pits');
+  assert.ok(sawTow && sawDelivered && deliveredExit?.tr, 'Expected tow truck to tow and deliver wall-pinned car to pits');
+  {
+    const pit = G.pit;
+    const sRel = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+    const wallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+    const laneAbs = Math.abs(pit.laneD);
+    const trS = sRel(deliveredExit.tr.s), carS = sRel(deliveredExit.car.s);
+    assert.ok(trS >= pit.limitStartS + 2 && trS <= pit.limitEndS - 2, `Pit-exit truck must be well past green line behind pit wall, got sRel=${trS.toFixed(1)} (limitEndS=${pit.limitEndS.toFixed(1)})`);
+    assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `Pit-exit towed car must be well past green line behind pit wall, got sRel=${carS.toFixed(1)} (limitEndS=${pit.limitEndS.toFixed(1)})`);
+    assert.ok(deliveredExit.tr.d * pit.side > wallAbs + 0.5 && deliveredExit.tr.d * pit.side >= laneAbs, `Pit-exit truck must be behind pit wall and off fast lane, got d=${deliveredExit.tr.d.toFixed(2)}`);
+    assert.ok(deliveredExit.car.d * pit.side > wallAbs + 0.5 && deliveredExit.car.d * pit.side >= laneAbs, `Pit-exit towed car must be behind pit wall and off fast lane, got d=${deliveredExit.car.d.toFixed(2)}`);
+    assert.ok(deliveredExit.tr.v < 0.8 && deliveredExit.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredExit.tr.v.toFixed(2)} car.v=${deliveredExit.car.v.toFixed(2)}`);
+  }
   console.log(`4. Phase 1 wall-pinned recovery (workEntry rDist=${workEntryDist.toFixed(2)}m, hErr=${workEntryErr.toFixed(3)}rad, v=${workEntryV.toFixed(2)}, winch=${winchShortened}): PASS`);
 }
 
