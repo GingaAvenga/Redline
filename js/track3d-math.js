@@ -537,7 +537,7 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
 export const ISO_DEFAULT_YAW_DEG = 28;
 export const ISO_DEFAULT_YAW = (ISO_DEFAULT_YAW_DEG * Math.PI) / 180;
 export const ISO_DEFAULT_PITCH_DEG = 52;
-export const ISO_MIN_PITCH_DEG = 20;
+export const ISO_MIN_PITCH_DEG = 0;
 export const ISO_MAX_PITCH_DEG = 80;
 export const ISO_DEFAULT_PITCH = (ISO_DEFAULT_PITCH_DEG * Math.PI) / 180;
 export const ISO_MIN_PITCH = (ISO_MIN_PITCH_DEG * Math.PI) / 180;
@@ -564,7 +564,7 @@ export function computeIsoCamOffset(azimuth, pitch, dist, out = { x: 0, y: 0, z:
 
 export function screenToGroundIso(dxPx, dyPx, worldPerPx, azimuth, pitch) {
   const cosA = Math.cos(azimuth), sinA = Math.sin(azimuth);
-  const sinE = Math.sin(clampIsoPitch(pitch));
+  const sinE = Math.max(0.15, Math.sin(clampIsoPitch(pitch)));
   const rx = cosA, rz = -sinA;
   const fx = -sinA / sinE, fz = -cosA / sinE;
   return {

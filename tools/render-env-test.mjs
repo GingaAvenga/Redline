@@ -468,8 +468,11 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   const az = ISO_DEFAULT_YAW;
   const dist = 175;
   assert.equal(clampIsoPitch(NaN), ISO_DEFAULT_PITCH, 'non-finite pitch must fall back to default 52 deg');
-  assert.equal(clampIsoPitch(0), ISO_MIN_PITCH, 'pitch below 20 deg must clamp to min');
+  assert.equal(clampIsoPitch(-0.2), ISO_MIN_PITCH, 'pitch below 0 deg must clamp to min');
+  assert.equal(clampIsoPitch(0), 0, 'pitch at 0 deg must be allowed');
   assert.equal(clampIsoPitch(Math.PI / 2), ISO_MAX_PITCH, 'pitch above 80 deg must clamp to max');
+  const flatPan = screenToGroundIso(10, 10, 0.5, az, 0);
+  assert.ok(Number.isFinite(flatPan.wx) && Number.isFinite(flatPan.wz), 'screenToGroundIso must stay finite at 0 deg pitch');
 
   const d1 = shortestAngleDelta((350 * Math.PI) / 180, az);
   assert.ok(Math.abs((d1 * 180) / Math.PI - 38) < 1e-6, 'shortestAngleDelta 350->28 must be +38 deg');

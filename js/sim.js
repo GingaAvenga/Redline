@@ -689,8 +689,8 @@ function stepCar(R, c, pace, act, h, rng, ev) {
           const fzScale = c.fz ? clamp((c.fz[i] || fzNom) / Math.max(1, fzNom), 0.25, 2.0) : 1.0;
           const weightScale = massScale * (0.5 + 0.5 * fzScale);
           // Light roll flattens; sideways slide, wheelspin, or lockup tears deep ruts on the first pass
-          const slipMult = 1.0 + Math.min(6.0, slipAngle * 8.0) + (c.wheelSpin?.[i] ? 2.4 : 0) + (c.wheelLock?.[i] ? 2.2 : 0);
-          const tearDelta = clamp(h * (1.0 + vW * 0.06) * 1.2 * slipMult * weightScale, 0, 0.95);
+          const slipMult = 1.0 + Math.min(5.5, slipAngle * 7.5) + (c.wheelSpin?.[i] ? 1.8 : 0) + (c.wheelLock?.[i] ? 1.6 : 0);
+          const tearDelta = clamp(h * (1.0 + vW * 0.06) * 0.86 * slipMult * weightScale, 0, 0.95);
           wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.52, R.W * 0.32));
         }
         c.wheelGrassWear[i] = wearNow;

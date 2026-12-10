@@ -759,7 +759,8 @@ export function makeView(cv) {
         const visHalfH = baseHalfH / Math.max(1, curZ);
         const visHalfW = visHalfH * aspect;
         const maxDx = visHalfW * 1.25;
-        const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(camPitch));
+        const sinPitch = camMode === 'top' ? 1 : Math.max(0.15, Math.sin(camPitch));
+        const maxDz = visHalfH * (1.25 / sinPitch);
         // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
         _keptX[0] = w.x; _keptZ[0] = w.z;
         let keptN = 1;
@@ -782,12 +783,12 @@ export function makeView(cv) {
           if (!manualZoom) {
             const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
             const spanX = (maxX - minX) + margin;
-            const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(camPitch));
+            const spanZ = ((maxZ - minZ) + margin) / sinPitch;
             const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
             const nextZ = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
             const fHalfH = baseHalfH / nextZ, fHalfW = fHalfH * aspect;
             // Only shift focal point to midpoint if every kept car stays inside the central viewport
-            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / (camMode === 'top' ? 1 : Math.sin(camPitch))) {
+            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / sinPitch) {
               wantX = midX + lookDirX * aheadM * 0.45 * scale;
               wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
               targetZoom = nextZ;
