@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { TIER, getPartSpec } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { newRace, grid, applySlotImpulseDamage } from '../js/sim.js';
+import { newRace, grid, step, applySlotImpulseDamage } from '../js/sim.js';
+import { pose } from '../js/geometry.js';
 import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
 import { stepVehicle } from '../js/physics.js';
 import { computeImpactShake } from '../js/track3d-math.js';
@@ -224,6 +225,80 @@ test('10. Open-wheel tread-velocity tire clip vaults trailing car and slows both
   assert.ok(trail.pitchRate > 0.4, `trailing car must pitch up (pitchRate=${trail.pitchRate})`);
   assert.ok(lead.vz < 0, `leading car must receive equal-and-opposite downward impulse (vz=${lead.vz})`);
   assert.ok(trail.wheelOmega[0] < trailOm0 && lead.wheelOmega[3] < leadOm0, 'both colliding wheels must decelerate from tread shear');
+});
+
+test('11. Pit entry/exit cars collide with on-track traffic while lane/box cars stay isolated', () => {
+  const place = (R, car, sRel, d, v, pitState) => {
+    const G = R.G;
+    const s = ((sRel % G.L) + G.L) % G.L;
+    const ps = pose(G, s, d);
+    car.s = s; car.p = 1 + s / G.L; car.d = d; car.v = v;
+    car.x = ps.x; car.y = ps.y; car.theta = ps.a;
+    car.vx = Math.cos(ps.a) * v; car.vy = Math.sin(ps.a) * v; car.omega = 0;
+    car.pitState = pitState;
+    car._syncP = car.p; car._syncD = car.d; car._syncV = car.v;
+  };
+
+  // Case A: pitState === 'entry' overlaps on-track car near pit entry
+  {
+    const rng = makeRng(101);
+    const R = makeRace('gp', 'silverstone', 1, 101);
+    const sEntry = (R.G.pit.entryStartS + R.G.pit.limitStartS) * 0.5;
+    const [trackCar, pitCar] = R.cars;
+    place(R, trackCar, sEntry, 0, 55, 'none');
+    place(R, pitCar, sEntry + 1.5, 0.4, 25, 'entry');
+    pitCar.stops = 1;
+    const ev = step(R, 0.01, rng);
+    const hitEv = ev.some(e => e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub' || e.type === 'interlock');
+    assert.ok(hitEv, 'pit-entry car must collide with on-track car');
+    assert.ok(Math.hypot(trackCar.vx, trackCar.vy) < 54, 'on-track car must receive collision impulse');
+    assert.ok(Math.hypot(pitCar.vx, pitCar.vy) > 26, 'pit-entry car must receive collision impulse');
+  }
+
+  // Case B: pitState === 'exit' overlaps on-track car near pit exit
+  {
+    const rng = makeRng(102);
+    const R = makeRace('gp', 'silverstone', 1, 102);
+    const sExit = (R.G.pit.limitEndS + R.G.pit.exitEndS) * 0.5;
+    const [trackCar, exitCar] = R.cars;
+    place(R, trackCar, sExit, 0, 55, 'none');
+    place(R, exitCar, sExit + 1.5, 0.4, 20, 'exit');
+    const ev = step(R, 0.01, rng);
+    const hitEv = ev.some(e => e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub' || e.type === 'interlock');
+    assert.ok(hitEv, 'pit-exit car must collide with on-track car');
+    assert.ok(Math.hypot(exitCar.vx, exitCar.vy) > 21, 'pit-exit car must receive collision impulse');
+  }
+
+  // Case C: pitState === 'entry' spun by impact cleanly exits pitState to 'none'
+  {
+    const rng = makeRng(103);
+    const R = makeRace('gp', 'silverstone', 1, 103);
+    const sEntry = (R.G.pit.entryStartS + R.G.pit.limitStartS) * 0.5;
+    const [trackCar, pitCar] = R.cars;
+    place(R, trackCar, sEntry, 0, 65, 'none');
+    place(R, pitCar, sEntry + 1.4, 0.6, 20, 'entry');
+    pitCar.omega = 5.0;
+    pitCar.stops = 1;
+    step(R, 0.01, rng);
+    assert.equal(pitCar.pitState, 'none', 'spun pit-entry car must exit pit rail guidance');
+    assert.equal(pitCar.stops, 0, 'aborted pit-entry stop must decrement stop counter');
+  }
+
+  // Case D: pitState === 'lane' and 'box' remain isolated from on-track traffic
+  for (const isolatedState of ['lane', 'box']) {
+    const rng = makeRng(104);
+    const R = makeRace('gp', 'silverstone', 1, 104);
+    const sMid = isolatedState === 'lane' ? R.G.pit.limitStartS + 5 : (R.G.pit.limitStartS + R.G.pit.limitEndS) * 0.5;
+    const dPit = R.G.pit.laneD;
+    const [trackCar, pitCar] = R.cars;
+    place(R, trackCar, sMid, dPit, 50, 'none');
+    place(R, pitCar, sMid + 1.0, dPit, isolatedState === 'box' ? 0 : 20, isolatedState);
+    pitCar.pitT = 5;
+    const ev = step(R, 0.01, rng);
+    assert.equal(pitCar.pitState, isolatedState, `pitCar must remain in ${isolatedState}`);
+    const hitEv = ev.some(e => e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub' || e.type === 'interlock');
+    assert.ok(!hitEv, `pitState='${isolatedState}' car must remain isolated from on-track cars`);
+  }
 });
 
 console.log(`crash-physics-test: ${passed} tests passed`);

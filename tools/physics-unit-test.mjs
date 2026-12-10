@@ -941,14 +941,15 @@ test('51. Safety Car IRL pit-entry restart procedure on Spa', () => {
   for (let k = 0; k < 50; k++) step(R, 0.02, rng);
   deploySafetyCar(R);
   assert(R.sc > 0 && R.scCar, 'SC should deploy with a physical scCar');
-  // Mid-lap in 'in' phase: must NOT pit or end SC early
-  R.scPhase = 'in';
+  // Mid-lap in 'RETURNING_TO_PITS' phase: must NOT pit or end SC early
+  R.scPhase = 'RETURNING_TO_PITS';
   R.scInT = 3.0;
   R.scCar.s = R.G.L * 0.45;
   const mp = pose(R.G, R.scCar.s, 0);
   R.scCar.x = mp.x; R.scCar.y = mp.y; R.scCar.theta = mp.a; R.scCar.d = 0;
   for (let k = 0; k < 30; k++) step(R, 0.02, rng);
-  assert.equal(R.scPhase, 'in', 'SC must stay in phase mid-lap instead of pitting early');
+  assert.equal(R.scPhase, 'RETURNING_TO_PITS', 'SC must stay in RETURNING_TO_PITS phase mid-lap instead of pitting early');
+  assert.equal(R.scCar.pitting, false, 'SC must not start pitting mid-lap');
   // Move SC to pit-entry approach: must transition to pitting, peel into pit lane, and emit scEnd
   const appS = ((R.G.pit.entryStartS - 60) % R.G.L + R.G.L) % R.G.L;
   R.scCar.s = appS;
@@ -957,7 +958,7 @@ test('51. Safety Car IRL pit-entry restart procedure on Spa', () => {
   let sawPitting = false, sawScEnd = false;
   for (let k = 0; k < 500; k++) {
     const evs = step(R, 0.05, rng);
-    if (R.scPhase === 'pitting') sawPitting = true;
+    if (R.scCar?.pitting) sawPitting = true;
     if (evs.some(e => e.type === 'scEnd')) { sawScEnd = true; break; }
   }
   assert(sawPitting, 'SC must enter pitting phase on pit-entry approach');
@@ -981,15 +982,10 @@ test('52. Tow truck physical hookup, non-colliding tow, and pit delivery without
   wreck.x = wp.x; wreck.y = wp.y; wreck.theta = wp.a; wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
   deploySafetyCar(R);
   let sawDispatch = false, sawTowed = false, sawDone = false, towedContacts = 0;
-  // Position truck close to wreck once dispatched so test finishes fast
-  for (let k = 0; k < 900; k++) {
+  for (let k = 0; k < 2600; k++) {
     const evs = step(R, 0.05, rng);
     for (const e of evs) {
-      if (e.type === 'truckDispatch' && e.c === wreck) {
-        sawDispatch = true;
-        const tr = R.trucks[0];
-        if (tr) { tr.s = ((wreckS - 25) % R.G.L + R.G.L) % R.G.L; }
-      }
+      if (e.type === 'truckDispatch' && e.c === wreck) sawDispatch = true;
       if (e.type === 'contact' && (e.a === wreck || e.b === wreck) && wreck.rec === 'towed') towedContacts++;
     }
     if (wreck.rec === 'towed') sawTowed = true;
@@ -1121,12 +1117,11 @@ test('56. Detached-wheel DNF always detaches a 3D corner & recovery truck recove
   step(R, 0.05, rng);
   assert(R.trucks.length >= 1, 'recovery truck must dispatch for grass wreck');
   const tr = R.trucks[0];
-  tr.s = ((wS - 28) % G.L + G.L) % G.L;
   let maxTruckBeta = 0, maxTruckRoll = 0, hooked = false;
-  for (let k = 0; k < 450; k++) {
+  for (let k = 0; k < 2000; k++) {
     step(R, 0.05, rng);
     if (R.trucks.includes(tr)) {
-      if ((tr.v || 0) > 2.5 && !tr.in?.rev) maxTruckBeta = Math.max(maxTruckBeta, Math.abs(tr.beta || 0));
+      if ((tr.vLon || 0) > 2.5 && !tr.in?.rev) maxTruckBeta = Math.max(maxTruckBeta, Math.abs(tr.beta || 0));
       maxTruckRoll = Math.max(maxTruckRoll, Math.abs(tr.roll || 0));
       if (tr.hooked) hooked = true;
     }

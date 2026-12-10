@@ -704,7 +704,7 @@ const baseSt = {
   rammer.p = (me.s - R.L * 0.65 + R.G.L) % R.G.L / R.G.L; rammer.d = 0; rammer.v = 22;
   const hitEvs = step(R, 0.02, rng);
   assert.ok(me.v > 1.0 || rammer.v < 18, `Active car must physically collide with retired kart on track, not noclip (me.v=${me.v.toFixed(2)}, rammer.v=${rammer.v.toFixed(2)})`);
-  assert.ok(hitEvs.some(e => e.type === 'contact' || e.type === 'rub'), 'Collision with retired kart on track should emit contact/rub');
+  assert.ok(hitEvs.some(e => e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub' || e.type === 'interlock'), 'Collision with retired kart on track should emit contact/rub/wheelRub');
 
   // After stopping, trackside marshals jog out and physically drag the retired kart behind the barrier (no SC / no truck)
   assert.equal(R.incidentResponseMode, 'marshals', 'Kart series must use marshal incident response');

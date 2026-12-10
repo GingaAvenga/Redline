@@ -1467,6 +1467,12 @@ function resolve(R, act, rng, ev) {
   _contactOpts.rWheel = R.veh.rWheel; _contactOpts.Iwheel = R.veh.Iwheel;
   const broadD = R.L * 1.4;
   const broadD2 = broadD * broadD;
+  const pitChute = [];
+  for (let i = 0; i < R.cars.length; i++) {
+    const c = R.cars[i];
+    if (!c.out && !c.ghost && (c.pitState === 'entry' || c.pitState === 'exit')) pitChute.push(c);
+  }
+  const trackExposed = pitChute.length ? act.concat(pitChute) : act;
   for (let a = 0; a < act.length; a++) {
     const x = act[a];
     for (let b = a + 1; b < act.length; b++) {
@@ -1476,12 +1482,19 @@ function resolve(R, act, rng, ev) {
       const c = collectCarContacts(x, y, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
       if (c) contacts.push(c);
     }
+    for (let b = 0; b < pitChute.length; b++) {
+      const y = pitChute[b];
+      const dx = x.x - y.x, dy = x.y - y.y;
+      if (dx * dx + dy * dy > broadD2) continue;
+      const c = collectCarContacts(x, y, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
+      if (c) contacts.push(c);
+    }
   }
   if (R.sc > 0 && R.scCar) {
     _contactOpts.openWheel = false;
     _contactOpts.carKind = null;
-    for (let a = 0; a < act.length; a++) {
-      const x = act[a];
+    for (let a = 0; a < trackExposed.length; a++) {
+      const x = trackExposed[a];
       const dx = x.x - R.scCar.x, dy = x.y - R.scCar.y;
       if (dx * dx + dy * dy > broadD2) continue;
       const c = collectCarContacts(x, R.scCar, halfL, halfW, mass, Iz, R.scSpec.mass, R.scSpec.Iz, _contactOpts);
@@ -1495,8 +1508,8 @@ function resolve(R, act, rng, ev) {
     const w = R.cars[wi];
     if (!w.out || w.rec === 'done' || w.rec === 'towed') continue;
     wrecks.push(w);
-    for (let a = 0; a < act.length; a++) {
-      const x = act[a];
+    for (let a = 0; a < trackExposed.length; a++) {
+      const x = trackExposed[a];
       const dx = x.x - w.x, dy = x.y - w.y;
       if (dx * dx + dy * dy > broadD2) continue;
       const c = collectCarContacts(x, w, halfL, halfW, mass, Iz, mass, Iz, _contactOpts);
@@ -1580,6 +1593,20 @@ function resolve(R, act, rng, ev) {
           retire(R, y, 'Crash', rng, ev);
         } else if (sev > 0.5) {
           maybeCaution(R, 0.25, rng, ev);
+        }
+      }
+      for (const car of [x, y]) {
+        if ((car.pitState === 'entry' || car.pitState === 'exit') && (car.spinT > 0 || car.out)) {
+          if (car.pitState === 'entry') car.stops = Math.max(0, car.stops - 1);
+          car.pitState = 'none';
+          car.pitReq = false;
+          car.pitT = 0;
+          car.pitDur = 0;
+          car.pitYieldT = 0;
+          car.laneOff = car.laneOffTgt = car.d - lineAt(G, car.s);
+          car.laneSlope = 0;
+          car.tgt = car.tgtSmooth = car._lastTgt = car.d;
+          car._extTgt = false;
         }
       }
     }
