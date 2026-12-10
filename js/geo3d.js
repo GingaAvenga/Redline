@@ -899,6 +899,9 @@ export function addMergedGround(group, geos, matOrFn, renderOrder = 0) {
   if (!merged) return;
   const mat = typeof matOrFn === 'function' ? matOrFn() : matOrFn;
   mat.depthWrite = false;
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = -0.1 * renderOrder;
+  mat.polygonOffsetUnits = -0.2 * renderOrder;
   const mesh = new THREE.Mesh(merged, mat);
   mesh.receiveShadow = true;
   mesh.renderOrder = renderOrder;

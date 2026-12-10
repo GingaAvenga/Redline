@@ -2,7 +2,7 @@
 // No DOM or Three.js imports so headless Node tests can verify all 18 circuits directly.
 import { pose } from './geometry.js';
 
-export const TRACK_Y = 0.06;
+export const TRACK_Y = 0.0;
 
 export function pitRoadCenterD(G, sRel) {
   const { pit, hw } = G;

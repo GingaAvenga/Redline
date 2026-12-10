@@ -342,7 +342,7 @@ export function makeView(cv) {
   };
 
   function surfaceYAt(s, d = 0) {
-    return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
+    return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.0;
   }
   function elevAt(s) {
     return trackObj && trackObj.elevAt ? trackObj.elevAt(s) : 0;
@@ -1033,18 +1033,17 @@ export function makeView(cv) {
         const cz = c.z || 0;
         let wheelLift = 0;
         if (c.wheelGroundZ) {
-          let sumGz = 0, maxGz = 0;
+          let sumGz = 0, maxGz = -Infinity;
           for (let wi = 0; wi < 4; wi++) {
-            const gz = Math.max(0, c.wheelGroundZ[wi] || 0);
+            const gz = Math.max(-0.04, Math.min(0.25, c.wheelGroundZ[wi] || 0));
             sumGz += gz;
             if (gz > maxGz) maxGz = gz;
           }
-          wheelLift = Math.max(sumGz * 0.25, maxGz * 0.45);
+          wheelLift = sumGz < 0 ? sumGz * 0.25 : Math.max(sumGz * 0.25, maxGz * 0.45);
         }
-        // Keep tires riding on top of asphalt, kerbs, and gravel instead of sinking into the surface
-        const zOff = Math.max(wheelLift, cz + wheelLift * 0.35) * scale;
+        const zOff = (cz > 0.001 ? Math.max(wheelLift, cz + wheelLift * 0.35) : wheelLift) * scale;
 
-        entry.mesh.position.set(w.x, w.y + 0.008 + zOff, w.z);
+        entry.mesh.position.set(w.x, w.y + zOff, w.z);
         entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
 
@@ -1052,7 +1051,7 @@ export function makeView(cv) {
           entry.shadow.visible = !useDotAssist;
           const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
           const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
-          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.005, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.001, w.z + SUN.dy * zOff * 0.65);
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));

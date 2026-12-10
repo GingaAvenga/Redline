@@ -147,6 +147,8 @@ for (const [id, tr] of Object.entries(TRACKS)) {
       `${id} banked turn outside must sit higher than inside`
     );
   }
+  // Flattened ground plane: TRACK_Y = 0.0 so flat tracks sit at y = 0.0 + elev + bank
+  assert.equal(profile.surfaceYAt(0, 0), profile.elevAt(0) + profile.bankLiftAt(0, 0), `${id} surfaceYAt must sit flush at 0.0 + elev + bank`);
 
   const clearance = makeTrackClearance(G);
   const envCache = buildEnvCache(tr.env);

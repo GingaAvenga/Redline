@@ -32,13 +32,13 @@ export function buildOsmScenery(ctx) {
 
     if (f.outer) {
       if (kind === 'farmland') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.006, 48);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 48);
         if (g) polyBuckets.farmland.push(g);
       } else if (kind === 'grass') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.012, 32);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 32);
         if (g) polyBuckets.grass.push(g);
       } else if (kind === 'forest') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.018, 28);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 28);
         if (g) polyBuckets.forest.push(g);
         if (item.trees) {
           for (const tr of item.trees) {
@@ -46,15 +46,15 @@ export function buildOsmScenery(ctx) {
           }
         }
       } else if (kind === 'water') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.024, 40);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 40);
         if (g) polyBuckets.water.push(g);
         osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'gravel') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.030, 14);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 14);
         if (g) polyBuckets.gravel.push(g);
         osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'asphalt_paddock') {
-        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.040, 24);
+        const g = triangulatePolyGeo(f.outer, f.holes, toWorld, 0.0, 24);
         if (g) polyBuckets.asphalt_paddock.push(g);
         osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'building') {
@@ -116,10 +116,10 @@ export function buildOsmScenery(ctx) {
         for (const run of runs) {
           const smooth = roundPolylineCorners(run, 6.5, 4);
           const wPts = smooth.map(([x, y]) => toWorld(x, y));
-          const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.035, 12 * scale, true);
+          const g = buildMiterRibbonGeo(wPts, rHalf, () => 0.0, 12 * scale, true);
           if (g) serviceRoadGeos.push(g);
           if (!isStreet) {
-            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0345, 12 * scale, isServiceEdgeClear);
+            const sk = buildMiterSkirtGeos(wPts, rHalf, Math.max(0.06, 0.42 * scale), () => 0.0, 12 * scale, isServiceEdgeClear);
             for (const sg of sk) serviceRoadSkirtGeos.push(sg);
           }
         }
@@ -159,7 +159,7 @@ export function buildOsmScenery(ctx) {
       [165, 392], [42, 388], [-105, 398], [-178, 385],
       [-184, 302], [-192, 235], [-202, 185], [-205, 138], [-255, 92],
     ];
-    const hg = triangulatePolyGeo(portHercule, null, toWorld, 0.024, 40);
+    const hg = triangulatePolyGeo(portHercule, null, toWorld, 0.0, 40);
     if (hg) polyBuckets.water.push(hg);
     osmExcludePolys.push({ bbox: { minX: -260, minY: -425, maxX: 1405, maxY: 1105 }, outer: portHercule, holes: null });
   }

@@ -108,6 +108,8 @@ function buildRoadSurface(ctx) {
   const trackMat = enhanceAsphaltMaterial(new THREE.MeshStandardMaterial({
     map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.035,
     vertexColors: true, roughness: 0.80, metalness: 0.04,
+    depthWrite: T.id === 'suzuka',
+    polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
   }), scale);
   const trackMesh = new THREE.Mesh(asphaltGeo, trackMat);
   trackMesh.receiveShadow = true;
@@ -577,7 +579,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
           lP.push(pOut); rP.push(pIn);
           skL.push(pSkOut); skR.push(pOut);
         }
-        ys.push(0.046 + profile.elevAt(vTrack.s[vi]));
+        ys.push(profile.elevAt(vTrack.s[vi]));
       }
       if (lP.length >= 2) {
         const rg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 12 * scale);
@@ -596,6 +598,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
     const rm = new THREE.Mesh(mergeGeos(runoffGeos), enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
       map: runoffTex, bumpMap: ctx.asphaltBump, bumpScale: 0.02,
       roughness: 0.86, metalness: 0.03, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.8, polygonOffsetUnits: -1.6,
     }), scale));
     rm.receiveShadow = true;
     rm.renderOrder = 8;
@@ -639,7 +642,7 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
           const pIn = toWorld(ix, iy);
           const pOut = toWorld(ox, oy);
           if (side > 0) { lP.push(pIn); rP.push(pOut); } else { lP.push(pOut); rP.push(pIn); }
-          ys.push(0.030 + profile.elevAt(vTrack.s[vi]));
+          ys.push(profile.elevAt(vTrack.s[vi]));
         }
         if (lP.length >= 2) {
           const gg = buildFlatRibbonGeo(lP, rP, k => ys[k], k => ys[k], false, 14 * scale);
@@ -712,13 +715,13 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
         const pIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * dIn, vTrack.cy[j] + vTrack.ny[j] * side * dIn);
         const pOut = toWorld(mxOut, myOut);
         if (side > 0) { skL.push(pIn); skR.push(pOut); } else { skL.push(pOut); skR.push(pIn); }
-        skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0012);
+        skY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw));
 
         if (extra > 0.05) {
           const uIn = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * G.hw, vTrack.cy[j] + vTrack.ny[j] * side * G.hw);
           const uOut = toWorld(vTrack.cx[j] + vTrack.nx[j] * side * (G.hw + extra + 0.03), vTrack.cy[j] + vTrack.ny[j] * side * (G.hw + extra + 0.03));
           if (side > 0) { ukL.push(uIn); ukR.push(uOut); } else { ukL.push(uOut); ukR.push(uIn); }
-          ukY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw) - 0.0022);
+          ukY.push(profile.surfaceYAt(vTrack.s[j], side * G.hw));
         } else if (ukL.length >= 2) {
           const ug = buildFlatRibbonGeo(ukL, ukR, k => ukY[k], k => ukY[k], false, 10 * scale);
           if (ug) underKerbGeos.push(ug);
@@ -770,7 +773,7 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
       const wallDist = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
       const dBorder = isOvalOuter ? (wallDist + 0.30) : hasR ? (G.hw * 2.15) : (G.hw + kEx);
       const skW = isOvalOuter ? 0.28 : hasR ? 0.50 : skirtW;
-      const yBorder = isOvalOuter ? (0.015 + elev) : hasR ? (0.046 + elev) : profile.surfaceYAt(vTrack.s[vi], side * G.hw);
+      const yBorder = (isOvalOuter || hasR) ? elev : profile.surfaceYAt(vTrack.s[vi], side * G.hw);
       const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
 
       // Check that the near-border grass strip itself is clear of gravel, water, paddock, pit lane, and other track loops
@@ -804,8 +807,7 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
       const d3 = Math.min(dOut - 0.1, Math.max(d2 + 0.05, Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55)));
       const d4 = Math.max(d3 + 0.1, dOut);
       const ds = [d0, d1, d2, d3, d4];
-      const yGround = Math.min(yBorder - 0.003, 0.015 + elev);
-      const ysRaw = [yBorder - 0.0035, yBorder - 0.0032, yBorder - 0.0025, yGround, Math.min(yGround, 0.012 + elev)];
+      const ysRaw = [yBorder, yBorder, yBorder, yBorder, yBorder];
       const tapersRaw = [0.0, 0.30, 0.88, 1.0, 0.0];
 
       const pts = [], ys = [], taper = [];
@@ -849,7 +851,8 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
     if (mergedVerge) {
       const vergeBaseMat = new THREE.MeshStandardMaterial({
         map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035,
-        roughness: 0.95, metalness: 0.0,
+        roughness: 0.95, metalness: 0.0, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -0.3, polygonOffsetUnits: -0.6,
       });
       addGrassShellMeshes(group, mergedVerge, vergeBaseMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.4, true);
     }
@@ -1166,7 +1169,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const groundMat = new THREE.MeshStandardMaterial({
     map: groundMap, bumpMap: groundBump, bumpScale: isStreet ? 0.02 : 0.04,
     roughness: 0.94, metalness: 0.02,
-    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+    polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
   });
   if (!isStreet) enhanceBaseGrassMaterial(groundMat, grassUniforms);
   const ground = new THREE.Mesh(groundGeo, groundMat);
