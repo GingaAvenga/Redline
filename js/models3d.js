@@ -109,7 +109,7 @@ function buildRoadSurface(ctx) {
     map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.035,
     vertexColors: true, roughness: 0.80, metalness: 0.04,
     depthWrite: T.id === 'suzuka',
-    polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
+    polygonOffset: true, polygonOffsetFactor: -1.5, polygonOffsetUnits: -3.0,
   }), scale);
   const trackMesh = new THREE.Mesh(asphaltGeo, trackMat);
   trackMesh.receiveShadow = true;
@@ -117,8 +117,8 @@ function buildRoadSurface(ctx) {
   trackMesh.renderOrder = 10;
   group.add(trackMesh);
 
-  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.0016, true, 4 * scale);
-  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.0016, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.0016, true, 4 * scale);
+  const eLeftGeo = buildFlatRibbonGeo(leftEdge1, leftEdge2, i => profile.surfaceYAt(vTrack.s[i], -G.hw) + 0.008, i => profile.surfaceYAt(vTrack.s[i], -(G.hw - edgeW)) + 0.008, true, 4 * scale);
+  const eRightGeo = buildFlatRibbonGeo(rightEdge1, rightEdge2, i => profile.surfaceYAt(vTrack.s[i], G.hw - edgeW) + 0.008, i => profile.surfaceYAt(vTrack.s[i], G.hw) + 0.008, true, 4 * scale);
   if (eLeftGeo) { const m = new THREE.Mesh(eLeftGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
   if (eRightGeo) { const m = new THREE.Mesh(eRightGeo, whitePaintMat); m.receiveShadow = true; m.renderOrder = 11; group.add(m); }
 
@@ -201,7 +201,7 @@ function buildPitLane(ctx) {
     const sRel = G.pit.entryStartS + (G.pit.exitEndS - G.pit.entryStartS) * (k / pitSteps);
     const pc = pose(G, sRel, pitRoadCenterD(G, sRel));
     pitCtr.push(toWorld(pc.x, pc.y));
-    pitY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
+    pitY.push(TRACK_Y - 0.004 + profile.elevAt(sRel));
   }
   const pitHalfW = G.pit.halfW * scale;
   const pitGeo = buildMiterRibbonGeo(pitCtr, pitHalfW, k => pitY[k], 10 * scale, false);
@@ -209,9 +209,12 @@ function buildPitLane(ctx) {
     const pitMesh = new THREE.Mesh(pitGeo, enhanceRunoffMaterial(new THREE.MeshStandardMaterial({
       map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.025,
       color: 0xe4e8ee, roughness: 0.84, metalness: 0.04,
+      depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1.0, polygonOffsetUnits: -2.0,
     }), scale));
     pitMesh.receiveShadow = true;
     pitMesh.renderOrder = 9;
+    pitMesh.userData.surfaceLayer = 'pitLane';
     group.add(pitMesh);
     if (!ctx.isStreet) {
       const originW = toWorld(0, 0);
@@ -233,7 +236,7 @@ function buildPitLane(ctx) {
     const sRel = G.pit.limitStartS + (G.pit.limitEndS - G.pit.limitStartS) * (k / pwSteps);
     const q = pose(G, sRel, pitWallD);
     pitWallPts.push(toWorld(q.x, q.y));
-    pitWallY.push(TRACK_Y - 0.005 + profile.elevAt(sRel));
+    pitWallY.push(TRACK_Y - 0.004 + profile.elevAt(sRel));
   }
   const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false, scale);
   if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, 1.05))));
@@ -248,13 +251,13 @@ function buildPitLane(ctx) {
     const nx = -Math.sin(q.a), nz = Math.cos(q.a);
     divL.push({ x: w.x - nx * divHalf, z: w.z - nz * divHalf });
     divR.push({ x: w.x + nx * divHalf, z: w.z + nz * divHalf });
-    divY.push(TRACK_Y - 0.003 + profile.elevAt(sRel));
+    divY.push(TRACK_Y + 0.002 + profile.elevAt(sRel));
   }
   const divGeo = buildFlatRibbonGeo(divL, divR, k => divY[k], k => divY[k], false, 4 * scale);
   if (divGeo) {
     const divMesh = new THREE.Mesh(divGeo, new THREE.MeshStandardMaterial({
       color: 0xf4f6f8, roughness: 0.65, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+      polygonOffset: true, polygonOffsetFactor: -3.0, polygonOffsetUnits: -6.0,
     }));
     divMesh.renderOrder = 12;
     group.add(divMesh);
@@ -267,9 +270,9 @@ function buildPitLane(ctx) {
     barGeo.rotateX(-Math.PI / 2);
     const bar = new THREE.Mesh(barGeo, new THREE.MeshStandardMaterial({
       color: colHex, roughness: 0.62, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+      polygonOffset: true, polygonOffsetFactor: -3.0, polygonOffsetUnits: -6.0,
     }));
-    bar.position.set(wl.x, TRACK_Y - 0.0025 + profile.elevAt(sLim), wl.z);
+    bar.position.set(wl.x, TRACK_Y + 0.0025 + profile.elevAt(sLim), wl.z);
     bar.rotation.y = -ql.a;
     bar.renderOrder = 12;
     group.add(bar);
@@ -341,11 +344,11 @@ function buildPitLane(ctx) {
 
   const padInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, transparent: true, opacity: 0.38, roughness: 0.78, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    polygonOffset: true, polygonOffsetFactor: -2.5, polygonOffsetUnits: -5.0,
   });
   const accentInstMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, roughness: 0.55, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    polygonOffset: true, polygonOffsetFactor: -3.0, polygonOffsetUnits: -6.0,
   });
   const padInst = new THREE.InstancedMesh(padGeo, padInstMat, 10);
   padInst.receiveShadow = true;
@@ -959,10 +962,10 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   sfGeo.rotateX(-Math.PI / 2);
   const sfStrip = new THREE.Mesh(sfGeo, new THREE.MeshStandardMaterial({
     map: createCheckerTexture(), roughness: 0.72, metalness: 0.04, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    polygonOffset: true, polygonOffsetFactor: -3.5, polygonOffsetUnits: -7.0,
   }));
   sfStrip.rotation.y = -sfPose.a;
-  sfStrip.position.set(sfWorld.x, sfY + 0.0025, sfWorld.z);
+  sfStrip.position.set(sfWorld.x, sfY + 0.010, sfWorld.z);
   sfStrip.receiveShadow = true;
   sfStrip.renderOrder = 13;
   group.add(sfStrip);
@@ -970,7 +973,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   const gridGeos = [];
   const lineT = Math.max(0.025, 0.22 * scale), boxW = Math.max(0.16, 2.1 * scale), boxL = Math.max(0.22, 2.6 * scale);
   for (const gb of art.gridBoxes || []) {
-    const q = pose(G, gb.s, gb.d), w = toWorld(q.x, q.y), gy = profile.surfaceYAt(gb.s, gb.d) + 0.002;
+    const q = pose(G, gb.s, gb.d), w = toWorld(q.x, q.y), gy = profile.surfaceYAt(gb.s, gb.d) + 0.008;
     const fb = new THREE.PlaneGeometry(lineT, boxW);
     fb.rotateX(-Math.PI / 2); fb.translate(boxL * 0.4, 0, 0); fb.rotateY(-q.a); fb.translate(w.x, gy, w.z);
     gridGeos.push(fb);
@@ -986,13 +989,13 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   for (const secS of art.sectors || []) {
     const q = pose(G, secS, 0), w = toWorld(q.x, q.y);
     const sg = new THREE.PlaneGeometry(Math.max(0.05, 0.45 * scale), hw * 1.92);
-    sg.rotateX(-Math.PI / 2); sg.rotateY(-q.a); sg.translate(w.x, profile.surfaceYAt(secS, 0) + 0.0025, w.z);
+    sg.rotateX(-Math.PI / 2); sg.rotateY(-q.a); sg.translate(w.x, profile.surfaceYAt(secS, 0) + 0.010, w.z);
     secGeos.push(sg);
   }
   if (secGeos.length) {
     const sm = new THREE.Mesh(mergeGeos(secGeos), new THREE.MeshStandardMaterial({
       color: 0xf5c518, transparent: true, opacity: 0.65, roughness: 0.7, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+      polygonOffset: true, polygonOffsetFactor: -3.5, polygonOffsetUnits: -7.0,
     }));
     sm.receiveShadow = true; sm.renderOrder = 13; group.add(sm);
   }
@@ -1002,13 +1005,13 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     for (const z of T.drsZones) {
       const q = pose(G, z.start * G.L, 0), w = toWorld(q.x, q.y);
       const dg = new THREE.PlaneGeometry(Math.max(0.08, 0.7 * scale), hw * 1.92);
-      dg.rotateX(-Math.PI / 2); dg.rotateY(-q.a); dg.translate(w.x, profile.surfaceYAt(z.start * G.L, 0) + 0.0025, w.z);
+      dg.rotateX(-Math.PI / 2); dg.rotateY(-q.a); dg.translate(w.x, profile.surfaceYAt(z.start * G.L, 0) + 0.010, w.z);
       drsGeos.push(dg);
     }
     if (drsGeos.length) {
       const dm = new THREE.Mesh(mergeGeos(drsGeos), new THREE.MeshStandardMaterial({
         color: 0x35c27a, emissive: 0x1a6b42, emissiveIntensity: 0.35, roughness: 0.6, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+        polygonOffset: true, polygonOffsetFactor: -3.5, polygonOffsetUnits: -7.0,
       }));
       dm.receiveShadow = true; dm.renderOrder = 14; group.add(dm);
     }
@@ -1173,7 +1176,9 @@ export function buildTrackScene(G, T, toWorld, scale) {
   });
   if (!isStreet) enhanceBaseGrassMaterial(groundMat, grassUniforms);
   const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.position.y = -0.02;
   ground.receiveShadow = true; ground.renderOrder = 0;
+  ground.userData.surfaceLayer = 'ground';
   group.add(ground);
   const { map: asphaltMap, bump: asphaltBump } = createAsphaltTextures();
   let cachedGravelMat = null;
@@ -1188,7 +1193,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     asphaltMap, asphaltBump, grassBump, getGravelMat, grassUniforms,
     whitePaintMat: new THREE.MeshStandardMaterial({
       color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+      polygonOffset: true, polygonOffsetFactor: -3.0, polygonOffsetUnits: -6.0,
     }),
   };
 

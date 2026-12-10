@@ -879,8 +879,6 @@ export function makeView(cv) {
     if (camMode === 'ground' && G) {
       scene.fog = horizonFog;
       activeCamera = perspCamera;
-      perspCamera.aspect = aspect;
-      perspCamera.updateProjectionMatrix();
       const gTgt = tgt || (R && R.cars[0]);
       const gwq = gTgt ? carWorldPoseInto(gTgt, _wqOut) : pose(G, 0, 0);
       const gw = toWorldInto(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0, _wOut);
@@ -910,6 +908,12 @@ export function makeView(cv) {
       const ox = Math.cos(orbitYaw) * cosP * distW;
       const oz = Math.sin(orbitYaw) * cosP * distW;
       const oy = Math.max(0.45 * scale, sinP * distW + carL * 0.14);
+      const safeNear = Math.max(0.08, Math.min(2.5, Math.min(distW * 0.05, oy * 0.35)));
+      if (perspCamera.aspect !== aspect || Math.abs(perspCamera.near - safeNear) > 1e-4) {
+        perspCamera.aspect = aspect;
+        perspCamera.near = safeNear;
+        perspCamera.updateProjectionMatrix();
+      }
       perspCamera.position.set(gw.x + ox, gw.y + oy, gw.z + oz);
       if (shake > 0) {
         const gAmp = shake * 0.011 * distW * 0.5;

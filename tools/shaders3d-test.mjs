@@ -488,6 +488,41 @@ for (const id of TEST_IDS) {
     minRub = Math.min(minRub, aRub.array[i]);
   }
   assert.ok(maxRub > 0.6 && minRub < 0.2, `${id}: asphalt aRubber must vary across racing line (min=${minRub}, max=${maxRub})`);
+
+  // 3b. Strictly ordered depth hierarchy: ground < pit lane < track asphalt < white edge lines
+  const groundMesh = meshes.find(m => m.userData?.surfaceLayer === 'ground');
+  const pitMesh = meshes.find(m => m.userData?.surfaceLayer === 'pitLane');
+  const edgeLineMeshes = meshes.filter(m => m.renderOrder === 11 && m.material && !m.material.transparent && m.geometry?.getAttribute?.('position'));
+  assert.ok(groundMesh, `${id}: expected ground plane mesh`);
+  assert.ok(pitMesh, `${id}: expected pit-lane surface mesh`);
+  assert.ok(edgeLineMeshes.length >= 2, `${id}: expected left and right white track-edge line meshes`);
+  assert.ok(groundMesh.position.y < 0, `${id}: ground plane must sit below TRACK_Y`);
+  assert.equal(groundMesh.material.polygonOffset, true, `${id}: ground plane must enable polygonOffset`);
+  assert.ok(groundMesh.material.polygonOffsetFactor > 0, `${id}: ground plane must use positive polygonOffsetFactor`);
+
+  const minYOf = (mesh) => {
+    const p = mesh.geometry.getAttribute('position').array;
+    let lo = Infinity;
+    for (let i = 1; i < p.length; i += 3) if (p[i] < lo) lo = p[i];
+    return lo + (mesh.position?.y || 0);
+  };
+  assert.equal(pitMesh.material.polygonOffset, true, `${id}: pit lane must enable polygonOffset`);
+  assert.equal(pitMesh.material.depthWrite, false, `${id}: pit lane must disable depthWrite`);
+  assert.ok(pitMesh.material.polygonOffsetFactor < 0 && pitMesh.material.polygonOffsetUnits < 0, `${id}: pit lane must use negative polygonOffset`);
+  assert.ok(minYOf(pitMesh) > groundMesh.position.y, `${id}: pit lane Y must stay strictly above ground plane`);
+
+  assert.equal(asphaltMesh.material.polygonOffset, true, `${id}: track asphalt must enable polygonOffset`);
+  assert.ok(asphaltMesh.material.polygonOffsetFactor < pitMesh.material.polygonOffsetFactor, `${id}: track asphalt polygonOffset must be stronger than pit lane`);
+  assert.ok(asphaltMesh.renderOrder > pitMesh.renderOrder, `${id}: track asphalt renderOrder must exceed pit lane`);
+
+  const asphaltMinY = minYOf(asphaltMesh);
+  for (const em of edgeLineMeshes) {
+    assert.equal(em.material.depthWrite, false, `${id}: white edge line must disable depthWrite`);
+    assert.equal(em.material.polygonOffset, true, `${id}: white edge line must enable polygonOffset`);
+    assert.ok(em.material.polygonOffsetFactor < asphaltMesh.material.polygonOffsetFactor, `${id}: white edge line polygonOffsetFactor must be stronger than asphalt`);
+    assert.ok(em.material.polygonOffsetUnits < asphaltMesh.material.polygonOffsetUnits, `${id}: white edge line polygonOffsetUnits must be stronger than asphalt`);
+    assert.ok(minYOf(em) > asphaltMinY, `${id}: white edge line Y must sit strictly above track asphalt`);
+  }
   const asphShader = compileMaterialHook(asphaltMesh.material, `${id}:asphalt`);
   assert.ok(asphShader.fragmentShader.includes('mix(0.60, 0.90,'), 'asphalt must modulate roughness between 0.60 and 0.90');
 
