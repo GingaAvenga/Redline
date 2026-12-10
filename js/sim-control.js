@@ -516,25 +516,37 @@ function stepSafetyCar(R, lead, h) {
     const vCapNow = scCapAt(iSc0) + (scCapAt((iSc0 + 1) % G.N) - scCapAt(iSc0)) * fracSc;
     vPlan = Math.min(vCapNow, Math.sqrt(vPlan * vPlan + 2 * aPlan * (1 - fracSc) * G.ds));
     sc.vd = Math.min(vTgt, vPlan);
+    // Cap Safety Car speed slightly when threading past an on-track hazard zone
+    if (!deploying && !pitting && R.hazardZones && R.hazardZones.length) {
+      for (let hi = 0; hi < R.hazardZones.length; hi++) {
+        const hz = R.hazardZones[hi];
+        const g = wrapDs(hz.s - sc.s, G.L);
+        const aheadScan = clamp(Math.max(140, sc.v * 5.0 + (hz.counterFlow ? 30 : 0)), 120, 180);
+        const behindScan = (hz.lenHalf || 8) + R.L * 2.5;
+        if (g < -behindScan || g > aheadScan) continue;
+        const nearDist = (hz.lenHalf || 8) + Math.max(30, sc.v * 1.5);
+        const u = g <= nearDist ? 1 : clamp(1 - (g - nearDist) / Math.max(1, aheadScan - nearDist), 0, 1);
+        const hazCap = Math.max(12, R.scPaceV * 0.78);
+        sc.vd = Math.min(sc.vd, sc.vd + (hazCap - sc.vd) * u);
+      }
+    }
   }
   const vd = sc.vd ?? R.scPaceV;
   const Ld = Math.max(R.L * 1.4, Math.min(24, R.L * 1.1 + sc.v * 0.32));
   let dLook = clamp(clampInside(R, sc.s + Ld, lineAt(G, sc.s + Ld)), -G.hw * 0.65, G.hw * 0.65);
-  // Guide the field around active tow trucks and recovery scenes
+  // Guide the field around active wrecks, stopped cars, and recovery scenes
   if (!deploying && !pitting && R.hazardZones && R.hazardZones.length) {
     for (let hi = 0; hi < R.hazardZones.length; hi++) {
       const hz = R.hazardZones[hi];
-      let g = hz.s - sc.s;
-      if (g < -G.L * 0.5) g += G.L;
-      else if (g > G.L * 0.5) g -= G.L;
-      const aheadScan = Math.max(85, sc.v * 4.2 + (hz.counterFlow ? 30 : 0));
+      const g = wrapDs(hz.s - sc.s, G.L);
+      const aheadScan = clamp(Math.max(140, sc.v * 5.0 + (hz.counterFlow ? 30 : 0)), 120, 180);
       const behindScan = (hz.lenHalf || 8) + R.L * 2.5;
       if (g < -behindScan || g > aheadScan) continue;
       const limSc = G.hw - R.W * 0.65;
       const safeLo = clamp(hz.safeLo, -limSc, limSc);
       const safeHi = clamp(hz.safeHi, -limSc, limSc);
       const tgtD = clamp(dLook, Math.min(safeLo, safeHi), Math.max(safeLo, safeHi));
-      const nearDist = (hz.lenHalf || 8) + Math.max(22, sc.v * 1.4);
+      const nearDist = (hz.lenHalf || 8) + Math.max(35, sc.v * 1.8);
       const u = g <= nearDist ? 1 : clamp(1 - (g - nearDist) / Math.max(1, aheadScan - nearDist), 0, 1);
       dLook = dLook + (tgtD - dLook) * u;
     }
@@ -728,12 +740,25 @@ export function trucksTick(R, h, rng, ev) {
   const truckSpec = R.truckSpec;
   const truckHalfL = Math.max(2.3, R.L * 0.54);
   const truckHalfW = Math.max(1.05, R.W * 0.56);
+  const truckWidth = truckHalfW * 2;
   const modL = x => ((x % G.L) + G.L) % G.L;
   const hugD = G.pitSide * G.hw * 0.88; // counter-flow trucks keep to the apron on the pit side
   const exitMouth = pit ? modL(pit.exitEndS) : 0, entryMouth = pit ? modL(pit.entryStartS) : 0;
   const headingFor = (s, dir) => { const a = G.ang[idx(G, s)]; return dir > 0 ? a : wrapA(a + Math.PI); };
   // Shortest way from a spot on the lap back to the pit: -1 = back along the lap to pit exit, +1 = on to pit entry
   const shortDir = s => (modL(s - exitMouth) < modL(entryMouth - s) ? -1 : 1);
+  // Strict right-of-way: tow > return/working > enroute (tie-break by lower truck ID)
+  const truckPrio = t => (t.state === 'tow' ? 3 : (t.state === 'enroute' ? 1 : 2));
+  const hasRightOfWay = (a, b) => {
+    const pa = truckPrio(a), pb = truckPrio(b);
+    return pa !== pb ? pa > pb : (a.id || 0) < (b.id || 0);
+  };
+  const isIncomingInPitThroat = ot => {
+    if (!pit || (ot.state !== 'tow' && ot.state !== 'return')) return false;
+    const os = sRelOf(G, ot.s);
+    if (os >= pit.entryStartS && os <= pit.exitEndS) return true;
+    return ot.dir > 0 ? (os >= pit.entryStartS - 50 && os <= pit.exitEndS) : (os <= pit.exitEndS + 50 && os >= pit.entryStartS);
+  };
 
   if (R.sc > 0 && R.trucks.length < 2) {
     const wait = R.cars.find(c => c.rec === 'wait');
@@ -741,12 +766,14 @@ export function trucksTick(R, h, rng, ev) {
       wait.rec = 'work';
       const retDir = shortDir(wait.s), dir = -retDir; // drive out the short way, tow back the same short way
       const spawnS = pit ? (dir > 0 ? modL(pit.limitEndS - 8) : modL(pit.limitStartS + 8)) : 0;
-      const ps0 = pose(G, spawnS, pitD);
+      const incomingPitBusy = R.trucks.some(isIncomingInPitThroat);
+      const spawnD = (pit && incomingPitBusy) ? (pit.boxD ?? pitD) : pitD;
+      const ps0 = pose(G, spawnS, spawnD);
       const th0 = headingFor(spawnS, dir);
       R.truckSeq = (R.truckSeq || 0) + 1;
       R.trucks.push({
         id: R.truckSeq,
-        p: spawnS / G.L, s: spawnS, d: pitD, segIdx: idx(G, spawnS),
+        p: spawnS / G.L, s: spawnS, d: spawnD, segIdx: idx(G, spawnS),
         x: ps0.x, y: ps0.y, theta: th0, vx: 0, vy: 0, omega: 0,
         v: 0, vLon: 0, vLat: 0, beta: 0, axLon: 0, yaw: 0,
         z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0,
@@ -885,16 +912,63 @@ export function trucksTick(R, h, rng, ev) {
       }
     }
 
-    // Single-file discipline between tow trucks: never run side-by-side across the track
+    // Single-file discipline, pit-lane throat gate/pull-aside yield, and on-track head-on passing
+    let pitYieldD = null;
+    let truckPassActive = false;
     if (!holdBrake && R.trucks.length > 1) {
+      const sNowRel = sRelOf(G, tr.s);
+      const trInPit = !!(pit && pitActive && sNowRel >= pit.entryStartS && sNowRel <= pit.exitEndS);
       for (let ti = 0; ti < R.trucks.length; ti++) {
         const ot = R.trucks[ti];
         if (ot === tr) continue;
         const dsT = dir * wrapDs(ot.s - tr.s, G.L);
-        if (dsT > 0 && dsT < R.L * 4.5 && ot.dir === dir) {
-          const gapT = Math.max(0, dsT - truckHalfL * 2.6);
-          const vFollowT = gapT <= 1.0 ? 0 : Math.sqrt(Math.max(0, (ot.v || 0) * (ot.v || 0) + 2 * 3.5 * gapT));
-          trafficCap = Math.min(trafficCap, vFollowT);
+        const otSRel = sRelOf(G, ot.s);
+        const otInPit = !!(pit && otSRel >= pit.entryStartS && otSRel <= pit.exitEndS);
+        const otRow = hasRightOfWay(ot, tr);
+        const clearBehind = ot.state === 'tow' ? (truckHalfL * 2 + R.L * 2.2) : (truckHalfL * 3.0);
+
+        if (ot.dir === dir) {
+          // Same-direction single-file following
+          if (dsT > 0 && dsT < R.L * 4.5) {
+            const gapT = Math.max(0, dsT - truckHalfL * 2.6);
+            const vFollowT = gapT <= 1.0 ? 0 : Math.sqrt(Math.max(0, (ot.v || 0) * (ot.v || 0) + 2 * 3.5 * gapT));
+            trafficCap = Math.min(trafficCap, vFollowT);
+          }
+        }
+
+        // Pit-lane throat gate & pull-aside yield (lower-priority truck yields to incoming tow/return)
+        if (trInPit && otRow && (otInPit || isIncomingInPitThroat(ot))) {
+          const oncoming = ot.dir !== dir;
+          if ((oncoming && dsT > -clearBehind && dsT < 110) || (!oncoming && dsT > 0 && dsT < 45)) {
+            const boxD = pit.boxD ?? pit.laneD;
+            const maxApron = pit.halfW - truckHalfW - 0.3;
+            pitYieldD = clamp(boxD, pit.laneD - maxApron, pit.laneD + maxApron);
+            const onApron = Math.abs(tr.d - pitYieldD) <= 1.1;
+            trafficCap = Math.min(trafficCap, (onApron || dsT < 14) ? 0 : 3.5);
+            continue;
+          }
+        }
+
+        // On-track head-on passing (or passing a stationary/aligning truck)
+        const otStationary = ot.state === 'work' || ot.state === 'align' || ot.state === 'stage' || ot.state === 'turnaround' || (ot.v || 0) < 1.5;
+        if (!trInPit && (ot.dir !== dir || otStationary) && dsT > -clearBehind && dsT < 62) {
+          const minLatSep = truckWidth * 2.2;
+          if (otRow && (Math.abs(ot.d - wantD) < minLatSep || Math.abs(ot.d - tr.d) < minLatSep)) {
+            const seg = tr.segIdx ?? idx(G, tr.s);
+            const wPos = (G.wallPos?.[seg] ?? R.wall) - truckHalfW - 0.8;
+            const wNeg = (G.wallNeg?.[seg] ?? R.wall) - truckHalfW - 0.8;
+            const passSign = (wPos - ot.d) >= (wNeg + ot.d) ? 1 : -1;
+            wantD = clamp(ot.d + passSign * minLatSep, -wNeg, wPos);
+            truckPassActive = true;
+          }
+          // Short-range brake/yield fallback if separation drops below safe clearance
+          if (dsT > 0 && dsT < truckHalfL * 5.5 && Math.abs(ot.d - tr.d) < truckWidth * 1.35) {
+            if (otRow) {
+              trafficCap = Math.min(trafficCap, dsT < truckHalfL * 3.5 ? 0 : 2.5);
+            } else if (dsT < truckHalfL * 3.2 && Math.abs(ot.d - tr.d) < truckWidth * 1.15) {
+              trafficCap = 0;
+            }
+          }
         }
       }
     }
@@ -927,13 +1001,13 @@ export function trucksTick(R, h, rng, ev) {
       let aimD;
       const sLookRel = sRelOf(G, aimS);
       if (pitActive && pit && sLookRel >= pit.entryStartS && sLookRel <= pit.exitEndS) {
-        aimD = pitBayAimD(sLookRel, dir, pitBayS); // follow pit road and pull into garage apron
+        aimD = pitYieldD !== null ? pitYieldD : pitBayAimD(sLookRel, dir, pitBayS); // follow pit road and pull into garage apron
         const sNowRel = sRelOf(G, tr.s);
         const inChuteNow = (sNowRel >= pit.entryStartS && sNowRel < pit.limitStartS) || (sNowRel > pit.limitEndS && sNowRel <= pit.exitEndS);
-        if (inChuteNow && Math.abs(tr.d - pitOffsetAt(G, sNowRel)) > 2.0) vCap = Math.min(vCap, 5.5);
+        if (inChuteNow && pitYieldD === null && Math.abs(tr.d - pitOffsetAt(G, sNowRel)) > 2.0) vCap = Math.min(vCap, 5.5);
       } else if (pitActive) {
         aimD = wantD;
-      } else if (allowOffTrack) {
+      } else if (allowOffTrack || truckPassActive) {
         const sAimIdx = idx(G, aimS);
         const wPos = (G.wallPos?.[sAimIdx] ?? R.wall) - truckHalfW - 0.6;
         const wNeg = (G.wallNeg?.[sAimIdx] ?? R.wall) - truckHalfW - 0.6;
@@ -1314,7 +1388,7 @@ export function trucksTick(R, h, rng, ev) {
   updateRecoveryHazards(R);
 }
 
-// Maintain track-space recovery hazard zones and recovery local yellows for active tow trucks and scenes.
+// Maintain track-space hazard zones and recovery local yellows for all on-track wrecks, stopped cars, and tow trucks.
 export function updateRecoveryHazards(R) {
   const G = R.G;
   const zones = R.hazardZones || (R.hazardZones = []);
@@ -1323,54 +1397,126 @@ export function updateRecoveryHazards(R) {
   for (let i = ly.length - 1; i >= 0; i--) {
     if (ly[i].source === 'recovery') ly.splice(i, 1);
   }
-  if (!R.trucks || !R.trucks.length) return;
-  const truckHalfL = Math.max(2.3, R.L * 0.54);
-  const truckHalfW = Math.max(1.05, R.W * 0.56);
-  for (let i = 0; i < R.trucks.length; i++) {
-    const tr = R.trucks[i];
-    if (Math.abs(tr.d) > G.hw + R.W * 1.8) continue;
-    const tgt = tr.targetCarId != null ? R.cars[tr.targetCarId] : null;
-    const includeTgt = !!(tgt && tgt.rec !== 'done' && Math.abs(tgt.d) <= G.hw + R.W * 1.8
-      && (tr.state === 'stage' || tr.state === 'align' || tr.state === 'work' || tr.state === 'tow' || tr.state === 'turnaround'));
-    let dMin = tr.d - truckHalfW - 0.5;
-    let dMax = tr.d + truckHalfW + 0.5;
-    let sCenter = tr.s;
-    let lenHalf = truckHalfL + 2.0;
-    if (includeTgt) {
-      dMin = Math.min(dMin, tgt.d - R.W * 0.5 - 0.5);
-      dMax = Math.max(dMax, tgt.d + R.W * 0.5 + 0.5);
-      const ds = wrapDs(tgt.s - tr.s, G.L);
-      sCenter = (((tr.s + ds * 0.5) % G.L) + G.L) % G.L;
-      lenHalf = Math.abs(ds) * 0.5 + Math.max(truckHalfL, R.L * 0.5) + 2.5;
+  const raw = [];
+  // 1. Register every on-track wrecked, retired, waiting-recovery, or stopped/crawling car
+  if (R.cars && R.cars.length) {
+    const carHalfL = R.L * 0.5;
+    const carHalfW = R.W * 0.5;
+    for (let i = 0; i < R.cars.length; i++) {
+      const c = R.cars[i];
+      if (c.pitState !== 'none' || c.ghost) continue;
+      if (c.rec === 'done' || c.rec === 'towed') continue;
+      const seg = c.segIdx ?? idx(G, c.s);
+      const wallPos = (G.wallPos?.[seg] ?? R.wall);
+      const wallNeg = (G.wallNeg?.[seg] ?? R.wall);
+      if (c.d < -wallNeg || c.d > wallPos) continue;
+      const isWreckOrWait = !!(c.out || c.rec === 'wait' || c.rec === 'work');
+      const isStoppedOnTrack = !c.done && R.t > 4.0 && (c.v || 0) < 4.0 && (G.cn[seg] || 0) < 0.55
+        && ((c.stallT || 0) > 0.8 || c.recState !== 'NORMAL');
+      if (!isWreckOrWait && !isStoppedOnTrack) continue;
+      raw.push({
+        s: ((c.s % G.L) + G.L) % G.L,
+        dMin: c.d - carHalfW - 0.5,
+        dMax: c.d + carHalfW + 0.5,
+        lenHalf: carHalfL + 2.0,
+        warnR: 120,
+        truckId: null,
+        counterFlow: false,
+        vSigned: c.v || 0,
+      });
     }
-    const posSpace = G.hw - dMax;
-    const negSpace = dMin + G.hw;
+  }
+  // 2. Register active on-track tow trucks
+  if (R.trucks && R.trucks.length) {
+    const truckHalfL = Math.max(2.3, R.L * 0.54);
+    const truckHalfW = Math.max(1.05, R.W * 0.56);
+    for (let i = 0; i < R.trucks.length; i++) {
+      const tr = R.trucks[i];
+      if (Math.abs(tr.d) > G.hw + R.W * 1.8) continue;
+      const tgt = tr.targetCarId != null ? R.cars[tr.targetCarId] : null;
+      const includeTgt = !!(tgt && tgt.rec !== 'done' && Math.abs(tgt.d) <= G.hw + R.W * 1.8
+        && (tr.state === 'stage' || tr.state === 'align' || tr.state === 'work' || tr.state === 'tow' || tr.state === 'turnaround'));
+      let dMin = tr.d - truckHalfW - 0.5;
+      let dMax = tr.d + truckHalfW + 0.5;
+      let sCenter = ((tr.s % G.L) + G.L) % G.L;
+      let lenHalf = truckHalfL + 2.0;
+      if (includeTgt) {
+        dMin = Math.min(dMin, tgt.d - R.W * 0.5 - 0.5);
+        dMax = Math.max(dMax, tgt.d + R.W * 0.5 + 0.5);
+        const ds = wrapDs(tgt.s - tr.s, G.L);
+        sCenter = (((tr.s + ds * 0.5) % G.L) + G.L) % G.L;
+        lenHalf = Math.abs(ds) * 0.5 + Math.max(truckHalfL, R.L * 0.5) + 2.5;
+      }
+      const counterFlow = (tr.dir || 1) < 0;
+      raw.push({
+        s: sCenter,
+        dMin,
+        dMax,
+        lenHalf,
+        warnR: counterFlow ? 160 : 120,
+        truckId: tr.id,
+        counterFlow,
+        vSigned: (tr.v || 0) * (tr.dir || 1),
+      });
+    }
+  }
+  if (!raw.length) return;
+  // 3. Merge overlapping/nearby hazard zones (e.g., multi-car pileups or wreck + truck)
+  const mergeGap = R.L * 3.0;
+  let merged = true;
+  while (merged && raw.length > 1) {
+    merged = false;
+    for (let i = 0; i < raw.length && !merged; i++) {
+      for (let j = i + 1; j < raw.length; j++) {
+        const a = raw[i], b = raw[j];
+        const ds = wrapDs(b.s - a.s, G.L);
+        if (Math.abs(ds) <= a.lenHalf + b.lenHalf + mergeGap) {
+          const loS = Math.min(-a.lenHalf, ds - b.lenHalf);
+          const hiS = Math.max(a.lenHalf, ds + b.lenHalf);
+          a.s = (((a.s + (loS + hiS) * 0.5) % G.L) + G.L) % G.L;
+          a.lenHalf = (hiS - loS) * 0.5;
+          a.dMin = Math.min(a.dMin, b.dMin);
+          a.dMax = Math.max(a.dMax, b.dMax);
+          a.warnR = Math.max(a.warnR, b.warnR);
+          a.counterFlow = a.counterFlow || b.counterFlow;
+          if (a.truckId == null) a.truckId = b.truckId;
+          a.vSigned = a.counterFlow ? Math.min(a.vSigned, b.vSigned) : Math.min(a.vSigned, b.vSigned);
+          raw.splice(j, 1);
+          merged = true;
+          break;
+        }
+      }
+    }
+  }
+  // 4. Compute safe corridor for each merged cluster and publish to R.hazardZones and R.localYellows
+  const margin = R.W * 0.95;
+  for (let i = 0; i < raw.length; i++) {
+    const hz = raw[i];
+    const posSpace = G.hw - hz.dMax;
+    const negSpace = hz.dMin + G.hw;
     const safeSide = posSpace >= negSpace ? 1 : -1;
-    const margin = R.W * 0.95;
-    const safeLo = safeSide > 0 ? dMax + margin : -G.hw + R.W * 0.5;
-    const safeHi = safeSide > 0 ? G.hw - R.W * 0.5 : dMin - margin;
-    const counterFlow = (tr.dir || 1) < 0;
-    const warnR = counterFlow ? 160 : 120;
+    const safeLo = safeSide > 0 ? Math.min(G.hw - R.W * 0.5, hz.dMax + margin) : -G.hw + R.W * 0.5;
+    const safeHi = safeSide > 0 ? G.hw - R.W * 0.5 : Math.max(-G.hw + R.W * 0.5, hz.dMin - margin);
     zones.push({
-      s: sCenter,
-      dMin,
-      dMax,
-      lenHalf,
+      s: hz.s,
+      dMin: hz.dMin,
+      dMax: hz.dMax,
+      lenHalf: hz.lenHalf,
       safeSide,
       safeLo,
       safeHi,
-      warnR,
-      truckId: tr.id,
-      counterFlow,
-      vSigned: (tr.v || 0) * (tr.dir || 1),
+      warnR: hz.warnR,
+      truckId: hz.truckId,
+      counterFlow: hz.counterFlow,
+      vSigned: hz.vSigned,
     });
     ly.push({
-      s: sCenter,
-      d: (dMin + dMax) * 0.5,
-      r: warnR,
-      lenHalf,
+      s: hz.s,
+      d: (hz.dMin + hz.dMax) * 0.5,
+      r: hz.warnR,
+      lenHalf: hz.lenHalf,
       source: 'recovery',
-      truckId: tr.id,
+      truckId: hz.truckId,
       doubleYellow: true,
     });
   }

@@ -3,7 +3,7 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 import { hydrateDriverStyle } from './skills.js';
 
@@ -295,6 +295,7 @@ function sub(R, h, rng, ev) {
   const act = R._act || (R._act = []);
   act.length = 0;
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
+  updateRecoveryHazards(R);
   if (R.sc > 0 || R.scCar) scTick(R, act, h, ev, rng);
   if (R.incidentResponseMode !== 'marshals' && (R.sc > 0 || R.trucks.length > 0)) trucksTick(R, h, rng, ev);
   for (let i = 0; i < act.length; i++) act[i].s = (((act[i].p % 1) + 1) % 1) * G.L;

@@ -1223,7 +1223,7 @@ export function think(R, c, act, rng, lim) {
   const brakingHold = (c.in.brk || 0) > 0.22 && !straightBraking && (c.passSideT > 0 || passing || c.intent === 'DRAFTING');
   if (haz && c.reactT <= 0) {
     const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
-    wantD = leftClr >= rightClr ? Math.max(-lim, haz.d - R.W * 1.8) : Math.min(lim, haz.d + R.W * 1.8);
+    wantD = rightClr >= leftClr ? Math.min(lim, haz.d + R.W * 1.8) : Math.max(-lim, haz.d - R.W * 1.8);
     c.intent = 'AVOIDING';
     c.intentT = 0.22;
   } else if (beside) {
@@ -1260,7 +1260,13 @@ export function think(R, c, act, rng, lim) {
         const scOn = R.scCar && !R.scCar.standby ? R.scCar : null;
         const qG = c === R.scLead ? (scOn ? sGapOf(G, scOn, c) : 99) : (c.scAhead ? gapOf(R, c.scAhead, c) : 99);
         const truckNear = R.trucks.some(tr => Math.abs(sGapOf(G, tr, c)) < R.L * 14 && Math.abs(tr.d) < G.hw + R.W);
-        if (straightF > 0 && qG > R.L * 1.9 && !truckNear) {
+        const hazZoneNear = !!(R.hazardZones && R.hazardZones.some(hz => {
+          let ds = hz.s - c.s;
+          if (ds < -G.L * 0.5) ds += G.L;
+          else if (ds > G.L * 0.5) ds -= G.L;
+          return ds > -((hz.lenHalf || 8) + R.L * 3) && ds < Math.max(120, R.L * 14);
+        }));
+        if (straightF > 0 && qG > R.L * 1.9 && !truckNear && !hazZoneNear) {
           weave = straightF * Math.sin(R.t * Math.PI * 2 * (c.scWeaveFreq || 0.55) + (c.scWeavePhase || 0)) * R.W * (0.40 + 0.85 * agg);
         }
       }
@@ -1368,7 +1374,7 @@ export function think(R, c, act, rng, lim) {
         let g = hz.s - c.s;
         if (g < -G.L * 0.5) g += G.L;
         else if (g > G.L * 0.5) g -= G.L;
-        const aheadScan = Math.max(90, c.v * 4.5 + (hz.counterFlow ? 30 : 0));
+        const aheadScan = Math.max(120, c.v * 4.5 + (hz.counterFlow ? 30 : 0));
         const behindScan = (hz.lenHalf || 8) + R.L * 2.5;
         if (g < -behindScan || g > aheadScan) continue;
         // Clamp safe corridor inside sense.wallLo..sense.wallHi for narrow tracks

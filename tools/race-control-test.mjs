@@ -390,4 +390,163 @@ function wrapA(a) {
   console.log('5. Phase 2 recovery hazard zones, local yellow no-overtaking & corridor shift: PASS');
 }
 
+// 6. Safety Car and following pack avoid an on-track wreck before any tow truck arrives
+{
+  const { R, rng } = makeField('f4', 'monza', 4044, 5);
+  const G = R.G;
+  R.t = 10;
+  deploySafetyCar(R, []);
+  R.scPhase = 'PACING';
+  R.scT = 5;
+  const sc = R.scCar;
+  const scStartS = 0.02 * G.L;
+  const scStartP = 1 + scStartS / G.L;
+  const psSc = pose(G, scStartS, 0);
+  sc.standby = false;
+  sc.pitting = false;
+  sc.s = scStartS; sc.d = 0; sc.p = scStartP; sc.segIdx = Math.floor(scStartS / G.ds) % G.N;
+  sc.x = psSc.x; sc.y = psSc.y; sc.theta = psSc.a;
+  sc.v = R.scPaceV; sc.vLon = R.scPaceV; sc.vLat = 0;
+  sc.vx = Math.cos(psSc.a) * R.scPaceV; sc.vy = Math.sin(psSc.a) * R.scPaceV;
+  sc.omega = 0; sc.dTgt = 0; sc.vTgtS = R.scPaceV;
+
+  // Place a wrecked/stopped car in the middle of the track 220m ahead of the Safety Car
+  const wreck = R.cars[R.cars.length - 1];
+  const crashS = (scStartS + 220) % G.L;
+  const psW = pose(G, crashS, 0);
+  wreck.out = true;
+  wreck.rec = 'wait';
+  wreck.recT = 0;
+  wreck.s = crashS; wreck.d = 0; wreck.p = 1 + crashS / G.L; wreck.segIdx = Math.floor(crashS / G.ds) % G.N;
+  wreck.x = psW.x; wreck.y = psW.y; wreck.theta = psW.a;
+  wreck.v = 0; wreck.vx = 0; wreck.vy = 0; wreck.vLon = 0; wreck.vLat = 0;
+
+  // Queue the active pack cleanly behind the Safety Car on centerline
+  const pack = R.cars.filter(c => c !== wreck);
+  for (let k = 0; k < pack.length; k++) {
+    const c = pack[k];
+    const sC = (scStartS - (k + 1) * R.L * 3.0 + G.L) % G.L;
+    const psC = pose(G, sC, 0);
+    c.s = sC; c.d = 0; c.p = scStartP - ((k + 1) * R.L * 3.0) / G.L; c.segIdx = Math.floor(sC / G.ds) % G.N;
+    c.x = psC.x; c.y = psC.y; c.theta = psC.a;
+    c.v = R.scPaceV; c.vLon = R.scPaceV; c.vLat = 0;
+    c.vx = Math.cos(psC.a) * R.scPaceV; c.vy = Math.sin(psC.a) * R.scPaceV;
+    c.omega = 0; c.laneOffTgt = 0;
+  }
+
+  let sawPreTruckHazard = false;
+  let scMinLatAtWreck = Infinity;
+  let scPassed = false;
+  const packPassed = new Set();
+  const packMinLatAtWreck = new Map();
+  let wreckCollisions = 0;
+
+  for (let i = 0; i < 1200; i++) {
+    // Keep tow trucks un-dispatched for this test so we isolate pre-truck wreck avoidance
+    R.trucks.length = 0;
+    const evs = step(R, 0.05, rng);
+    if (i === 0 && R.hazardZones && R.hazardZones.length > 0) sawPreTruckHazard = true;
+    for (const e of evs) {
+      if ((e.type === 'hit' || e.type === 'crash') && (e.a === wreck || e.b === wreck || e.c === wreck)) {
+        wreckCollisions++;
+      }
+    }
+    let gSc = crashS - sc.s;
+    if (gSc < -G.L * 0.5) gSc += G.L;
+    else if (gSc > G.L * 0.5) gSc -= G.L;
+    if (Math.abs(gSc) < R.L * 1.2) {
+      scMinLatAtWreck = Math.min(scMinLatAtWreck, Math.abs(sc.d - wreck.d));
+    }
+    if (gSc < -20 && gSc > -200) scPassed = true;
+
+    for (const c of pack) {
+      let gC = crashS - c.s;
+      if (gC < -G.L * 0.5) gC += G.L;
+      else if (gC > G.L * 0.5) gC -= G.L;
+      if (Math.abs(gC) < R.L * 1.2) {
+        const prev = packMinLatAtWreck.get(c.id) ?? Infinity;
+        packMinLatAtWreck.set(c.id, Math.min(prev, Math.abs(c.d - wreck.d)));
+      }
+      if (gC < -20 && gC > -200) packPassed.add(c.id);
+    }
+    if (scPassed && packPassed.size === pack.length) break;
+  }
+
+  assert.ok(sawPreTruckHazard, 'Expected R.hazardZones to include on-track wreck before any tow truck arrives');
+  assert.ok(scPassed, 'Expected Safety Car to pass the wreck');
+  assert.ok(scMinLatAtWreck > R.W * 1.05, `Expected Safety Car to shift into open corridor past wreck, min lat clearance=${scMinLatAtWreck.toFixed(2)}m`);
+  assert.equal(packPassed.size, pack.length, `Expected all ${pack.length} following cars to pass the wreck, got ${packPassed.size}`);
+  for (const c of pack) {
+    const clr = packMinLatAtWreck.get(c.id) ?? 0;
+    assert.ok(clr > R.W * 0.95, `Expected car ${c.id} to shift into open corridor past wreck, min lat clearance=${clr.toFixed(2)}m`);
+  }
+  assert.equal(wreckCollisions, 0, `Expected zero collisions with wreck, got ${wreckCollisions}`);
+  console.log(`6. Pre-truck SC & pack wreck avoidance (scClr=${scMinLatAtWreck.toFixed(2)}m, minPackClr=${Math.min(...packMinLatAtWreck.values()).toFixed(2)}m): PASS`);
+}
+
+// 7. Dual tow-truck passing & pit-throat yielding: Truck 1 towing in while Truck 2 dispatches enroute in same corridor
+{
+  const { R, rng } = makeField('f4', 'monza', 5055, 6);
+  const G = R.G;
+  for (let i = 0; i < 120; i++) step(R, 0.05, rng);
+
+  const wreck1 = R.cars[3];
+  const s1 = 0.065 * G.L;
+  const ps1 = pose(G, s1, G.pitSide * G.hw * 0.65);
+  wreck1.p = Math.floor(wreck1.p) + 0.065;
+  wreck1.s = s1; wreck1.d = G.pitSide * G.hw * 0.65;
+  wreck1.x = ps1.x; wreck1.y = ps1.y; wreck1.theta = ps1.a;
+  wreck1.v = 0; wreck1.vx = 0; wreck1.vy = 0;
+  step(R, 0.01, rng);
+  retire(R, wreck1, 'Crash', rng, []);
+  if (R.sc <= 0) deploySafetyCar(R, []);
+
+  const wreck2 = R.cars[4];
+  let dispatched2 = false;
+  let sawConcurrent = false;
+  let truckCollisions = 0;
+  let minTruckDist = Infinity;
+  const truckHalfL = Math.max(2.3, R.L * 0.54);
+  const truckHalfW = Math.max(1.05, R.W * 0.56);
+
+  for (let i = 0; i < 9000; i++) {
+    step(R, 0.05, rng);
+    const t1 = R.trucks.find(t => t.targetCarId === wreck1.id);
+    if (!dispatched2 && t1 && t1.state === 'tow') {
+      // Dispatch Truck 2 enroute through the same pit-exit / track corridor while Truck 1 is towing back
+      dispatched2 = true;
+      const s2 = 0.085 * G.L;
+      const ps2 = pose(G, s2, G.pitSide * G.hw * 0.6);
+      wreck2.p = Math.floor(wreck2.p) + 0.085;
+      wreck2.s = s2; wreck2.d = G.pitSide * G.hw * 0.6;
+      wreck2.x = ps2.x; wreck2.y = ps2.y; wreck2.theta = ps2.a;
+      wreck2.v = 0; wreck2.vx = 0; wreck2.vy = 0;
+      retire(R, wreck2, 'Crash', rng, []);
+    }
+    if (R.trucks.length === 2) {
+      const [a, b] = R.trucks;
+      if ((a.state === 'tow' && b.state === 'enroute') || (b.state === 'tow' && a.state === 'enroute')) {
+        sawConcurrent = true;
+      }
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist < minTruckDist) minTruckDist = dist;
+      let ds = Math.abs(a.s - b.s);
+      if (ds > G.L * 0.5) ds = G.L - ds;
+      const dd = Math.abs(a.d - b.d);
+      if (ds < truckHalfL * 1.95 && dd < truckHalfW * 1.95) {
+        truckCollisions++;
+      }
+    }
+    if (dispatched2 && wreck1.rec === 'done' && wreck2.rec === 'done' && R.trucks.length === 0) break;
+  }
+
+  assert.ok(dispatched2, 'Expected Wreck 2 to be dispatched while Truck 1 was towing');
+  assert.ok(sawConcurrent, 'Expected Truck 1 (tow) and Truck 2 (enroute) to be active concurrently');
+  assert.equal(truckCollisions, 0, `Expected zero truck-to-truck collisions, got ${truckCollisions} (minDist=${minTruckDist.toFixed(2)}m)`);
+  assert.equal(wreck1.rec, 'done', `Expected Wreck 1 recovery to complete, got rec=${wreck1.rec}`);
+  assert.equal(wreck2.rec, 'done', `Expected Wreck 2 recovery to complete, got rec=${wreck2.rec}`);
+  assert.equal(R.trucks.length, 0, `Expected all tow trucks to return home cleanly, got ${R.trucks.length} remaining`);
+  console.log(`7. Dual tow-truck passing & pit-throat yield (minDist=${minTruckDist.toFixed(2)}m, collisions=0): PASS`);
+}
+
 console.log('race-control-test: all assertions passed');
