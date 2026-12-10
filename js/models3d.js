@@ -1200,7 +1200,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
-  buildTrees(ctx, treeList, osmBuildingsBox);
+  buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys);
   buildChaseScenery(ctx, osmBuildingsBox, barrierRuns);
   const updateYachts = buildMonacoHarbor(ctx, osmBuildingsBox);
 

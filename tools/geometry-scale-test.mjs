@@ -4,6 +4,8 @@ import { geo } from '../js/geometry.js';
 import { TIER } from '../js/data.js';
 import { playerStats, aiStats } from '../js/skills.js';
 import { newRace } from '../js/sim.js';
+import { buildEnvCache } from '../js/render-env.js';
+import { makeTrackClearance, makeTreeClearance, TREE_BARRIER_MARGIN } from '../js/track3d-math.js';
 
 const EXPECTED_HW = { road: 7.5, street: 6.0, kart: 4.5, oval: 11.0 };
 
@@ -180,6 +182,70 @@ for (const t of Object.values(TRACKS)) {
   assert.ok(rSpa.kLocal[40] > 0.11, `Spa La Source kLocal[40]=${rSpa.kLocal[40].toFixed(4)} should be > 0.11`);
   assert.ok(rSpa.corridorSignedK[40] > 0.09, `Spa La Source corridorSignedK[40]=${rSpa.corridorSignedK[40].toFixed(4)} should be > 0.09`);
   assert.ok(rSpa.inMax[40] < gSpa.hw, `Spa La Source inMax[40]=${rSpa.inMax[40].toFixed(2)}m should be < hw=${gSpa.hw}m`);
+}
+
+// Tree barrier-clearance check across all 18 tracks (global segment check, OSM + procedural groves)
+{
+  const hashStr = (s) => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  };
+  const mulberry32 = (a) => () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  for (const T of Object.values(TRACKS)) {
+    const G = geo(T);
+    const envCache = buildEnvCache(T.env);
+    const clearance = makeTrackClearance(G);
+    const isTreeClear = makeTreeClearance({ clearance, envCache });
+    const accepted = [];
+    for (const item of envCache) {
+      if (item.f.outer && item.kind === 'forest' && item.trees) {
+        for (const tr of item.trees) {
+          if (isTreeClear(tr.wx, tr.wy)) accepted.push(tr);
+        }
+      }
+    }
+    if (T.type !== 'street' && accepted.length < 140) {
+      const rng = mulberry32(hashStr(T.id || 'trees'));
+      const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(80, (bx1 - bx0) * 0.35), groveCenters = [];
+      for (let g = 0; g < 36 && groveCenters.length < 22; g++) {
+        const gx = bx0 - pad + rng() * (bx1 - bx0 + pad * 2), gy = by0 - pad + rng() * (by1 - by0 + pad * 2);
+        if (isTreeClear(gx, gy, { buildingPad: 10 })) groveCenters.push([gx, gy]);
+      }
+      for (const [gx, gy] of groveCenters) {
+        const count = 5 + Math.floor(rng() * 7);
+        for (let t = 0; t < count; t++) {
+          const a = rng() * Math.PI * 2, rad = 3.5 + rng() * 20, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
+          if (isTreeClear(tx, ty, { buildingPad: 5 })) accepted.push({ wx: tx, wy: ty });
+        }
+      }
+    }
+    // Brute-force verify every accepted tree against every track segment
+    for (const tr of accepted) {
+      for (let i = 0; i < G.N; i++) {
+        const j = (i + 1) % G.N;
+        const ax = G.cx[i], ay = G.cy[i], bx = G.cx[j], by = G.cy[j];
+        const abx = bx - ax, aby = by - ay, len2 = abx * abx + aby * aby;
+        const u = len2 > 1e-9 ? Math.max(0, Math.min(1, ((tr.wx - ax) * abx + (tr.wy - ay) * aby) / len2)) : 0;
+        const dx = tr.wx - (ax + abx * u), dy = tr.wy - (ay + aby * u);
+        const dist = Math.hypot(dx, dy);
+        const nx = G.nx[i] * (1 - u) + G.nx[j] * u, ny = G.ny[i] * (1 - u) + G.ny[j] * u;
+        const wall = (dx * nx + dy * ny) >= 0
+          ? G.wallPos[i] * (1 - u) + G.wallPos[j] * u
+          : G.wallNeg[i] * (1 - u) + G.wallNeg[j] * u;
+        assert.ok(dist > wall + TREE_BARRIER_MARGIN - 1e-6,
+          `${T.id}: tree (${tr.wx.toFixed(1)}, ${tr.wy.toFixed(1)}) violates barrier clearance at seg ${i} (dist=${dist.toFixed(2)} <= wall=${wall.toFixed(2)} + ${TREE_BARRIER_MARGIN})`);
+      }
+      assert.ok(clearance.pitClearance(tr.wx, tr.wy) > 3.5 - 1e-6,
+        `${T.id}: tree (${tr.wx.toFixed(1)}, ${tr.wy.toFixed(1)}) violates pit clearance`);
+    }
+  }
 }
 
 console.log('geometry-scale-test: all assertions passed');

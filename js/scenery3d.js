@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { pose, pitOffsetAt } from './geometry.js';
 import { hash2 } from './render-env.js';
-import { clipPolylineByClearance, roundPolylineCorners, planBarrierBoards } from './track3d-math.js';
+import { clipPolylineByClearance, roundPolylineCorners, planBarrierBoards, makeTreeClearance, TREE_BARRIER_MARGIN } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat } from './cars3d-geom.js';
 import { hashStr, mulberry32, createOsmGrassTexture, createForestFloorTexture, createRunoffTexture, createFarmlandTexture, createPaddockTexture, createFacadeTexture, createRoofTexture, createGrandstandTexture, createWaterMaterial } from './textures3d.js';
 import { overlapsBuildings, mergeGeos, triangulatePolyGeo, extrudeBuildingGeos, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, buildFenceRibbonGeo, buildDeciduousCrownGeo, buildCypressCrownGeo, addMergedGround } from './geo3d.js';
@@ -42,7 +42,7 @@ export function buildOsmScenery(ctx) {
         if (g) polyBuckets.forest.push(g);
         if (item.trees) {
           for (const tr of item.trees) {
-            if (clearance.asphaltClearance(tr.wx, tr.wy) > 3.6) treeList.push(tr);
+            if (clearance.isOutsideBarriers(tr.wx, tr.wy, TREE_BARRIER_MARGIN)) treeList.push(tr);
           }
         }
       } else if (kind === 'water') {
@@ -233,32 +233,33 @@ export function buildOsmScenery(ctx) {
 }
 
 
-export function buildTrees(ctx, treeList, osmBuildingsBox) {
-  const { G, T, toWorld, scale, group, theme, isStreet, isMed, clearance } = ctx;
-  const overlapsBuilding = (mx, my, padM) => overlapsBuildings(osmBuildingsBox, mx, my, padM);
-  if (!isStreet && treeList.length < 140) {
+export function buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys = null) {
+  const { G, T, toWorld, scale, group, theme, isStreet, isMed, clearance, envCache } = ctx;
+  const isTreeClear = makeTreeClearance({ clearance, envCache, osmBuildingsBox, osmExcludePolys });
+  const validTrees = treeList.filter(tr => isTreeClear(tr.wx, tr.wy));
+  if (!isStreet && validTrees.length < 140) {
     const rng = mulberry32(hashStr(T.id || 'trees'));
     const [bx0, by0, bx1, by1] = G.bounds, pad = Math.max(80, (bx1 - bx0) * 0.35), groveCenters = [];
     for (let g = 0; g < 36 && groveCenters.length < 22; g++) {
       const gx = bx0 - pad + rng() * (bx1 - bx0 + pad * 2), gy = by0 - pad + rng() * (by1 - by0 + pad * 2);
-      if (clearance.asphaltClearance(gx, gy) > G.hw * 2.2 && clearance.pitClearance(gx, gy) > 4.0 && !overlapsBuilding(gx, gy, 10) && !ctx.isCamForeground(gx, gy)) groveCenters.push([gx, gy]);
+      if (isTreeClear(gx, gy, { buildingPad: 10 }) && !ctx.isCamForeground(gx, gy)) groveCenters.push([gx, gy]);
     }
     for (const [gx, gy] of groveCenters) {
       const count = 5 + Math.floor(rng() * 7);
       for (let t = 0; t < count; t++) {
         const a = rng() * Math.PI * 2, rad = 3.5 + rng() * 20, tx = gx + Math.cos(a) * rad, ty = gy + Math.sin(a) * rad;
-        if (clearance.asphaltClearance(tx, ty) > G.hw * 1.4 && clearance.pitClearance(tx, ty) > 3.0 && !overlapsBuilding(tx, ty, 5) && !ctx.isCamForeground(tx, ty)) {
-          treeList.push({ wx: tx, wy: ty, r: 2.4 + rng() * 3.2, ci: Math.floor(rng() * 3) });
+        if (isTreeClear(tx, ty, { buildingPad: 5 }) && !ctx.isCamForeground(tx, ty)) {
+          validTrees.push({ wx: tx, wy: ty, r: 2.4 + rng() * 3.2, ci: Math.floor(rng() * 3) });
         }
       }
     }
   }
-  if (!treeList.length) return;
+  if (!validTrees.length) return;
 
-  let chosen = treeList;
+  let chosen = validTrees;
   const MAX_TREES = 2200;
-  if (treeList.length > MAX_TREES) {
-    chosen = [...treeList]
+  if (validTrees.length > MAX_TREES) {
+    chosen = [...validTrees]
       .map(t => ({ t, d: clearance.approxTrackDist2(t.wx, t.wy) }))
       .sort((a, b) => a.d - b.d)
       .slice(0, MAX_TREES)
