@@ -109,7 +109,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const inPitSpan = !!(G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS + 10);
     const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
     const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
-    const kerbAllow = G.hw - W * (R.street ? 0.26 : 0.36);
+    const kerbAllow = G.hw - W * (R.street ? 0.26 : 0.48);
     const pitCap = G.hw - W * 0.78;
     const hiBase = Math.min(baseLim, wPos, (inPitSpan && G.pitSide > 0) ? pitCap : Infinity);
     const loBase = Math.min(baseLim, wNeg, (inPitSpan && G.pitSide < 0) ? pitCap : Infinity);

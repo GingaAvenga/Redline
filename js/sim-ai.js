@@ -104,7 +104,7 @@ function followBuf(R, c) {
 }
 function carSideMargin(R, c) {
   const tight = clamp((modeAgg(c) + (c.drv?.skill ?? 0.6)) * 0.5, 0, 1);
-  if (R.openWheel) return R.W * (1.62 - tight * 0.20);
+  if (R.openWheel) return R.W * (1.62 - tight * 0.12);
   if (R.carKind === 'kart') return R.W * (1.30 - tight * 0.10);
   return R.W * (1.36 - tight * 0.12);
 }
@@ -119,7 +119,7 @@ function laneClear(R, c, act, d, minG, maxG, ignore = null) {
   return true;
 }
 function pickPassLane(R, c, act, A, ag, lim, apex, idealD) {
-  const passLim = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.15 : lim;
+  const passLim = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.25 : lim;
   const passGap = R.carKind === 'kart' ? R.W * 1.36 : R.W * 1.45, minClr = R.carKind === 'kart' ? R.W * 1.24 : R.W * 1.28;
   const goal = apex ? Math.sign(apex) * passLim * 0.85 : idealD;
   let bestD = null, bestSide = 0, bestScore = Infinity;
@@ -181,9 +181,10 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const nLook = Math.min(70, Math.floor(G.N * 0.4));
   const aeroK = (0.5 * 1.225 * (R.veh.ClA || 0) * dfPlan) / (R.veh.mass * 9.81);
   const dragK = (0.5 * 1.225 * (R.veh.CdA || 0) * pace.dragScale) / R.veh.mass;
+  const lowDf = R.carKind === 'kart' || (R.veh.ClA || 0) < 1.6;
   const aMech = R.veh.maxBrakeG * 9.81 * 0.88 * (dmgSev > 0 ? (1 - (c.latGripPen || 0) * 0.5) * (c.puncture > 0 ? 0.62 : 1) : 1);
   const brkMargin = (c.mode === 'push' ? 0.97 : c.mode === 'conserve' ? 0.87 : 0.93)
-    * (c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? 1.03 : 1)
+    * (c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? (lowDf ? 1.00 : 1.03) : 1)
     * (1 - dmgSev * 0.18);
   let vPlan = vTerm * 1.15;
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
@@ -192,13 +193,23 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const veh = R.veh, mu0 = veh.mu0, loadSens = veh.loadSens || 0;
   // Calibrate estimated maxLatAccel to achievable steady-state tire lateral grip; adaptV dials back tricky corners
   const classMuFrac = R.carKind === 'kart' ? 0.97 : (R.veh.ClA || 0) < 1.6 ? 0.93 : 0.86;
-  const brkUtil = clamp(0.79 + modeAgg(c) * 0.05 + (c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? 0.02 : 0), 0.79, 0.86);
+  const brkUtil = clamp(0.79 + modeAgg(c) * (lowDf ? 0.03 : 0.05) + (!lowDf && c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? 0.02 : 0), 0.79, lowDf ? 0.82 : 0.86);
   const vehWf = veh.wf ?? 0.46;
   const vehAeroBal = veh.aeroBal ?? vehWf;
   const vehBrkBias = Math.max(0.50, veh.brakeBias ?? 0.62);
-  const muBase = muPlan * classMuFrac * drvMargin;
+  const effMuCap = (c.diveT > 0 && dmgSev < 0.25) ? 1.005 : 0.985;
+  const muBase = muPlan * Math.min(effMuCap, classMuFrac * drvMargin);
   const cosBank = G.cosBank, sinBank = G.sinBank;
   const refLine = R.corridorLine || G.line;
+  let isBeside = c.intent === 'SIDE_BY_SIDE';
+  if (!isBeside && R.sc <= 0) {
+    for (let oi = 0; oi < act.length; oi++) {
+      const o = act[oi];
+      if (o === c) continue;
+      if (Math.abs(gapOf(R, o, c)) < R.L * 1.15 && Math.abs(o.d - c.d) < R.W * 2.6) { isBeside = true; break; }
+    }
+  }
+  const offLineNow = Math.abs(c.d - refLine[i0]) > 0.35 * R.W;
   let lastKEff = 0, lastDsStep = G.ds;
   const capAt = k => {
     const j = (i0 + k) % G.N;
@@ -224,7 +235,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     const ls = clamp(1 - loadSens * (1.5 * aeroK * vRef * vRef + 0.35), 0.65, 1.0);
     const chicane = R.chicaneFactor ? R.chicaneFactor[j] : 1.0;
     const adaptM = c.adaptV ? adaptValAt(c.adaptV, G, j * G.ds) : 1.0;
-    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM;
+    const sbsOffM = isBeside ? 0.95 : ((off > 0.35 * R.W || offLineNow) ? 0.965 : 1.0);
+    return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muBase * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM * sbsOffM;
   };
   const stepBrake = (vCur, kEff) => {
     const fzNorm = 1 + aeroK * vCur * vCur;
@@ -395,7 +407,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
             && (latSepTgt > latSepNow + 0.08 || latSepNow >= R.W * 1.0)
             && Math.abs(planTgt - blkPlanTgt) >= R.W * 1.12
             && laneClear(R, c, act, planTgt, -R.L * 1.0, bg + R.L * 1.5, blk)
-            && (tToClear + 0.08 < ttcRaw))
+            && (tToClear + 0.22 < ttcRaw))
         );
       if (!clearing) {
         const clearGap = Math.max(0, bg - R.L);
@@ -694,7 +706,7 @@ export function pedals(R, c, vd, pace, rng) {
     peakBrk *= brkMod;
     c.inCmd.brk = clamp(peakBrk, 0, 1);
     if (!scCoast && !c._trafficBrakeReq && c.inCmd.brk < 0.14 && vErr > -1.2) {
-      c.inCmd.thr = clamp((0.14 - c.inCmd.brk) / 0.14, 0, 1) * 0.22;
+      c.inCmd.thr = clamp((0.14 - c.inCmd.brk) / 0.14, 0, 1) * (R.openWheel ? 0.10 : 0.22);
     }
   }
   if (c.inCmd.thr > 0 && R.veh.driveBias < 0.5 && c.v > 1) {
@@ -721,7 +733,8 @@ export function pedals(R, c, vd, pace, rng) {
   }
   const vOver = Math.min(20, R.veh.vmax * 0.22);
   const boldArch = c.drv?.arch === 'Aggressive' || c.drv?.arch === 'Late Braker';
-  const betaThresh = boldArch ? 0.17 : (0.13 + clamp(modeAgg(c) - 0.55, 0, 0.45) * 0.04);
+  const betaThreshRaw = boldArch ? 0.17 : (0.13 + clamp(modeAgg(c) - 0.55, 0, 0.45) * 0.04);
+  const betaThresh = R.openWheel ? Math.min(0.145, betaThreshRaw) : betaThreshRaw;
   const betaGain = boldArch ? 2.2 : 2.8;
   if (c.inCmd.thr > 0 && c.v > vOver && Math.abs(c.beta || 0) > betaThresh) {
     c.inCmd.thr *= clamp(1 - (Math.abs(c.beta) - betaThresh) * betaGain, boldArch ? 0.30 : 0.25, 1);
