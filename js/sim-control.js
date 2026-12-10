@@ -489,9 +489,9 @@ function stepSafetyCar(R, lead, h) {
     } else if (lead) {
       if (phase === 'CATCHING_LEADER') vTgt = R.scPaceV * 0.68;
       else {
-        // Gentle proportional trim keeps the leader ~2.4 car lengths back with no step changes
+        // Gentle proportional trim keeps the leader ~3.6 car lengths back with no step changes
         const gLead = (sc.p - lead.p) * G.L;
-        vTgt = R.scPaceV * (1 + clamp((R.L * 2.4 - gLead) / (R.L * 24), -0.06, 0.06));
+        vTgt = R.scPaceV * (1 + clamp((R.L * 3.6 - gLead) / (R.L * 24), -0.06, 0.06));
       }
     }
     if (sc.vTgtS == null) sc.vTgtS = sc.v;
@@ -694,11 +694,11 @@ export function scTick(R, act, h, ev, rng) {
     R.scPickT = (R.scPickT || 0) + h;
     const gLead = (sc.p - lead.p) * G.L;
     const same = train.filter(c => c.p > lead.p - 1);
-    const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 6);
-    if ((gLead < R.L * 6 && bunched) || R.scPickT > R.base * 2.5) R.scPhase = 'PACING';
+    const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 8);
+    if ((gLead < R.L * 8 && bunched) || R.scPickT > R.base * 2.5) R.scPhase = 'PACING';
   } else if (phase === 'PACING') {
     const same = train.filter(c => c.p > lead.p - 1);
-    const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 5);
+    const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 7);
     const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'work' && c.rec !== 'towed');
     const trucksHome = R.trucks.length === 0;
     let ready = bunched && wrecksClear && trucksHome && R.scT > 8;

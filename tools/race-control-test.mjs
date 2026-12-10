@@ -115,7 +115,7 @@ function wrapA(a) {
       const act = R.cars.filter(c => !c.out && !c.done && c.pitState === 'none').sort((a, b) => b.p - a.p);
       for (let k = 1; k < act.length; k++) {
         const g = (act[k - 1].p - act[k].p) * G.L;
-        if (g > R.L * 1.4 && g < R.L * 3.5 && act[k].v > 15 && G.cn[act[k].segIdx] < 0.08) {
+        if (g > R.L * 1.4 && g < R.L * 4.5 && act[k].v > 15 && G.cn[act[k].segIdx] < 0.08) {
           pacingSamples++;
           if (act[k].in.brk > 0.25) pacingBrakes++;
           if (act[k].in.thr < 0.05 && act[k].in.brk < 0.05) pacingCoasts++;
@@ -547,6 +547,68 @@ function wrapA(a) {
   assert.equal(wreck2.rec, 'done', `Expected Wreck 2 recovery to complete, got rec=${wreck2.rec}`);
   assert.equal(R.trucks.length, 0, `Expected all tow trucks to return home cleanly, got ${R.trucks.length} remaining`);
   console.log(`7. Dual tow-truck passing & pit-throat yield (minDist=${minTruckDist.toFixed(2)}m, collisions=0): PASS`);
+}
+
+// 8. Safety Car queue spacing & zero rear-end collisions through heavy braking corners
+{
+  const { R, rng } = makeField('f4', 'monza', 2026, 9);
+  const G = R.G;
+  // Race 2s off the line so the pack is moving toward pit exit, then deploy SC right ahead of the leader
+  for (let i = 0; i < 40; i++) step(R, 0.05, rng);
+  if (R.sc <= 0) deploySafetyCar(R, []);
+  assert.ok(R.sc > 0, 'Expected Safety Car to be active');
+
+  let scRearEnds = 0;
+  let carRearEnds = 0;
+  let minScBumperGap = Infinity;
+  let minCarBumperGap = Infinity;
+  let queuedSamples = 0;
+
+  // Keep SC out for ~2.5 laps (prevent early recall by holding scT < 8 or pacing)
+  // Step for 3600 ticks (180s = ~2.5 SC laps at Monza)
+  const startLeadP = Math.max(...R.cars.map(c => c.p));
+  for (let i = 0; i < 3600; i++) {
+    // Keep SC in PACING for at least 2 full laps after deployment so we test multiple heavy braking corners
+    const leadP = Math.max(...R.cars.filter(c => !c.out && !c.done).map(c => c.p));
+    if (R.scPhase === 'PACING' && leadP - startLeadP < 2.2) {
+      R.scT = Math.min(R.scT, 6.0);
+    }
+    step(R, 0.05, rng);
+    if (R.sc <= 0) break;
+
+    const sc = R.scCar;
+    const act = R.cars.filter(c => !c.out && !c.done && c.pitState === 'none').sort((a, b) => b.p - a.p);
+    if (sc && !sc.standby && R.scPhase !== 'DEPLOYING' && act.length > 0) {
+      const lead = act[0];
+      let dsSc = sc.s - lead.s;
+      if (dsSc < -G.L * 0.5) dsSc += G.L;
+      else if (dsSc > G.L * 0.5) dsSc -= G.L;
+      const bumperSc = dsSc - R.L;
+      if (dsSc > -R.L && dsSc < R.L * 10) {
+        if (bumperSc < minScBumperGap) minScBumperGap = bumperSc;
+        if (bumperSc <= 0 && Math.abs(sc.d - lead.d) < R.W * 1.05) scRearEnds++;
+      }
+      if (R.scPhase === 'PICKING_UP_FIELD' || R.scPhase === 'PACING') {
+        for (let k = 1; k < act.length; k++) {
+          const front = act[k - 1], back = act[k];
+          const g = (front.p - back.p) * G.L;
+          if (g > -R.L && g < R.L * 8) {
+            const bumper = g - R.L;
+            queuedSamples++;
+            if (bumper < minCarBumperGap) minCarBumperGap = bumper;
+            if (bumper <= 0 && Math.abs(front.d - back.d) < R.W * 1.05) carRearEnds++;
+          }
+        }
+      }
+    }
+  }
+
+  assert.ok(queuedSamples > 500, `Expected substantial SC queue samples, got ${queuedSamples}`);
+  assert.equal(scRearEnds, 0, `Expected zero car-to-SC rear-end collisions, got ${scRearEnds} (minScBumperGap=${minScBumperGap.toFixed(2)}m)`);
+  assert.equal(carRearEnds, 0, `Expected zero car-to-car rear-end collisions in SC queue, got ${carRearEnds} (minCarBumperGap=${minCarBumperGap.toFixed(2)}m)`);
+  assert.ok(minScBumperGap > 0.8, `Expected safe positive leader-to-SC bumper gap, got ${minScBumperGap.toFixed(2)}m`);
+  assert.ok(minCarBumperGap > 0.4, `Expected safe positive car-to-car bumper gap in SC queue, got ${minCarBumperGap.toFixed(2)}m`);
+  console.log(`8. SC queue spacing & zero rear-ends (minScGap=${minScBumperGap.toFixed(2)}m, minCarGap=${minCarBumperGap.toFixed(2)}m, samples=${queuedSamples}): PASS`);
 }
 
 console.log('race-control-test: all assertions passed');

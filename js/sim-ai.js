@@ -185,7 +185,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const insideAtkPlan = c.intent === 'ATTACK_INSIDE';
   const drvMargin = (c.mode === 'push' ? 1.02 : c.mode === 'conserve' ? 0.94 : 0.985)
     * drvSkillScale
-    * (c.diveT > 0 && !insideAtkPlan && dmgSev < 0.25 ? 1.03 : 1)
+    * (R.sc <= 0 && c.diveT > 0 && !insideAtkPlan && dmgSev < 0.25 ? 1.03 : 1)
     * dmgPaceScale
     * (1 + (R.sc <= 0 && c.pitState === 'none' ? c.paceBias * (cn > 0.18 ? 1 : 0.25) : 0));
   const muPlan = Math.max(0.35, pace.muScale * (c.offTrack ? 0.58 : 1) * (1 - (c.latGripPen || 0)) * (c.puncture > 0 ? 0.52 : 1));
@@ -197,8 +197,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const dragK = (0.5 * 1.225 * (R.veh.CdA || 0) * pace.dragScale) / R.veh.mass;
   const lowDf = R.carKind === 'kart' || (R.veh.ClA || 0) < 1.6;
   const aMech = R.veh.maxBrakeG * 9.81 * 0.88 * (dmgSev > 0 ? (1 - (c.latGripPen || 0) * 0.5) * (c.puncture > 0 ? 0.62 : 1) : 1);
-  const brkMargin = (c.mode === 'push' ? 0.97 : c.mode === 'conserve' ? 0.87 : 0.93)
-    * (c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? (lowDf ? 1.00 : 1.03) : 1)
+  const brkMargin = (R.sc > 0 ? 0.85 : (c.mode === 'push' ? 0.97 : c.mode === 'conserve' ? 0.87 : 0.93))
+    * (R.sc <= 0 && c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? (lowDf ? 1.00 : 1.03) : 1)
     * (1 - dmgSev * 0.18);
   let vPlan = vTerm * 1.15;
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
@@ -312,27 +312,46 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       vd = Math.min(vd, R.scDeltaV || R.k * 0.52); // SC not yet in front: settle at the caution delta speed
     } else if (q1) {
       const paceV = R.scPaceV || R.k * 0.48;
-      const wantGap = R.L * 2.25 * (c.scGapPref || 1);
+      const vAhead = Math.max(0, q1.v || 0);
+      const pref = c.scGapPref || 1;
+      const wantGap = q1 === scOn
+        ? R.L * Math.max(3.0, 3.05 * pref) + vAhead * 0.14
+        : R.L * Math.max(2.2, 2.35 * pref) + vAhead * 0.12;
       const vSC = scOn && phase !== 'DEPLOYING' ? clamp(scOn.v, 6, paceV * 1.15) : paceV;
       const useQ2 = q2 && q2 !== q1;
-      const vRef = q1 === scOn ? vSC : 0.5 * q1.v + 0.25 * (useQ2 ? q2.v : vSC) + 0.25 * vSC;
+      const vBlend = q1 === scOn ? vSC : 0.55 * vAhead + 0.25 * (useQ2 ? q2.v : vSC) + 0.20 * vSC;
       const e1 = g1 - wantGap;
-      const eBlend = useQ2 ? 0.72 * e1 + 0.28 * (gapTo(q2) - wantGap * 2) : e1;
-      const dv1 = c.v - q1.v;
+      const vRef = (q1.braking || vAhead < vSC - 1.5) ? Math.min(vBlend, vAhead) : vBlend;
+      const eBlend = useQ2 ? 0.75 * e1 + 0.25 * (gapTo(q2) - wantGap * 2) : e1;
+      const dv1 = c.v - vAhead;
       const db = R.L * 0.25;
       const eEff = Math.abs(eBlend) <= db ? 0 : eBlend - Math.sign(eBlend) * db;
-      if (e1 > R.L * 3.0) {
-        const aCatch = Math.min(3.2, R.veh.maxBrakeG * 9.81 * 0.16);
-        let vCatch = Math.min(R.k * 0.85, vRef + Math.sqrt(2 * aCatch * (e1 - R.L * 1.2)));
+      const vFollow = Math.max(3, vRef + clamp(0.30 * eEff - 0.65 * dv1, -Math.max(5, vRef * 0.45), Math.max(4, vRef * 0.26)));
+      if (e1 > R.L * 2.0) {
+        const aCatch = Math.min(1.4, R.veh.maxBrakeG * 9.81 * 0.09);
+        let vCatch = Math.min(R.k * 0.82, vRef + Math.sqrt(2 * aCatch * Math.max(0, e1 - R.L * 1.5)));
         if (catching) vCatch = Math.min(vCatch, R.scDeltaV || vCatch);
-        vd = Math.min(vd, vCatch);
+        vd = Math.min(vd, Math.max(vFollow, vCatch));
       } else {
-        const vFollow = Math.max(4, vRef + clamp(0.32 * eEff - 0.48 * dv1, -Math.max(4, vRef * 0.32), Math.max(4, vRef * 0.28)));
         vd = Math.min(vd, vFollow);
       }
-      if (g1 < R.L * 1.35 && g1 > -R.L) {
-        vd = Math.min(vd, Math.max(0, q1.v - (R.L * 1.35 - g1) * 1.4));
-        if (dv1 > 0.8) c._scEmergencyBrake = true;
+      // Proactive closing-rate damping & conservative braking inside SC buffer
+      const clearGap = Math.max(0, g1 - R.L);
+      const aScBrk = Math.max(4.0, maxFollowDecel(R) * 0.55);
+      const q1Decel = q1.braking ? Math.max(0, -(q1.axLon || 0)) : 0;
+      const dvEff = Math.max(0, dv1) + q1Decel * 0.25;
+      const stopGap = dvEff > 0 ? (dvEff * dvEff) / (2 * aScBrk) + dvEff * 0.25 : 0;
+      const minSafeClear = isLead ? R.L * 1.4 : R.L * 0.9;
+      if (g1 > -R.L && dvEff > 0.35 && clearGap <= stopGap + minSafeClear) {
+        const avail = Math.max(0, clearGap - minSafeClear - dvEff * 0.20);
+        const vSafe = Math.max(0, vAhead + Math.sqrt(2 * aScBrk * avail) - q1Decel * 0.25);
+        vd = Math.min(vd, vSafe);
+        if (c.v > vSafe + 0.8 && (dvEff > 1.2 || q1Decel > 1.5 || clearGap < minSafeClear)) c._scEmergencyBrake = true;
+      }
+      const closeLim = R.L * (isLead ? 2.2 : 1.75);
+      if (g1 < closeLim && g1 > -R.L) {
+        vd = Math.min(vd, Math.max(0, vAhead - (closeLim - g1) * 1.3));
+        if (dv1 > 0.9 || g1 < R.L * (isLead ? 1.75 : 1.45)) c._scEmergencyBrake = true;
       }
     }
   } else if (c.restartReactT > 0) {
@@ -554,8 +573,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       vd = Math.min(vd, Math.sqrt(pitEntryV * pitEntryV + 2 * aPit * 0.75 * Math.max(0, distEntry)));
     }
   }
-  const urgentDrop = !!(c._brakeCurveReq || c._trafficBrakeReq || c.pitReq);
-  if (c._trafficBrakeReq && c.vdSmooth > 0) c.vdSmooth = Math.min(c.vdSmooth, vd);
+  const urgentDrop = !!(c._brakeCurveReq || c._trafficBrakeReq || c._scEmergencyBrake || c.pitReq);
+  if ((c._trafficBrakeReq || c._scEmergencyBrake) && c.vdSmooth > 0) c.vdSmooth = Math.min(c.vdSmooth, vd);
   if (c.vdSmooth <= 0) c.vdSmooth = vd;
   else c.vdSmooth += (vd - c.vdSmooth) * (vd < c.vdSmooth ? (urgentDrop ? 0.85 : 0.32) : 0.55);
   c.vd = c.vdSmooth;
@@ -666,7 +685,7 @@ export function pedals(R, c, vd, pace, rng) {
   const satAlpha = rawSat > (c.frontSatSmooth || 0) ? 0.75 : 0.25;
   c.frontSatSmooth = (c.frontSatSmooth || 0) + (rawSat - (c.frontSatSmooth || 0)) * satAlpha;
   if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
-  const vdEff = (c._trafficBrakeReq && c._vdHard > 0) ? Math.min(vd, c._vdHard) : vd;
+  const vdEff = ((c._trafficBrakeReq || c._scEmergencyBrake) && c._vdHard > 0) ? Math.min(vd, c._vdHard) : vd;
   const vErr = vdEff - c.v;
   const vdDropRaw = Math.max(0, ((c.vdPrev ?? vdEff) - vdEff) / 0.05);
   c.vdPrev = vdEff;
@@ -687,7 +706,7 @@ export function pedals(R, c, vd, pace, rng) {
   if (scCoast) {
     if (c.brkActive) {
       if (!c._brakeCurveReq && !c._scEmergencyBrake && !c._trafficBrakeReq && vErr > -0.7) c.brkActive = false;
-    } else if (c._brakeCurveReq || c._scEmergencyBrake || c._trafficBrakeReq || vErr < -2.4) {
+    } else if (c._brakeCurveReq || c._scEmergencyBrake || c._trafficBrakeReq || vErr < -4.5) {
       c.brkActive = true;
       c.brkHoldT = 0.14;
     }
@@ -1257,6 +1276,7 @@ export function think(R, c, act, rng, lim) {
     c.intent = 'CLEAN_AIR';
   } else if (R.sc > 0 || inLocalYellow) {
     c.intent = 'CLEAN_AIR'; // no overtaking under the safety car or local yellow
+    if (R.sc > 0) { c.diveT = 0; c.passSide = 0; c.passSideT = 0; }
     if (R.sc > 0 && c.pitState === 'none') {
       // Human caution habits: offset sightline, plus tyre/brake warming weaves on clear straights
       const stagger = (c.scSightSide || 1) * R.W * (c.scSightAmp || 0.30) * (1 - clamp(cnNow * 1.4, 0, 0.7));
