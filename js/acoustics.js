@@ -220,12 +220,17 @@ function makeWallSeg(x1, y1, x2, y2, height, reflect, kind, id) {
   return {
     id,
     x1, y1, x2, y2,
+    minX: x1 < x2 ? x1 : x2,
+    maxX: x1 > x2 ? x1 : x2,
+    minY: y1 < y2 ? y1 : y2,
+    maxY: y1 > y2 ? y1 : y2,
     dx, dy, len,
     nx: -dy * inv,
     ny: dx * inv,
     height,
     reflect,
     kind,
+    _stamp: 0,
   };
 }
 
@@ -479,21 +484,21 @@ function sampleReverb(world, s) {
 
 let _queryStamp = 1;
 
-function gatherGridCells(grid, ax, ay, bx, by, cellSize, outList, seenMap) {
+function gatherGridCells(grid, ax, ay, bx, by, cellSize, outList) {
   outList.length = 0;
   const stamp = ++_queryStamp;
-  const x0 = Math.floor(Math.min(ax, bx) / cellSize);
-  const x1 = Math.floor(Math.max(ax, bx) / cellSize);
-  const y0 = Math.floor(Math.min(ay, by) / cellSize);
-  const y1 = Math.floor(Math.max(ay, by) / cellSize);
+  const x0 = Math.floor((ax < bx ? ax : bx) / cellSize);
+  const x1 = Math.floor((ax > bx ? ax : bx) / cellSize);
+  const y0 = Math.floor((ay < by ? ay : by) / cellSize);
+  const y1 = Math.floor((ay > by ? ay : by) / cellSize);
   for (let cy = y0; cy <= y1; cy++) {
     for (let cx = x0; cx <= x1; cx++) {
       const bucket = grid.get(cellKey(cx, cy));
       if (!bucket) continue;
       for (let i = 0; i < bucket.length; i++) {
         const item = bucket[i];
-        if (seenMap.get(item) === stamp) continue;
-        seenMap.set(item, stamp);
+        if (item._stamp === stamp) continue;
+        item._stamp = stamp;
         outList.push(item);
       }
     }
@@ -502,15 +507,19 @@ function gatherGridCells(grid, ax, ay, bx, by, cellSize, outList, seenMap) {
 
 const _wallCandidates = [];
 const _forestCandidates = [];
-const _seenWalls = new WeakMap();
-const _seenForests = new WeakMap();
+const _tallHit = { dist: 0, wall: null };
+const _barHit = { dist: 0, wall: null };
+const _enclosureHit = { tall: null, barrier: null };
 
 function traceRayEnclosure(world, ax, ay, bx, by, maxDist) {
-  gatherGridCells(world.wallGrid, ax, ay, bx, by, world.wallCell, _wallCandidates, _seenWalls);
+  gatherGridCells(world.wallGrid, ax, ay, bx, by, world.wallCell, _wallCandidates);
+  const rMinX = ax < bx ? ax : bx, rMaxX = ax > bx ? ax : bx;
+  const rMinY = ay < by ? ay : by, rMaxY = ay > by ? ay : by;
   let bestTallT = 2, bestTall = null;
   let bestBarT = 2, bestBar = null;
   for (let i = 0; i < _wallCandidates.length; i++) {
     const w = _wallCandidates[i];
+    if (w.maxX < rMinX || w.minX > rMaxX || w.maxY < rMinY || w.minY > rMaxY) continue;
     const t = segIntersectParam(ax, ay, bx, by, w.x1, w.y1, w.x2, w.y2);
     if (t <= 0) continue;
     if (w.height >= 4.0) {
@@ -519,17 +528,21 @@ function traceRayEnclosure(world, ax, ay, bx, by, maxDist) {
       if (t < bestBarT) { bestBarT = t; bestBar = w; }
     }
   }
-  return {
-    tall: bestTall ? { dist: bestTallT * maxDist, wall: bestTall } : null,
-    barrier: bestBar ? { dist: bestBarT * maxDist, wall: bestBar } : null,
-  };
+  if (bestTall) { _tallHit.dist = bestTallT * maxDist; _tallHit.wall = bestTall; _enclosureHit.tall = _tallHit; }
+  else _enclosureHit.tall = null;
+  if (bestBar) { _barHit.dist = bestBarT * maxDist; _barHit.wall = bestBar; _enclosureHit.barrier = _barHit; }
+  else _enclosureHit.barrier = null;
+  return _enclosureHit;
 }
 
 function countOccludedWalls(world, ax, ay, az, bx, by, bz) {
-  gatherGridCells(world.wallGrid, ax, ay, bx, by, world.wallCell, _wallCandidates, _seenWalls);
+  gatherGridCells(world.wallGrid, ax, ay, bx, by, world.wallCell, _wallCandidates);
+  const rMinX = ax < bx ? ax : bx, rMaxX = ax > bx ? ax : bx;
+  const rMinY = ay < by ? ay : by, rMaxY = ay > by ? ay : by;
   let count = 0;
   for (let i = 0; i < _wallCandidates.length; i++) {
     const w = _wallCandidates[i];
+    if (w.maxX < rMinX || w.minX > rMaxX || w.maxY < rMinY || w.minY > rMaxY) continue;
     const t = segIntersectParam(ax, ay, bx, by, w.x1, w.y1, w.x2, w.y2);
     if (t <= 0) continue;
     const rayZ = az + (bz - az) * t;
@@ -540,7 +553,7 @@ function countOccludedWalls(world, ax, ay, az, bx, by, bz) {
 
 function sampleForestRay(world, ax, ay, bx, by) {
   if (!world.forests.length) return 0;
-  gatherGridCells(world.forestGrid, ax, ay, bx, by, world.forestCell, _forestCandidates, _seenForests);
+  gatherGridCells(world.forestGrid, ax, ay, bx, by, world.forestCell, _forestCandidates);
   if (!_forestCandidates.length) return 0;
   const dist = Math.hypot(bx - ax, by - ay);
   if (dist < 1) return 0;
@@ -561,7 +574,7 @@ function sampleForestRay(world, ax, ay, bx, by) {
 function findReflections(world, carX, carY, carZ, micX, micY, micZ, directDist, maxReflections) {
   if (maxReflections <= 0 || !world.walls.length) return [];
   const r = 90;
-  gatherGridCells(world.wallGrid, carX - r, carY - r, carX + r, carY + r, world.wallCell, _wallCandidates, _seenWalls);
+  gatherGridCells(world.wallGrid, carX - r, carY - r, carX + r, carY + r, world.wallCell, _wallCandidates);
   const candidates = [];
 
   for (let i = 0; i < _wallCandidates.length; i++) {

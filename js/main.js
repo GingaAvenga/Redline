@@ -442,6 +442,7 @@ $('teamform').addEventListener('input', () => {
   S.team.driver = $('dname').value.trim().slice(0, 20) || 'You';
   const n = Math.round(+$('tnum').value); if (n >= 0 && n <= 99) S.team.num = n;
   S.team.c1 = hex($('tc1').value, S.team.c1); S.team.c2 = hex($('tc2').value, S.team.c2);
+  if (R && phase === 'grid') { syncPlayer(); hud(); }
   drawPreview(); clearTimeout(careerTimer); careerTimer = setTimeout(() => { renderCareer(); renderSeason(); renderJournal(); renderGarage(); }, 250); save();
 });
 $('teamform').addEventListener('submit', e => e.preventDefault());
@@ -577,41 +578,71 @@ function renderGoals() {
 }
 $('goals').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) $(b.dataset.go).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 let lastBoardHtml = '', lastFeedHtml = '';
+const _txtCache = new WeakMap();
+const setText = (el, val) => {
+  if (!el) return;
+  const s = String(val);
+  if (_txtCache.get(el) !== s) { _txtCache.set(el, s); el.textContent = s; }
+};
+const _modeBtns = Array.from(document.querySelectorAll('[data-mode]'));
+const _speedBtns = Array.from(document.querySelectorAll('[data-speed]'));
+const _tireBtns = Array.from(document.querySelectorAll('[data-tires]'));
+const _camFollowBtn = document.querySelector('[data-cam="follow"]');
+const _camTvBtn = document.querySelector('[data-cam="tv"]');
+const _camIsoBtn = document.querySelector('[data-cam="iso"]');
+const _camGroundBtn = document.querySelector('[data-cam="ground"]');
+const _camTopBtn = document.querySelector('[data-cam="top"]');
 function hud() {
   if (!R) return;
   const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
-  $('money').textContent = usd(S.money); $('fame').textContent = fmt(fame()); $('fan').textContent = '×' + fanMult().toFixed(2);
-  $('sname').textContent = `${t.n} · ${TRACKS[R.track].n}`;
+  setText($('money'), usd(S.money)); setText($('fame'), fmt(fame())); setText($('fan'), '×' + fanMult().toFixed(2));
+  setText($('sname'), `${t.n} · ${TRACKS[R.track].n}`);
   const life = 1 - me.wear;
-  $('tbar').style.width = (life * 100) + '%'; $('tbar').style.background = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
-  $('tpct').textContent = Math.round(life * 100) + '%';
-  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === S.mode));
-  document.querySelectorAll('[data-speed]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.speed === speed));
+  const lifePct = Math.round(life * 100);
+  const tbar = $('tbar');
+  const tbarW = (life * 100).toFixed(1) + '%';
+  const tbarBg = life > .5 ? 'var(--green)' : life > .35 ? 'var(--yel)' : 'var(--red)';
+  if (tbar.style.width !== tbarW) tbar.style.width = tbarW;
+  if (tbar.style.background !== tbarBg) tbar.style.background = tbarBg;
+  setText($('tpct'), lifePct + '%');
+  for (const b of _modeBtns) { const v = String(b.dataset.mode === S.mode); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
+  for (const b of _speedBtns) { const v = String(+b.dataset.speed === speed); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   const sn = $('slownote'), slowing = racing && !(me.out && playerDnfT <= 0) && S.autoSlow && speed > 1 && slowHold > 0;
-  sn.hidden = !slowing; if (slowing) sn.textContent = `1× · ${slowReason}`;
+  if (sn.hidden !== !slowing) sn.hidden = !slowing;
+  if (slowing) setText(sn, `1× · ${slowReason}`);
   const box = $('box');
   const inPits = me.pitState !== 'none';
-  box.disabled = !t.pits || !racing || inPits || me.done || me.out;
-  box.textContent = !t.pits ? 'No pit stops here' : me.pitState === 'box' ? `Pit stop ${me.pitT.toFixed(1)}s` : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap';
-  box.setAttribute('aria-pressed', me.pitReq);
-  $('autorow').hidden = !t.pits;
-  $('tirerow').hidden = !(t.feat.twotire && me.st.twoTire);
-  document.querySelectorAll('[data-tires]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tires === policyOf(S.tier).tires));
+  const boxDis = !t.pits || !racing || inPits || me.done || me.out;
+  if (box.disabled !== boxDis) box.disabled = boxDis;
+  setText(box, !t.pits ? 'No pit stops here' : me.pitState === 'box' ? `Pit stop ${me.pitT.toFixed(1)}s` : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap');
+  const pitReqStr = String(!!me.pitReq);
+  if (box.getAttribute('aria-pressed') !== pitReqStr) box.setAttribute('aria-pressed', pitReqStr);
+  if ($('autorow').hidden !== !t.pits) $('autorow').hidden = !t.pits;
+  const hideTire = !(t.feat.twotire && me.st.twoTire);
+  if ($('tirerow').hidden !== hideTire) $('tirerow').hidden = hideTire;
+  const polTires = policyOf(S.tier).tires;
+  for (const b of _tireBtns) { const v = String(+b.dataset.tires === polTires); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   const pn = $('polnote'), ovr = racing && me.mode !== S.mode;
-  pn.hidden = !ovr; if (ovr) pn.textContent = `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`;
+  if (pn.hidden !== !ovr) pn.hidden = !ovr;
+  if (ovr) setText(pn, `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`);
   updateStratSummary();
   const pos = order.indexOf(me) + 1;
-  $('s-pos').textContent = phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`;
-  $('s-lap').textContent = `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`;
-  $('s-last').textContent = secs(me.lastLap);
-  $('s-best').textContent = secs(S.best[S.tier + ':' + R.track]);
-  $('s-stops').textContent = me.stops;
-  $('s-dmg').textContent = me.damage > .005 ? Math.round(me.damage * 100) + '%' : 'None';
-  $('s-dmg').style.color = me.damage > .005 ? 'var(--red)' : '';
-  const [sl, sv] = sysStat(t, me); $('s-sysl').textContent = sl; $('s-sys').textContent = sv;
-  const avg = R.cars.slice(1).reduce((a, c) => a + comp(c.st), 0) / (R.cars.length - 1), pv = (comp(me.st) * me.ballast / avg - 1) * 100;
-  $('s-pace').textContent = (pv >= 0 ? '+' : '') + pv.toFixed(1) + '%'; $('s-pace').style.color = pv >= 0 ? 'var(--green)' : 'var(--red)';
+  setText($('s-pos'), phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`);
+  setText($('s-lap'), `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`);
+  setText($('s-last'), secs(me.lastLap));
+  setText($('s-best'), secs(S.best[S.tier + ':' + R.track]));
+  setText($('s-stops'), me.stops);
+  setText($('s-dmg'), me.damage > .005 ? Math.round(me.damage * 100) + '%' : 'None');
+  const dmgCol = me.damage > .005 ? 'var(--red)' : '';
+  if ($('s-dmg').style.color !== dmgCol) $('s-dmg').style.color = dmgCol;
+  const [sl, sv] = sysStat(t, me); setText($('s-sysl'), sl); setText($('s-sys'), sv);
+  let avgSum = 0; for (let i = 1; i < R.cars.length; i++) avgSum += comp(R.cars[i].st);
+  const avg = avgSum / (R.cars.length - 1), pv = (comp(me.st) * me.ballast / avg - 1) * 100;
+  setText($('s-pace'), (pv >= 0 ? '+' : '') + pv.toFixed(1) + '%');
+  const paceCol = pv >= 0 ? 'var(--green)' : 'var(--red)';
+  if ($('s-pace').style.color !== paceCol) $('s-pace').style.color = paceCol;
   updateGarage(); renderGoals();
+  const cm = view.getCam();
   const boardHtml = order.map((c, i) => {
     let g;
     if (phase === 'grid' || phase === 'lights') g = 'Grid';
@@ -620,32 +651,32 @@ function hud() {
     else if (i === 0) g = 'Leader';
     else { const d = lead.done ? lead.laps - c.p : lead.p - c.p; g = d >= 1 ? `+${Math.floor(d)} lap` : '+' + (d * R.base).toFixed(1) + 's'; }
     const tag = c.out ? '<span class="tag out">OUT</span>' : c.pitState !== 'none' ? '<span class="tag pit">PIT</span>' : c.spinT > 0 ? '<span class="tag inc">SPIN</span>' : c.damage > .005 ? '<span class="tag inc">DMG</span>' : c.boost && c.boost !== 'DRAFT' ? `<span class="tag b-${c.boost}">${c.boost}</span>` : '';
-    const lf = Math.round((1 - c.wear) * 100), sel = c.id === view.getCam().targetId && !c.me;
-    const riv = raceRival && c.rivalId === raceRival.rival.id ? ' <span class="tag riv" title="Your championship rival">RIVAL</span>' : '';
-    return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><b>#${c.num}</b> ${esc(c.name)}${riv} ${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
+    const lf = Math.round((1 - c.wear) * 100), sel = c.id === cm.targetId && !c.me;
+    const riv = raceRival && c.rivalId === raceRival.rival.id ? '<span class="tag riv" title="Your championship rival">RIVAL</span>' : '';
+    return `<li data-car="${c.id}" class="${c.me ? 'me' : ''}${sel ? ' sel' : ''}"><span class="num">P${i + 1}</span><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span><span class="nm"><span class="nm-txt"><b>#${c.num}</b> ${esc(c.name)}</span>${riv}${tag}</span><span class="ty num" title="Tire life and pit stops"><i style="--l:${lf}%"></i>${c.stops ? c.stops + '×' : ''}</span><span class="g num">${g}</span></li>`;
   }).join('');
   if (boardHtml !== lastBoardHtml) { lastBoardHtml = boardHtml; $('board').innerHTML = boardHtml; }
-  const cm = view.getCam();
-  const fb = document.querySelector('[data-cam="follow"]');
-  if (fb) fb.setAttribute('aria-pressed', cm.follow && !tv);
-  document.querySelector('[data-cam="tv"]')?.setAttribute('aria-pressed', !!tv);
-  document.querySelector('[data-cam="iso"]')?.setAttribute('aria-pressed', cm.mode === 'iso');
-  document.querySelector('[data-cam="ground"]')?.setAttribute('aria-pressed', cm.mode === 'ground');
-  document.querySelector('[data-cam="top"]')?.setAttribute('aria-pressed', cm.mode === 'top');
+  const setPressed = (el, on) => { if (!el) return; const v = String(!!on); if (el.getAttribute('aria-pressed') !== v) el.setAttribute('aria-pressed', v); };
+  setPressed(_camFollowBtn, cm.follow && !tv);
+  setPressed(_camTvBtn, !!tv);
+  setPressed(_camIsoBtn, cm.mode === 'iso');
+  setPressed(_camGroundBtn, cm.mode === 'ground');
+  setPressed(_camTopBtn, cm.mode === 'top');
   const tiltBox = $('camtilt');
   if (tiltBox) {
-    tiltBox.hidden = cm.mode !== 'iso';
+    if (tiltBox.hidden !== (cm.mode !== 'iso')) tiltBox.hidden = cm.mode !== 'iso';
     const deg = Math.round(cm.targetPitchDeg ?? 52);
     const sl = $('cam-tilt');
-    if (sl && document.activeElement !== sl) sl.value = String(deg);
-    const vl = $('cam-tilt-val');
-    if (vl) vl.textContent = `${deg}°`;
+    if (sl && document.activeElement !== sl && sl.value !== String(deg)) sl.value = String(deg);
+    setText($('cam-tilt-val'), `${deg}°`);
   }
-  $('scflag').hidden = !(racing && R.sc > 0); $('scflag').textContent = R.scName;
+  const hideSc = !(racing && R.sc > 0);
+  if ($('scflag').hidden !== hideSc) $('scflag').hidden = hideSc;
+  setText($('scflag'), R.scName);
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
-  const cd = $('cd'); if (cd) cd.textContent = S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space';
-  if (DEV) $('devspeed').textContent = speed + '×';
+  const cd = $('cd'); if (cd) setText(cd, S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space');
+  if (DEV) setText($('devspeed'), speed + '×');
 }
 
 /* ---------- loop ---------- */

@@ -922,6 +922,8 @@ export function makeView(cv) {
         perspCamera.position.z += (Math.random() - 0.5) * gAmp;
       }
       perspCamera.lookAt(gw.x, gw.y + carL * 0.16, gw.z);
+      if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+      skyMesh.visible = true;
       updateDynamicShadows(gw.x, gw.z, 36, 36);
     } else {
       scene.fog = null;
@@ -935,14 +937,19 @@ export function makeView(cv) {
       if (camMode === 'top') {
         camera.up.set(0, 0, -1);
         camera.position.set(targetX, CAM_DIST, targetZ);
+        camera.lookAt(targetX, 0, targetZ);
+        if (sun.castShadow) sun.castShadow = false;
+        skyMesh.visible = false;
       } else {
         camera.up.set(0, 1, 0);
         camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+        camera.lookAt(targetX, 0, targetZ);
+        if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+        skyMesh.visible = true;
+        updateDynamicShadows(targetX, targetZ, halfW, halfH);
       }
-      camera.lookAt(targetX, 0, targetZ);
-      updateDynamicShadows(targetX, targetZ, halfW, halfH);
     }
-    skyMesh.position.copy(activeCamera.position);
+    if (skyMesh.visible) skyMesh.position.copy(activeCamera.position);
     if (G && scale > 0) {
       activeCamera.updateMatrixWorld();
       activeCamera.getWorldDirection(_camFwd);
