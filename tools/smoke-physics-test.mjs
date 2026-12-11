@@ -327,4 +327,46 @@ function makeFx(scale = 1) {
   console.log('PASS: 6. Grass/turf world-unit size, contact-patch roost, clamped vy, tumble, drag, bounce, and auto-fade');
 }
 
+// 7. Per-wheel 3D grass rut strips: continuous shared vertices, matte soil roughness, subtle concave normals, tapering & ring cap
+{
+  const scale = 0.5;
+  const { fx } = makeFx(scale);
+  // Stamp a 2-segment continuous rut turning slightly for wheel 'c0_0' with realistic tire width (0.31 m)
+  fx.addGrassRut('c0_0', { active: true, wx: 0, wy: 0, s: 0, d: 10, vx: 12, vy: 0, ang: 0, widthM: 0.31, depthM: 0.030, alpha: 0.82, wear: 0.8 });
+  fx.addGrassRut('c0_0', { active: true, wx: 1.0, wy: 0, s: 1, d: 10, vx: 12, vy: 0, ang: 0, widthM: 0.31, depthM: 0.030, alpha: 0.82, wear: 0.8 });
+  fx.addGrassRut('c0_0', { active: true, wx: 2.0, wy: 0.4, s: 2, d: 10, vx: 12, vy: 4, ang: 0.3, widthM: 0.31, depthM: 0.030, alpha: 0.82, wear: 0.8 });
+  let st = fx.getGrassRutStats();
+  assert.equal(st.count, 2, 'two travel steps should push two continuous 3D rut segments');
+  assert.ok(st.lastWidthM >= 0.22 && st.lastWidthM <= 0.42, `rut width (${st.lastWidthM}m) must be tire-width (0.22-0.42m)`);
+  // Inspect row b of segment 0 (verts 5..9) vs row a of segment 1 (verts 10..14): must share exact seam vertices
+  const p = st.positions, n = st.normals, rg = st.roughness;
+  for (let k = 0; k < 5; k++) {
+    const i0 = (5 + k) * 3, i1 = (10 + k) * 3;
+    assert.ok(Math.hypot(p[i0] - p[i1], p[i0 + 1] - p[i1 + 1], p[i0 + 2] - p[i1 + 2]) < 1e-6, 'consecutive rut segments must share seam vertices without gaps');
+  }
+  const yOuterL = p[5 * 3 + 1], yBermL = p[6 * 3 + 1], yTrough = p[7 * 3 + 1], yBermR = p[8 * 3 + 1], yOuterR = p[9 * 3 + 1];
+  assert.ok(yBermL > yTrough + 0.01 * scale, 'left berm lip must rise above depressed trough floor');
+  assert.ok(yBermR > yTrough + 0.01 * scale, 'right berm lip must rise above depressed trough floor');
+  assert.ok(Math.abs(yOuterL - yTrough) < 1e-5 && Math.abs(yOuterR - yTrough) < 1e-5, 'outer skirts must taper back to ground');
+  // Strong concave normal tilt on berm walls so sunlight catches one wall and shadows the other
+  const nBermLHoriz = Math.hypot(n[6 * 3], n[6 * 3 + 2]);
+  const nBermRHoriz = Math.hypot(n[8 * 3], n[8 * 3 + 2]);
+  const nTroughY = n[7 * 3 + 1];
+  assert.ok(nBermLHoriz > 0.55 && nBermLHoriz < 0.70 && nBermRHoriz > 0.55 && nBermRHoriz < 0.70, 'berm vertex normals must have strong concave tilt (0.55-0.70)');
+  assert.ok(nTroughY > 0.99, 'trough floor normal must point straight up');
+  // Matte soil roughness across entire cross-section (>= 0.85, no glossy stripe)
+  assert.ok(rg[7] >= 0.85 && rg[6] >= 0.90 && rg[8] >= 0.90, `rut roughness (${rg[7]}, ${rg[6]}) must be matte (>= 0.85)`);
+  // Soft tail-out taper when wheel leaves grass
+  fx.addGrassRut('c0_0', null);
+  st = fx.getGrassRutStats();
+  assert.equal(st.count, 3, 'ending a grass rut must emit a tapered tail-out segment');
+  // Ring buffer cap: stamping past maxSegs recycles without growing count
+  for (let i = 0; i < st.maxSegs + 50; i++) {
+    fx.addGrassRut('c0_1', { active: true, wx: i * 0.5, wy: 2, s: i * 0.5, d: 12, vx: 10, vy: 0, ang: 0, widthM: 0.28, depthM: 0.012, alpha: 0.8, wear: 0.6 });
+  }
+  st = fx.getGrassRutStats();
+  assert.equal(st.count, st.maxSegs, 'grass rut ring buffer must cap at maxSegs');
+  console.log('PASS: 7. Per-wheel 3D grass ruts: continuous seam, matte soil, subtle concave normals, taper & ring cap');
+}
+
 console.log('smoke-physics-test: all assertions passed');

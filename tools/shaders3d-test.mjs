@@ -631,9 +631,9 @@ for (const id of TEST_IDS) {
   const topShader = compileMaterialHook(topShell.material, 'grass-wear-top');
   const baseShader = compileMaterialHook(baseLayer.material, 'grass-wear-base');
   assert.ok(topShader.vertexShader.includes('rlSampleGrassWear'), 'upper shell vertex shader must sample wear map');
-  assert.ok(topShader.fragmentShader.includes('gWear > 0.70'), 'upper shell fragment shader must discard blades at wear > 0.70');
+  assert.ok(topShader.fragmentShader.includes('gTearN'), 'upper shell fragment shader must perturb wear discard with noise');
   assert.ok(baseShader.fragmentShader.includes('gMudCol'), 'base grass layer must blend toward dark mud albedo');
-  assert.ok(baseShader.fragmentShader.includes('mix(0.55, 0.70,'), 'base grass layer must lower roughness toward 0.55-0.70 in mud');
+  assert.ok(baseShader.fragmentShader.includes('roughnessFactor = gBaseRough'), 'base grass layer must stay matte outside ruts');
 
   // Dirty-flag guardrail: needsUpdate only flips when grassWear.ver advances
   const gw = { size: 16, invSpanX: 0.01, invSpanY: 0.01, data: new Uint8Array(256), ver: 1 };

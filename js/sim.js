@@ -708,7 +708,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
           // Light roll flattens; sideways slide, wheelspin, or lockup tears deep ruts on the first pass
           const slipMult = 1.0 + Math.min(5.5, slipAngle * 7.5) + (c.wheelSpin?.[i] ? 1.8 : 0) + (c.wheelLock?.[i] ? 1.6 : 0);
           const tearDelta = clamp(h * (1.0 + vW * 0.06) * 0.86 * slipMult * weightScale, 0, 0.95);
-          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.52, R.W * 0.32));
+          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.22, R.W * 0.16));
         }
         c.wheelGrassWear[i] = wearNow;
         pickKind = (wearBefore >= 0.45 || wearNow >= 0.55) ? 'dark_mud' : 'grass_clippings';

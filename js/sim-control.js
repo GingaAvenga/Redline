@@ -260,8 +260,8 @@ export function stampGrassWear(R, wx, wy, deltaWear, radiusM = 0.55) {
   if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
   const fx = u * size;
   const fy = v * size;
-  const rx = clamp(radiusM * gw.invSpanX * size, 1.0, 6.0);
-  const ry = clamp(radiusM * gw.invSpanY * size, 1.0, 6.0);
+  const rx = clamp(radiusM * gw.invSpanX * size, 0.85, 4.0);
+  const ry = clamp(radiusM * gw.invSpanY * size, 0.85, 4.0);
   const invRx = 1 / rx;
   const invRy = 1 / ry;
   const xMin = Math.max(0, Math.floor(fx - rx));

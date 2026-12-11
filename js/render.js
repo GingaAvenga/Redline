@@ -1136,6 +1136,7 @@ export function makeView(cv) {
               entry.wheelSmokeAcc[i] = 0;
               entry.prevWheelXY[i] = null;
               fxSys.addWheelRibbon(c.id + '_' + i, null);
+              fxSys.addGrassRut(c.id + '_' + i, null);
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
@@ -1177,6 +1178,29 @@ export function makeView(cv) {
                 r: RUBBER_RGB[0] + (mk[0] - RUBBER_RGB[0]) * mx, g: RUBBER_RGB[1] + (mk[1] - RUBBER_RGB[1]) * mx, b: RUBBER_RGB[2] + (mk[2] - RUBBER_RGB[2]) * mx,
               });
             } else fxSys.addWheelRibbon(c.id + '_' + i, null);
+            // Per-wheel narrow continuous 3D mud rut strip on grass (strictly outside tarmac and kerbs)
+            if (ws === 'grass' && (c.z || 0) < 0.35 && Math.hypot(vWx, vWy) > 0.35) {
+              const seg0 = c.segIdx || 0;
+              const dxW = wx - wq.x, dyW = wy - wq.y;
+              const d_i = c.d + dxW * G.nx[seg0] + dyW * G.ny[seg0];
+              const tx0 = G.tx ? G.tx[seg0] : Math.cos(G.ang[seg0]);
+              const ty0 = G.ty ? G.ty[seg0] : Math.sin(G.ang[seg0]);
+              const s_i = ((c.s + dxW * tx0 + dyW * ty0) % G.L + G.L) % G.L;
+              const seg_i = Math.floor(s_i / G.ds) % G.N;
+              const rutW = Math.min(0.42, Math.max(0.22, carW * 0.165)) * (0.92 + 0.18 * Math.min(1, slipAng / 0.35));
+              const hasKerb = d_i < 0 ? (G.kerbL && G.kerbL[seg_i]) : (G.kerbR && G.kerbR[seg_i]);
+              const minGrassD = (hasKerb ? G.hw + 1.35 : G.hw) + rutW * 0.78;
+              if (Math.abs(d_i) >= minGrassD) {
+                const wearG = c.wheelGrassWear?.[i] || 0;
+                const dig = Math.min(1, 0.28 + wearG * 0.55 + Math.min(0.45, slipAng * 1.4) + (lockedW || spinningW ? 0.25 : 0));
+                const depthM = 0.022 + dig * 0.016;
+                const rutAlpha = Math.min(0.86, 0.36 + dig * 0.50);
+                fxSys.addGrassRut(c.id + '_' + i, {
+                  active: true, wx, wy, s: s_i, d: d_i, vx: vWx, vy: vWy, ang: skidAng,
+                  widthM: rutW, depthM, alpha: rutAlpha, wear: wearG,
+                });
+              } else fxSys.addGrassRut(c.id + '_' + i, null);
+            } else fxSys.addGrassRut(c.id + '_' + i, null);
             // Continuous distance-interpolated tire smoke driven by slip velocity, normal load, and friction heat
             const p0x = prevW ? prevW.x : wx, p0y = prevW ? prevW.y : wy;
             if (fx.smokeRate > 0) {

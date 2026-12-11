@@ -184,7 +184,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         float gHeightVar = mix(0.72, 1.28, gMacroV);
         ${isBase ? '' : `
         float gWearV = rlSampleGrassWear(grassMeter0);
-        float gWearScale = clamp(1.0 - gWearV * 1.35, 0.0, 1.0);
+        float gWearScale = clamp(1.0 - smoothstep(0.45, 0.90, gWearV), 0.0, 1.0);
         float gLift = uShellHeight * uShellTotalH * gHeightVar * gEdge * gWearScale;
         transformed.y += gLift;
         float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gEdge * gWearScale;
@@ -217,7 +217,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           : distance(cameraPosition, vGrassWorldPos) * uInvScale;
         float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
         float gWear = rlSampleGrassWear(gMeter);
-        ${isBase ? '' : 'if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03 || gWear > 0.70) discard;'}
+        ${isBase ? '' : 'float gTearN = rlNoise2(gMeter * 3.8 + vec2(4.1, 9.7)); if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03 || gWear > (0.62 + gTearN * 0.26)) discard;'}
         float gMacro = rlFbm2(gMeter * 0.14);
         float gClump = rlFbm2(gMeter * 0.85 + vec2(5.2, 11.8));
         ${isBase ? '' : `
@@ -230,7 +230,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec2 gRot1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos / 0.072);
         vec2 gRot2 = mat2(0.4848, -0.8746, 0.8746, 0.4848) * (gPos / 0.041) + vec2(13.7, 29.3);
         float gTuft = smoothstep(0.16, 0.90, rlNoise2(gRot1) * 0.62 + rlNoise2(gRot2) * 0.38);
-        float gWearH = clamp(1.0 - gWear * 1.45, 0.0, 1.0);
+        float gWearH = clamp(1.0 - smoothstep(0.45, 0.90, gWear + (gTearN - 0.5) * 0.22), 0.0, 1.0);
         float gLocalHeight = clamp(mix(0.68, 1.28, gMacro * 0.60 + gClump * 0.40) * vGrassEdgeTaper * gDistFade * gWearH, 0.001, 1.32);
         float gThresh = (pow(uShellHeight, 0.80) * 0.92) / gLocalHeight;
         if (gTuft < gThresh) discard;
@@ -249,9 +249,9 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
         diffuseColor.rgb *= gAo;
         ${isBase ? `
-        float gMudMix = smoothstep(0.08, 0.62, gWear);
-        float gRutCore = smoothstep(0.42, 0.92, gWear);
-        vec3 gMudCol = mix(vec3(0.028, 0.017, 0.009), vec3(0.068, 0.042, 0.021), gClump) * mix(1.0, 0.76, gRutCore);
+        // Low-res wear map only subtly darkens the inner rut core; crisp 3D mud ruts are rendered by render-fx
+        float gMudMix = smoothstep(0.62, 0.96, gWear) * 0.30;
+        vec3 gMudCol = mix(vec3(0.085, 0.052, 0.024), vec3(0.135, 0.084, 0.038), gClump);
         diffuseColor.rgb = mix(diffuseColor.rgb, gMudCol, gMudMix);
         ` : `
         vec3 gTipTint = mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25));
@@ -262,9 +262,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float gBaseRough = mix(0.93, 0.98, gMacro);
-        ${isBase
-          ? 'roughnessFactor = mix(gBaseRough, mix(0.55, 0.70, gClump), smoothstep(0.08, 0.68, gWear));'
-          : 'roughnessFactor = gBaseRough;'}`
+        roughnessFactor = gBaseRough;`
       );
   };
   return mat;
