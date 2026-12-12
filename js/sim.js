@@ -3,11 +3,11 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 import { hydrateDriverStyle } from './skills.js';
 
-export { evalPolicyMode, computePitRepairTime, ensureGrassWear, sampleGrassWear, stampGrassWear, addSpill, querySpill, retire, deploySafetyCar };
+export { evalPolicyMode, computePitRepairTime, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar };
 
 const MODES = {
   conserve: { pace: .96, wear: .65, risk: .6 },
@@ -67,7 +67,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   const L = dim.lm, W = L * dim.w, feat = tier.feat || {};
   const base = lapTime(tier, track), k = tier.vmax / 3.6, rateScale = Math.min(1, track.base / base);
   const veh = buildSpec(tier);
-  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
+  const R = { tier: tier.id, tierDepth: tier.depth || 0, track: track.id, carKind: tier.car, partKind: tier.spec || tier.car, openWheel: !!veh.openWheel, dur: DURABILITY[tier.car] || 1, G, L, W, feat, oval: track.type === 'oval', street: track.type === 'street',
     veh,
     scCar: null, scSpec: buildSpec({ car: 'gt', vmax: 270 }),
     incidentResponseMode: tier.incidentResponseMode || (tier.car === 'kart' ? 'marshals' : 'safety_car'), marshalPosts: [], scInCalled: false, scPickT: 0, scInT: 0,
@@ -80,7 +80,10 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [], fastest: null,
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
     spills: [], nextSpillId: 1, debris: [], nextDebrisId: 1, localYellows: [], trackType: track.type,
+    isLoop: opts.isLoop !== undefined ? !!opts.isLoop : true,
+    persistSurfaceDeform: !!opts.persistSurfaceDeform,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
+  if (opts.surfaceDeform) R.surfaceDeform = opts.surfaceDeform;
   R.inMax = insideLimits(G, R.veh, W);
   R.kCenter = new Float64Array(G.N);
   const rawKc = new Float64Array(G.N);
@@ -690,7 +693,8 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       let pickKind = surf_i === 'gravel' ? 'gravel' : 'dirt';
       let loadRate = surf_i === 'gravel' ? 1.15 : 0.70;
       if (surf_i === 'grass') {
-        const wearBefore = sampleGrassWear(R, wx_i, wy_i);
+        const sd = sampleSurfaceDeform(R.surfaceDeform, s_i, d_i);
+        const wearBefore = Math.max(sd.tear, sd.wear);
         let wearNow = wearBefore;
         const vWx = c.vx - c.omega * dyW;
         const vWy = c.vy + c.omega * dxW;
@@ -707,8 +711,8 @@ function stepCar(R, c, pace, act, h, rng, ev) {
           const weightScale = massScale * (0.5 + 0.5 * fzScale);
           // Light roll flattens; sideways slide, wheelspin, or lockup tears deep ruts on the first pass
           const slipMult = 1.0 + Math.min(5.5, slipAngle * 7.5) + (c.wheelSpin?.[i] ? 1.8 : 0) + (c.wheelLock?.[i] ? 1.6 : 0);
-          const tearDelta = clamp(h * (1.0 + vW * 0.06) * 0.86 * slipMult * weightScale, 0, 0.95);
-          wearNow = stampGrassWear(R, wx_i, wy_i, tearDelta, Math.max(0.22, R.W * 0.16));
+          const passTear = clamp((1.0 + vW * 0.06) * 0.052 * slipMult * weightScale, 0, 0.95);
+          wearNow = Math.max(wearBefore, passTear);
         }
         c.wheelGrassWear[i] = wearNow;
         pickKind = (wearBefore >= 0.45 || wearNow >= 0.55) ? 'dark_mud' : 'grass_clippings';
@@ -922,7 +926,7 @@ export function recomputeCarDamageFromSlots(R, c) {
   const slotDmg = c.slotDmg || {};
   for (const [slot, entry] of Object.entries(slotDmg)) {
     if (!entry) continue;
-    const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+    const spec = getPartSpec(R.partKind || R.carKind, slot, c.parts?.[slot] || 'default');
     if (!spec) continue;
     const D = clamp(entry.D ?? (entry.detached || entry.intact === false ? 1 : 0), 0, 1);
     if (D <= 0) continue;
@@ -1047,7 +1051,7 @@ export function spawnTrackDebris(R, c, slot, spec, px, py, nx, ny, jn, jt, corne
 // Deterministic impulse-driven modular damage: elastic below yieldImpulse, progressive plastic above, detach at D >= 1.
 export function applySlotImpulseDamage(R, c, slot, jn, jt, px, py, nx, ny, rng, ev, cornerIdx = -1) {
   if (!slot) return { dD: 0, D: 0, detached: false };
-  const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+  const spec = getPartSpec(R.partKind || R.carKind, slot, c.parts?.[slot] || 'default');
   if (!spec) return { dD: 0, D: 0, detached: false };
   if (!c.slotDmg) c.slotDmg = {};
 
@@ -1462,6 +1466,7 @@ function resolve(R, act, rng, ev) {
 
   _contactOpts.openWheel = R.openWheel;
   _contactOpts.carKind = R.carKind;
+  _contactOpts.partKind = R.partKind || R.carKind;
   _contactOpts.yawResist = yawResist;
   _contactOpts.Ix = R.veh.Ix; _contactOpts.Iy = R.veh.Iy; _contactOpts.hcg = R.veh.hcg;
   _contactOpts.rWheel = R.veh.rWheel; _contactOpts.Iwheel = R.veh.Iwheel;
@@ -1493,6 +1498,7 @@ function resolve(R, act, rng, ev) {
   if (R.sc > 0 && R.scCar) {
     _contactOpts.openWheel = false;
     _contactOpts.carKind = null;
+    _contactOpts.partKind = null;
     for (let a = 0; a < trackExposed.length; a++) {
       const x = trackExposed[a];
       const dx = x.x - R.scCar.x, dy = x.y - R.scCar.y;
@@ -1502,6 +1508,7 @@ function resolve(R, act, rng, ev) {
     }
     _contactOpts.openWheel = R.openWheel;
     _contactOpts.carKind = R.carKind;
+    _contactOpts.partKind = R.partKind || R.carKind;
   }
   const wrecks = [];
   for (let wi = 0; wi < R.cars.length; wi++) {

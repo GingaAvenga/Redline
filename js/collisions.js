@@ -309,8 +309,9 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
       }
       let e = 0.18;
       if (opts.carKind) {
-        const spA = getPartSpec(opts.carKind, sa.slot, a.parts?.[sa.slot] || 'default');
-        const spB = getPartSpec(opts.carKind, sb.slot, b.parts?.[sb.slot] || 'default');
+        const pk = opts.partKind || opts.carKind;
+        const spA = getPartSpec(pk, sa.slot, a.parts?.[sa.slot] || 'default');
+        const spB = getPartSpec(pk, sb.slot, b.parts?.[sb.slot] || 'default');
         if (spA && spB) e = 0.5 * (spA.restitution + spB.restitution);
         else if (spA) e = spA.restitution;
         else if (spB) e = spB.restitution;

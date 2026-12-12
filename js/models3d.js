@@ -1,15 +1,16 @@
 // 3D circuit diorama assembler: road surface, pit lane, kerbs/runoff, safety barriers, and track furniture.
 import * as THREE from 'three';
 import { LIV } from './data.js';
-import { pose } from './geometry.js';
+import { pose, surfaceDeformDMax } from './geometry.js';
 import { themeFor, buildEnvCache, inPoly } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
 import { setShadow, addBox, makeStdMat, mergeStaticMeshes } from './cars3d-geom.js';
 import { createGrassTextures, createOsmGrassTexture, createAsphaltTextures, createRunoffTexture, createGravelTexture, createCheckerTexture, createBrakeBoardTexture } from './textures3d.js';
-import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, computeKerbTapers, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
+import { overlapsBuildings, mergeGeos, buildFlatRibbonGeo, buildSkirtRibbonGeo, computeVergeColumns, buildGrassVergeGeo, buildMiterRibbonGeo, buildMiterSkirtGeos, buildWallRibbonGeo, computeKerbTapers, buildKerbRibbonGeo, addMergedGround } from './geo3d.js';
+import { isDeformableRoadSurface } from './tracks.js';
 import { buildOsmScenery, buildTrees, buildChaseScenery, buildMonacoHarbor, buildTrackOccMask, createOccluderGhoster } from './scenery3d.js';
-import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, updateGrassSharedUniforms, enhanceBaseGrassMaterial, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
+import { GRASS_SHELL_HEIGHT_M, createGrassSharedUniforms, setGrassMask, updateGrassSharedUniforms, enhanceBaseGrassMaterial, addGrassShellMeshes, createTransitionSkirtMaterial, enhanceAsphaltMaterial, enhanceRunoffMaterial, enhanceBarrierMaterial, enhanceKerbMaterial } from './shaders3d.js';
 
 function makePolyTester(polys) {
   if (!polys || !polys.length) return () => false;
@@ -669,16 +670,183 @@ function buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys) {
   return { kerbActive, kerbOuterExtra, runoffActive, gravelActive };
 }
 
-// Ragged asphalt-to-grass transition skirts and near-track shell-textured grass verges/infields.
-function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
+// Bake a lightweight static 1-channel grass-exclusion mask (255 = grass allowed, 0 = excluded) once at track build
+// so seamless shell grass covers all visible green terrain with zero grass poking through tarmac, kerbs, pit lane,
+// gravel traps, runoff, water, buildings, service roads, or overlapping the near-track deformable verge interior.
+function bakeStaticGrassMask(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox, vergeSpans) {
+  const { G, vTrack, N, isOval, envCache, grassUniforms } = ctx;
+  const VN = vTrack.N, sub = vTrack.sub;
+  const { kerbOuterExtra, runoffActive, gravelActive } = surfaceFlags;
+  const MASK_SIZE = 512;
+  const [x0, y0, x1, y1] = G.bounds;
+  const pad = Math.max(80, G.hw * 6);
+  const cx0 = (x0 + x1) * 0.5;
+  const cy0 = (y0 + y1) * 0.5;
+  const spanX = Math.max(1, (x1 - x0) + pad * 2);
+  const spanY = Math.max(1, (y1 - y0) + pad * 2);
+  const invSpanX = 1 / spanX;
+  const invSpanY = 1 / spanY;
+  const mask = new Uint8Array(MASK_SIZE * MASK_SIZE);
+  mask.fill(255);
+
+  const stampDisc = (mx, my, radM, val = 0, featherM = 0) => {
+    const u = (mx - cx0) * invSpanX + 0.5;
+    const v = (my - cy0) * invSpanY + 0.5;
+    const outerM = radM + featherM;
+    const rx = Math.max(0.8, outerM * invSpanX * MASK_SIZE);
+    const ry = Math.max(0.8, outerM * invSpanY * MASK_SIZE);
+    const fx = u * MASK_SIZE;
+    const fy = v * MASK_SIZE;
+    const ix0 = Math.max(0, Math.floor(fx - rx));
+    const ix1 = Math.min(MASK_SIZE - 1, Math.ceil(fx + rx));
+    const iy0 = Math.max(0, Math.floor(fy - ry));
+    const iy1 = Math.min(MASK_SIZE - 1, Math.ceil(fy + ry));
+    if (ix0 > ix1 || iy0 > iy1) return;
+    const invOuter2 = 1 / Math.max(1e-4, outerM * outerM);
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const py = ((iy + 0.5) / MASK_SIZE - 0.5) * spanY + cy0;
+      const dy = py - my;
+      const dy2 = dy * dy;
+      const row = iy * MASK_SIZE;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const px = ((ix + 0.5) / MASK_SIZE - 0.5) * spanX + cx0;
+        const dx = px - mx;
+        const d2 = dx * dx + dy2;
+        if (d2 * invOuter2 >= 1) continue;
+        let next = val;
+        if (featherM > 0) {
+          const dist = Math.sqrt(d2);
+          if (dist > radM) {
+            const t = Math.min(1, (dist - radM) / featherM);
+            next = Math.round(val + (255 - val) * t);
+          }
+        }
+        const idx = row + ix;
+        if (next < mask[idx]) mask[idx] = next;
+      }
+    }
+  };
+
+  // 1. Exclude main track tarmac, kerbs, runoff, gravel traps, and deformable verge interior (feathering out at d3..d4)
+  for (let vi = 0; vi < VN; vi++) {
+    const nodeI = Math.floor(vi / sub) % N;
+    const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
+    // Core asphalt corridor
+    stampDisc(cx, cy, G.hw + 0.9, 0, 0.8);
+    for (const side of [-1, 1]) {
+      const key = String(side);
+      const isOvalOuter = isOval && side !== G.pitSide;
+      const wallDist = side > 0 ? vTrack.wallPos[vi] : vTrack.wallNeg[vi];
+      const kEx = (!isOvalOuter && !runoffActive[key][nodeI]) ? kerbOuterExtra[key][vi] : 0;
+      let exOut = G.hw + kEx + 0.85;
+      if (isOvalOuter) exOut = Math.max(exOut, wallDist + 0.8);
+      if (runoffActive[key][nodeI]) exOut = Math.max(exOut, G.hw * 2.15 + 0.9);
+      if (gravelActive[key][nodeI]) exOut = Math.max(exOut, wallDist + 1.2);
+
+      // Stamp lateral strips across non-grass zones
+      for (let d = G.hw; d <= exOut; d += 2.2) {
+        stampDisc(cx + nx * side * d, cy + ny * side * d, 1.6, 0, 0.8);
+      }
+
+      // Exclude deformable verge interior (up to d3) and feather smoothly to 255 across d3..d4 so global shells hand off seamlessly
+      const vSpan = vergeSpans[key]?.[vi];
+      if (vSpan) {
+        const { dInner, dMid, dOuter } = vSpan;
+        const feather = Math.max(1.2, dOuter - dMid);
+        for (let d = dInner; d <= dMid; d += 2.4) {
+          stampDisc(cx + nx * side * d, cy + ny * side * d, 1.6, 0, feather);
+        }
+      }
+    }
+  }
+
+  // 2. Exclude pit lane and pit apron
+  if (G.pit) {
+    const pit = G.pit;
+    const sStart = pit.entryStartS - 8;
+    const sEnd = pit.exitEndS + 8;
+    const pitHalfW = (pit.halfW || 4) + 1.8;
+    for (let sRel = sStart; sRel <= sEnd; sRel += 2.5) {
+      const sNorm = ((sRel % G.L) + G.L) % G.L;
+      const pCenter = pose(G, sNorm, pit.laneD);
+      stampDisc(pCenter.x, pCenter.y, pitHalfW, 0, 1.0);
+      // Apron between track edge and pit lane
+      const dMidPit = (pit.side * G.hw + pit.laneD) * 0.5;
+      const pApron = pose(G, sNorm, dMidPit);
+      stampDisc(pApron.x, pApron.y, Math.abs(pit.laneD - pit.side * G.hw) * 0.5 + 1.2, 0, 0.8);
+    }
+  }
+
+  // 3. Exclude OSM non-grass polygons (water, gravel, asphalt_paddock, Monaco harbor)
+  if (osmExcludePolys && osmExcludePolys.length) {
+    for (let p = 0; p < osmExcludePolys.length; p++) {
+      const poly = osmExcludePolys[p];
+      const b = poly.bbox;
+      const ix0 = Math.max(0, Math.floor(((b.minX - cx0) * invSpanX + 0.5) * MASK_SIZE));
+      const ix1 = Math.min(MASK_SIZE - 1, Math.ceil(((b.maxX - cx0) * invSpanX + 0.5) * MASK_SIZE));
+      const iy0 = Math.max(0, Math.floor(((b.minY - cy0) * invSpanY + 0.5) * MASK_SIZE));
+      const iy1 = Math.min(MASK_SIZE - 1, Math.ceil(((b.maxY - cy0) * invSpanY + 0.5) * MASK_SIZE));
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const py = ((iy + 0.5) / MASK_SIZE - 0.5) * spanY + cy0;
+        const row = iy * MASK_SIZE;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          if (mask[row + ix] === 0) continue;
+          const px = ((ix + 0.5) / MASK_SIZE - 0.5) * spanX + cx0;
+          if (inPoly(px, py, poly.outer, poly.holes)) mask[row + ix] = 0;
+        }
+      }
+    }
+  }
+
+  // 4. Exclude OSM buildings and service roads
+  if (osmBuildingsBox && osmBuildingsBox.length) {
+    for (let i = 0; i < osmBuildingsBox.length; i++) {
+      const b = osmBuildingsBox[i];
+      const ix0 = Math.max(0, Math.floor(((b.minX - 0.5 - cx0) * invSpanX + 0.5) * MASK_SIZE));
+      const ix1 = Math.min(MASK_SIZE - 1, Math.ceil(((b.maxX + 0.5 - cx0) * invSpanX + 0.5) * MASK_SIZE));
+      const iy0 = Math.max(0, Math.floor(((b.minY - 0.5 - cy0) * invSpanY + 0.5) * MASK_SIZE));
+      const iy1 = Math.min(MASK_SIZE - 1, Math.ceil(((b.maxY + 0.5 - cy0) * invSpanY + 0.5) * MASK_SIZE));
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const row = iy * MASK_SIZE;
+        for (let ix = ix0; ix <= ix1; ix++) mask[row + ix] = 0;
+      }
+    }
+  }
+  if (envCache && envCache.length) {
+    for (let i = 0; i < envCache.length; i++) {
+      const item = envCache[i];
+      if (item.kind !== 'service_road' || !item.f?.line || item.f.line.length < 2) continue;
+      const line = item.f.line;
+      for (let k = 0; k < line.length - 1; k++) {
+        const a = line[k], b = line[k + 1];
+        const segL = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const steps = Math.max(1, Math.ceil(segL / 2.5));
+        for (let s = 0; s <= steps; s++) {
+          const f = s / steps;
+          stampDisc(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, 2.6, 0, 0.8);
+        }
+      }
+    }
+  }
+
+  setGrassMask(grassUniforms, mask, MASK_SIZE, spanX, spanY);
+  return { size: MASK_SIZE, spanX, spanY, mask };
+}
+
+// Ragged asphalt-to-grass transition skirts, near-track deformable shell-textured verges, and seamless global shell grass.
+function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox) {
   const { G, toWorld, scale, group, theme, N, vTrack, isOval, isStreet, profile, clearance, asphaltMap, asphaltBump, grassBump, grassUniforms } = ctx;
   if (isStreet) return;
   const VN = vTrack.N, sub = vTrack.sub;
   const { kerbActive, kerbOuterExtra, runoffActive, gravelActive } = surfaceFlags;
+  const dMax = surfaceDeformDMax(G);
+  const invL = 1 / Math.max(1, G.L);
+  const inv2DMax = 1 / (2 * dMax);
 
   const underKerbGeos = [];
   const trackSkirtGeos = [];
   const grassVergeGeos = [];
+  const vergeSpans = { '-1': new Array(VN), '1': new Array(VN) };
   const skirtW = 0.48;
   const sides = [-1, 1];
 
@@ -803,31 +971,30 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
         dOut = dTry;
       }
 
-      // 5 columns: underlap beneath skirt (14cm+ under outer edge) -> stray border tufts -> verge -> ground blend -> outer fade
-      const d0 = dBorder + 0.08;
-      const d1 = Math.min(dOut - 0.3, Math.max(d0 + 0.05, dBorder + skW - 0.14));
-      const d2 = Math.min(dOut - 0.2, Math.max(d1 + 0.05, dBorder + skW + 0.40));
-      const d3 = Math.min(dOut - 0.1, Math.max(d2 + 0.05, Math.min(d2 + 3.2, d2 + (dOut - d2) * 0.55)));
-      const d4 = Math.max(d3 + 0.1, dOut);
-      const ds = [d0, d1, d2, d3, d4];
-      const ysRaw = [yBorder, yBorder, yBorder, yBorder, yBorder];
-      const tapersRaw = [0.0, 0.30, 0.88, 1.0, 0.0];
+      // Subdivided deformable verge corridor: ~0.45-0.60m spacing across the first ~9m outside d0,
+      // stepping coarser out to dOut, with aEdgeTaper=0 at both tarmac/kerb and outer boundaries.
+      const { ds, tapers: tapersRaw, dInner, dMid, dOuter } = computeVergeColumns(dBorder, skW, dOut);
+      const nCols = ds.length;
+      const uTrack = vTrack.s[vi] * invL;
+      vergeSpans[String(side)][vi] = { dInner, dMid, dOuter };
 
-      const pts = [], ys = [], taper = [];
+      const pts = [], ys = [], taper = [], sd = [];
       if (side > 0) {
-        for (let c = 0; c < 5; c++) {
+        for (let c = 0; c < nCols; c++) {
           pts.push(toWorld(cx + nx * ds[c], cy + ny * ds[c]));
-          ys.push(ysRaw[c]);
+          ys.push(yBorder);
           taper.push(tapersRaw[c]);
+          sd.push([uTrack, (ds[c] + dMax) * inv2DMax]);
         }
       } else {
-        for (let c = 4; c >= 0; c--) {
+        for (let c = nCols - 1; c >= 0; c--) {
           pts.push(toWorld(cx - nx * ds[c], cy - ny * ds[c]));
-          ys.push(ysRaw[c]);
+          ys.push(yBorder);
           taper.push(tapersRaw[c]);
+          sd.push([uTrack, (-ds[c] + dMax) * inv2DMax]);
         }
       }
-      gRows.push({ pts, ys, taper });
+      gRows.push({ pts, ys, taper, sd });
     }
     flushGrass(allValid && gRows.length === VN);
   }
@@ -849,17 +1016,28 @@ function buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys) {
     sm.userData.transitionSkirt = 'asphalt';
     group.add(sm);
   }
+  const osmGrassTex = createOsmGrassTexture(theme);
   if (grassVergeGeos.length) {
     const mergedVerge = mergeGeos(grassVergeGeos);
     if (mergedVerge) {
       const vergeBaseMat = new THREE.MeshStandardMaterial({
-        map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035,
+        map: osmGrassTex, bumpMap: grassBump, bumpScale: 0.035,
         roughness: 0.95, metalness: 0.0, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -0.3, polygonOffsetUnits: -0.6,
       });
-      addGrassShellMeshes(group, mergedVerge, vergeBaseMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.4, true);
+      addGrassShellMeshes(group, mergedVerge, vergeBaseMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.4, true, { useTrackSD: true, useGrassMask: false });
     }
   }
+
+  // Bake static 1-channel grass-exclusion mask once at track build and attach seamless global shell grass
+  // across all visible green ground (masked strictly out of tarmac, kerbs, pit lane, gravel, runoff, water, buildings).
+  bakeStaticGrassMask(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox, vergeSpans);
+  const globalShellGeo = new THREE.PlaneGeometry(2400, 2400);
+  globalShellGeo.rotateX(-Math.PI / 2);
+  const globalShellMat = new THREE.MeshStandardMaterial({
+    map: ctx.groundMap || osmGrassTex, roughness: 0.95, metalness: 0.0,
+  });
+  addGrassShellMeshes(group, globalShellGeo, globalShellMat, grassUniforms, GRASS_SHELL_HEIGHT_M * scale, 2.1, false, { useTrackSD: false, useGrassMask: true, skipBase: true });
 }
 
 function buildSafetyBarriers(ctx, osmBarrierGeos) {
@@ -1165,7 +1343,8 @@ export function buildTrackScene(G, T, toWorld, scale) {
   groundBump.repeat.set(groundRep, groundRep);
   const vTrack = buildVisualTrackSamples(G, 2.0);
   const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
-  const grassUniforms = createGrassSharedUniforms(scale);
+  const surfaceProfileName = isDeformableRoadSurface(T?.roadSurface) ? T.roadSurface : 'grass';
+  const grassUniforms = createGrassSharedUniforms(scale, surfaceProfileName);
 
   const groundGeo = new THREE.PlaneGeometry(2400, 2400);
   groundGeo.rotateX(-Math.PI / 2);
@@ -1190,7 +1369,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
     N: G.N, vTrack, hw: G.hw * scale,
     isStreet, isOval: T.type === 'oval', isMed: MED_IDS.has(T.id), isCoastal: COASTAL_IDS.has(T.id),
     profile, clearance, isCamForeground, markOccluder: occGhost.markOccluder,
-    asphaltMap, asphaltBump, grassBump, getGravelMat, grassUniforms,
+    asphaltMap, asphaltBump, grassBump, groundMap, getGravelMat, grassUniforms,
     whitePaintMat: new THREE.MeshStandardMaterial({
       color: 0xf4f5f7, roughness: 0.72, metalness: 0.02, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -3.0, polygonOffsetUnits: -6.0,
@@ -1202,7 +1381,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const pitState = buildPitLane(ctx);
   const pitStalls = pitState.pitStalls;
   const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys);
-  buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys);
+  buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
   const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys);
@@ -1333,8 +1512,8 @@ export function buildTrackScene(G, T, toWorld, scale) {
       grassUniforms.dispose();
     },
     grassUniforms,
-    update(timeSec, camInfo = null, grassWear = undefined) {
-      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale, grassWear);
+    update(timeSec, camInfo = null, surfaceDeform = undefined) {
+      updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale, surfaceDeform);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
     },

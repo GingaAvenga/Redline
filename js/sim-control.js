@@ -1,8 +1,9 @@
 // Race control: pit lane, safety car, recovery trucks, track cleanliness, spills, and retirements.
-import { lineAt, idx, pose, project, surfaceAt, pathCurvature, pitOffsetAt } from './geometry.js';
+import { lineAt, idx, pose, project, surfaceAt, pathCurvature, pitOffsetAt, surfaceDeformDMax } from './geometry.js';
 import { maxCornerSpeedTrig, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, solveTowCableConstraint } from './collisions.js';
 import { getPartSpec } from './data.js';
+import { getSurfaceProfile, isDeformableRoadSurface } from './tracks.js';
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const wrapA = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
@@ -66,7 +67,7 @@ export function computePitRepairTime(R, c) {
       if (!entry) continue;
       const D = clamp(entry.D ?? (entry.detached || entry.intact === false ? 1 : 0), 0, 1);
       if (D <= 0.05) continue;
-      const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+      const spec = getPartSpec(R.partKind || R.carKind, slot, c.parts?.[slot] || 'default');
       if (!spec || spec.repairable === false) continue;
       if (entry.detached || entry.intact === false || D >= 1) {
         repairT += spec.pitReplaceTime || 4.5;
@@ -167,7 +168,7 @@ export function pitLane(R, c, h, rng, ev) {
           c.massDelta = 0;
           if (c.slotDmg) {
             for (const [slot, entry] of Object.entries(c.slotDmg)) {
-              const spec = getPartSpec(R.carKind, slot, c.parts?.[slot] || 'default');
+              const spec = getPartSpec(R.partKind || R.carKind, slot, c.parts?.[slot] || 'default');
               if (!spec || spec.repairable !== false) {
                 entry.D = 0;
                 entry.intact = true;
@@ -215,88 +216,301 @@ function wrapDs(ds, L) {
 
 const SPILL_BINS = 8;
 const TRACK_CLEAN_COLS = 6;
-const GRASS_WEAR_SIZE = 1024;
-const GRASS_WEAR_MARGIN = 60;
+export const SURFACE_DEFORM_WIDTH = 4096;
+export const SURFACE_DEFORM_HEIGHT = 256;
+export const SURFACE_DEFORM_MIN_WIDTH = 2048;
+export const SURFACE_DEFORM_MAX_WIDTH = 8192;
 
-export function ensureGrassWear(R) {
+function nextPow2(n) {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+export function surfaceDeformWidthForLength(L) {
+  const target = Math.ceil(Math.max(1, L) / 0.45);
+  return clamp(nextPow2(target), SURFACE_DEFORM_MIN_WIDTH, SURFACE_DEFORM_MAX_WIDTH);
+}
+
+// Track-space (s, d) persistent RGBA surface deformation map:
+//   U = s / L (RepeatWrapping if isLoop, ClampToEdgeWrapping if open point-to-point stage)
+//   V = (d + dMax) / (2 * dMax) (ClampToEdgeWrapping)
+//   R = rut depth (0..1), G = raised berm height beside tire edges (0..1),
+//   B = turf tear / exposed subsoil (0..1), A = surface wear / moisture (0..1).
+export function ensureSurfaceDeform(R, opts = null) {
   if (!R || !R.G) return null;
-  if (R.grassWear) return R.grassWear;
-  const [x0, y0, x1, y1] = R.G.bounds;
-  const cx0 = (x0 + x1) * 0.5;
-  const cy0 = (y0 + y1) * 0.5;
-  const spanX = Math.max(1, (x1 - x0) + GRASS_WEAR_MARGIN * 2);
-  const spanY = Math.max(1, (y1 - y0) + GRASS_WEAR_MARGIN * 2);
-  R.grassWear = {
-    size: GRASS_WEAR_SIZE,
-    cx0,
-    cy0,
-    spanX,
-    spanY,
-    invSpanX: 1 / spanX,
-    invSpanY: 1 / spanY,
-    data: new Uint8Array(GRASS_WEAR_SIZE * GRASS_WEAR_SIZE),
+  if (R.surfaceDeform) return R.surfaceDeform;
+  const G = R.G;
+  const L = Math.max(1, (opts && opts.L) || G.L || 1);
+  const width = Math.max(16, Math.round((opts && opts.width) || surfaceDeformWidthForLength(L)));
+  const height = Math.max(16, Math.round((opts && opts.height) || SURFACE_DEFORM_HEIGHT));
+  const dMax = Math.max(1, (opts && opts.dMax) || surfaceDeformDMax(G));
+  const isLoop = opts && opts.isLoop !== undefined
+    ? !!opts.isLoop
+    : (R.isLoop !== undefined ? !!R.isLoop : true);
+  const persist = opts && opts.persist !== undefined
+    ? !!opts.persist
+    : !!R.persistSurfaceDeform;
+  const hw = Math.max(0, (opts && Number.isFinite(opts.hw)) ? opts.hw : (G.hw || 0));
+  const roadSurface = (opts && opts.roadSurface) || R.T?.roadSurface || R.roadSurface || 'tarmac';
+  const profile = (opts && opts.profile) || (isDeformableRoadSurface(roadSurface) ? roadSurface : 'grass');
+  R.surfaceDeform = {
+    width,
+    height,
+    L,
+    dMax,
+    hw,
+    invL: 1 / L,
+    inv2DMax: 1 / (2 * dMax),
+    isLoop,
+    persist,
+    roadSurface,
+    profile,
+    data: new Uint8Array(width * height * 4),
     ver: 0,
   };
-  return R.grassWear;
+  return R.surfaceDeform;
 }
 
-export function sampleGrassWear(R, wx, wy) {
-  const gw = R && R.grassWear;
-  if (!gw) return 0;
-  const u = (wx - gw.cx0) * gw.invSpanX + 0.5;
-  const v = (wy - gw.cy0) * gw.invSpanY + 0.5;
-  if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
-  const ix = Math.floor(u * gw.size);
-  const iy = Math.floor(v * gw.size);
-  return gw.data[iy * gw.size + ix] / 255;
+export function resetSurfaceDeform(R, force = false) {
+  if (!R || !R.surfaceDeform) return false;
+  const deform = R.surfaceDeform;
+  if (!force && (deform.persist || R.persistSurfaceDeform)) return false;
+  deform.data.fill(0);
+  deform.ver++;
+  return true;
 }
 
-export function stampGrassWear(R, wx, wy, deltaWear, radiusM = 0.55) {
-  if (!R || !R.G || deltaWear <= 0) return sampleGrassWear(R, wx, wy);
-  const gw = ensureGrassWear(R);
-  const size = gw.size;
-  const u = (wx - gw.cx0) * gw.invSpanX + 0.5;
-  const v = (wy - gw.cy0) * gw.invSpanY + 0.5;
-  if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
-  const fx = u * size;
-  const fy = v * size;
-  const rx = clamp(radiusM * gw.invSpanX * size, 0.85, 4.0);
-  const ry = clamp(radiusM * gw.invSpanY * size, 0.85, 4.0);
-  const invRx = 1 / rx;
-  const invRy = 1 / ry;
-  const xMin = Math.max(0, Math.floor(fx - rx));
-  const xMax = Math.min(size - 1, Math.ceil(fx + rx));
-  const yMin = Math.max(0, Math.floor(fy - ry));
-  const yMax = Math.min(size - 1, Math.ceil(fy + ry));
-  const data = gw.data;
-  const baseInc = deltaWear * 255;
+export function sampleSurfaceDeform(deform, s, d) {
+  if (!deform || !deform.data) return { depth: 0, berm: 0, tear: 0, wear: 0 };
+  const { width, height, L, dMax, invL, inv2DMax, isLoop, data } = deform;
+  if (!Number.isFinite(s) || !Number.isFinite(d)) return { depth: 0, berm: 0, tear: 0, wear: 0 };
+  if (d < -dMax || d > dMax) return { depth: 0, berm: 0, tear: 0, wear: 0 };
+  let fx, x0, x1, tx;
+  if (isLoop) {
+    const u = (((s % L) + L) % L) * invL;
+    fx = u * width - 0.5;
+    const fl = Math.floor(fx);
+    x0 = ((fl % width) + width) % width;
+    x1 = (x0 + 1) % width;
+    tx = fx - fl;
+  } else {
+    const u = clamp(s * invL, 0, 1);
+    fx = clamp(u * width - 0.5, 0, width - 1);
+    x0 = Math.floor(fx);
+    x1 = Math.min(width - 1, x0 + 1);
+    tx = fx - x0;
+  }
+  const v = clamp((d + dMax) * inv2DMax, 0, 1);
+  const fy = clamp(v * height - 0.5, 0, height - 1);
+  const y0 = Math.floor(fy);
+  const y1 = Math.min(height - 1, y0 + 1);
+  const ty = fy - y0;
+
+  const i00 = (y0 * width + x0) * 4;
+  const i10 = (y0 * width + x1) * 4;
+  const i01 = (y1 * width + x0) * 4;
+  const i11 = (y1 * width + x1) * 4;
+  const w00 = (1 - tx) * (1 - ty) / 255;
+  const w10 = tx * (1 - ty) / 255;
+  const w01 = (1 - tx) * ty / 255;
+  const w11 = tx * ty / 255;
+  return {
+    depth: data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11,
+    berm: data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11,
+    tear: data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11,
+    wear: data[i00 + 3] * w00 + data[i10 + 3] * w10 + data[i01 + 3] * w01 + data[i11 + 3] * w11,
+  };
+}
+
+function stampSurfaceFootprint(deform, s0, d0, s1, d1, widthM, depthAmt, bermAmt, tearAmt, wearAmt) {
+  const { width, height, L, dMax, invL, inv2DMax, isLoop, data } = deform;
+  if (!Number.isFinite(s0) || !Number.isFinite(d0) || !Number.isFinite(s1) || !Number.isFinite(d1)) return false;
+
+  const mPerTexelS = L / width;
+  const mPerTexelD = (2 * dMax) / height;
+  const halfW = Math.max(0.06, widthM * 0.5);
+  // Anti-aliased metric kernel floors: longitudinal width never undersamples below ~0.75 * mPerTexelS
+  // so diagonal ruts interpolate smoothly under GPU LinearFilter without aliasing into lumpy beads.
+  const minKernelS = mPerTexelS * 0.85;
+  const minKernelD = mPerTexelD * 0.65;
+
+  let sA = s0;
+  let dsSeg = s1 - s0;
+  if (isLoop) {
+    dsSeg = wrapDs(dsSeg, L);
+    sA = ((s0 % L) + L) % L;
+  }
+  const sB = sA + dsSeg;
+  const ddSeg = d1 - d0;
+  const segLen2 = dsSeg * dsSeg + ddSeg * ddSeg;
+  const segLen = Math.sqrt(segLen2);
+  const ts = segLen > 1e-5 ? dsSeg / segLen : 1;
+  const td = segLen > 1e-5 ? ddSeg / segLen : 0;
+
+  const hasLat = Math.abs(ddSeg) > 1e-6;
+  const maxTroughS = Math.max(halfW, minKernelS);
+  const maxTroughD = Math.max(halfW, hasLat ? Math.max(minKernelD, minKernelS) : minKernelD);
+  const padS = maxTroughS + Math.max(halfW * 0.70, mPerTexelS * 0.90);
+  const padD = maxTroughD + Math.max(halfW * 0.70, mPerTexelD * 0.85, hasLat ? mPerTexelS * 0.90 : 0);
+
+  const sMin = Math.min(sA, sB) - padS;
+  const sMax = Math.max(sA, sB) + padS;
+  const dMin = Math.min(d0, d1) - padD;
+  const dMaxBox = Math.max(d0, d1) + padD;
+
+  if (dMaxBox < -dMax || dMin > dMax) return false;
+  if (!isLoop && (sMax < 0 || sMin > L)) return false;
+
+  let ixMin = Math.floor(sMin * invL * width);
+  let ixMax = Math.ceil(sMax * invL * width);
+  if (!isLoop) {
+    ixMin = Math.max(0, ixMin);
+    ixMax = Math.min(width - 1, ixMax);
+  } else if (ixMax - ixMin >= width) {
+    ixMax = ixMin + width - 1;
+  }
+  const iyMin = Math.max(0, Math.floor((dMin + dMax) * inv2DMax * height));
+  const iyMax = Math.min(height - 1, Math.ceil((dMaxBox + dMax) * inv2DMax * height));
+
+  const depth255 = clamp(depthAmt, 0, 1) * 255;
+  const berm255 = clamp(bermAmt, 0, 1) * 255;
+  const tear255 = clamp(tearAmt, 0, 1) * 255;
+  const wear255 = clamp(wearAmt, 0, 1) * 255;
+  const bermOffS = mPerTexelS * 0.35;
+  const bermOffD = mPerTexelD * 0.32;
+  const bermHalfS = mPerTexelS * 0.55;
+  const bermHalfD = mPerTexelD * 0.50;
+  const baseBermOff = halfW * 0.35;
   let changed = false;
-  for (let iy = yMin; iy <= yMax; iy++) {
-    const dy = (iy + 0.5 - fy) * invRy;
-    const dy2 = dy * dy;
-    if (dy2 >= 1) continue;
-    const row = iy * size;
-    for (let ix = xMin; ix <= xMax; ix++) {
-      const dx = (ix + 0.5 - fx) * invRx;
-      const d2 = dx * dx + dy2;
-      if (d2 >= 1) continue;
-      const inc = Math.round(baseInc * (1 - d2));
-      if (inc <= 0) continue;
-      const idx = row + ix;
-      const cur = data[idx];
-      if (cur < 255) {
-        const next = cur + inc > 255 ? 255 : cur + inc;
-        if (next !== cur) {
-          data[idx] = next;
+
+  for (let iy = iyMin; iy <= iyMax; iy++) {
+    const dTex = ((iy + 0.5) / height) * 2 * dMax - dMax;
+    const qd = dTex - d0;
+    const rowBase = iy * width;
+
+    for (let ixRaw = ixMin; ixRaw <= ixMax; ixRaw++) {
+      let ix = ixRaw;
+      if (isLoop) {
+        ix = ((ixRaw % width) + width) % width;
+      } else if (ixRaw < 0 || ixRaw >= width) {
+        continue;
+      }
+
+      const sTex = ((ixRaw + 0.5) / width) * L;
+      const qs = sTex - sA;
+      const t = segLen2 > 1e-10 ? clamp((qs * dsSeg + qd * ddSeg) / segLen2, 0, 1) : 0;
+      const ds_m = qs - t * dsSeg;
+      const dd_m = qd - t * ddSeg;
+      const distM = Math.hypot(ds_m, dd_m);
+
+      let nx = 0;
+      let ny = 1;
+      if (distM > 1e-9) {
+        const invDist = 1 / distM;
+        nx = ds_m * invDist;
+        ny = dd_m * invDist;
+      }
+
+      const effTroughW = Math.max(halfW, Math.hypot(nx * minKernelS, ny * minKernelD));
+      const effBermCenter = effTroughW + Math.max(baseBermOff, Math.hypot(nx * bermOffS, ny * bermOffD));
+      const effBermHalfW = Math.max(baseBermOff, Math.hypot(nx * bermHalfS, ny * bermHalfD));
+      if (distM >= effBermCenter + effBermHalfW) continue;
+
+      let wTrough = 0;
+      if (distM < effTroughW) {
+        const uT = distM / effTroughW;
+        wTrough = 1 - uT * uT;
+      }
+      let wBerm = 0;
+      const dFromBerm = Math.abs(distM - effBermCenter);
+      if (dFromBerm < effBermHalfW) {
+        const uB = dFromBerm / effBermHalfW;
+        wBerm = 1 - uB * uB;
+        if (segLen > 1e-5) {
+          // Fade berm around segment end-caps so consecutive wheel steps never leave cross-ridges
+          const along = Math.abs(ds_m * ts + dd_m * td);
+          if (along > 1e-5) wBerm *= clamp(1 - along / effTroughW, 0, 1);
+        }
+      }
+      if (wTrough <= 0 && wBerm <= 0) continue;
+
+      const idx4 = (rowBase + ix) * 4;
+      if (wTrough > 0) {
+        const targetR = Math.min(255, Math.round(depth255 * wTrough));
+        if (targetR > data[idx4]) {
+          data[idx4] = targetR;
+          changed = true;
+        }
+        // Carve/flatten any prior berm inside the active tire trough
+        const curG = data[idx4 + 1];
+        if (curG > 0 && wTrough > 0.15) {
+          const nextG = Math.max(0, Math.round(curG * (1 - 0.65 * wTrough)));
+          if (nextG !== curG) { data[idx4 + 1] = nextG; changed = true; }
+        }
+        const targetB = Math.min(255, Math.round(tear255 * Math.sqrt(wTrough)));
+        if (targetB > data[idx4 + 2]) {
+          data[idx4 + 2] = targetB;
+          changed = true;
+        }
+        const targetA = Math.min(255, Math.round(wear255 * wTrough));
+        if (targetA > data[idx4 + 3]) {
+          data[idx4 + 3] = targetA;
+          changed = true;
+        }
+      }
+      if (wBerm > 0) {
+        // Suppress berm build-up where an existing deep trough already sits
+        const troughGuard = 1 - (data[idx4] / 255) * 0.65;
+        const targetG = Math.min(255, Math.round(berm255 * wBerm * troughGuard));
+        if (targetG > data[idx4 + 1]) {
+          data[idx4 + 1] = targetG;
+          changed = true;
+        }
+        const targetB = Math.min(255, Math.round(tear255 * 0.15 * wBerm));
+        if (targetB > data[idx4 + 2]) {
+          data[idx4 + 2] = targetB;
+          changed = true;
+        }
+        const targetA = Math.min(255, Math.round(wear255 * 0.25 * wBerm));
+        if (targetA > data[idx4 + 3]) {
+          data[idx4 + 3] = targetA;
           changed = true;
         }
       }
     }
   }
-  if (changed) gw.ver++;
-  const cx = clamp(Math.floor(fx), 0, size - 1);
-  const cy = clamp(Math.floor(fy), 0, size - 1);
-  return data[cy * size + cx] / 255;
+  return changed;
+}
+
+export function stampSurfaceDeform(deformOrR, s, d, opts = null) {
+  const deform = deformOrR && deformOrR.data ? deformOrR : ensureSurfaceDeform(deformOrR);
+  if (!deform) return false;
+  const roadSurface = (opts && opts.roadSurface) || deform.roadSurface || 'tarmac';
+  const hw = deform.hw || 0;
+  if (!isDeformableRoadSurface(roadSurface) && hw > 0) {
+    const dPrev = opts && Number.isFinite(opts.prevD) ? opts.prevD : d;
+    if (Math.abs(d) <= hw && Math.abs(dPrev) <= hw) return false;
+  }
+  const profileName = (opts && opts.profile) || deform.profile || (isDeformableRoadSurface(roadSurface) ? roadSurface : 'grass');
+  const prof = getSurfaceProfile(profileName);
+  const rate = prof.deformRate;
+  const widthM = opts && Number.isFinite(opts.widthM) ? opts.widthM : 0.26;
+  const lengthM = opts && Number.isFinite(opts.lengthM) ? opts.lengthM : 0.55;
+  const depthAmt = clamp((opts && Number.isFinite(opts.depth) ? opts.depth : 0.35) * rate, 0, 1);
+  const bermAmt = clamp((opts && Number.isFinite(opts.berm) ? opts.berm : 0.10) * rate, 0, 1);
+  const tearAmt = clamp((opts && Number.isFinite(opts.tear) ? opts.tear : 0.45) * rate, 0, 1);
+  const wearAmt = clamp((opts && Number.isFinite(opts.wear) ? opts.wear : 0.35) * rate, 0, 1);
+
+  let changed = false;
+  if (opts && Number.isFinite(opts.prevS) && Number.isFinite(opts.prevD)) {
+    changed = stampSurfaceFootprint(deform, opts.prevS, opts.prevD, s, d, widthM, depthAmt, bermAmt, tearAmt, wearAmt);
+  } else {
+    const halfExtS = Math.max(0, lengthM * 0.5 - Math.max(0.06, widthM * 0.5));
+    changed = stampSurfaceFootprint(deform, s - halfExtS, d, s + halfExtS, d, widthM, depthAmt, bermAmt, tearAmt, wearAmt);
+  }
+  if (changed) deform.ver++;
+  return changed;
 }
 
 export function ensureTrackClean(R) {

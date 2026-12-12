@@ -19,6 +19,8 @@ import {
 } from './track3d-math.js';
 import { createFxSystem } from './render-fx.js';
 import { createHudOverlay } from './render-hud.js';
+import { stampSurfaceDeform, resetSurfaceDeform } from './sim-control.js';
+import { isDeformableRoadSurface } from './tracks.js';
 
 const WORLD_SPAN = 160;
 const AZIMUTH = ISO_DEFAULT_YAW;
@@ -244,7 +246,7 @@ export function makeView(cv) {
 
   let G = null, T = null, W = 1, H = 1, dpr = 1;
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
-  let trackObj = null, trackGroup = null;
+  let trackObj = null, trackGroup = null, lastRaceRef = null;
   let pitTeamN = -1, lastStartLights = -1;
   const pitTeamC1 = [], pitTeamC2 = [];
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
@@ -651,6 +653,7 @@ export function makeView(cv) {
     pitTeamN = -1;
     lastStartLights = -1;
     clearCars();
+    if (lastRaceRef) resetSurfaceDeform(lastRaceRef, false);
     fxSys.reset();
 
     const theme = themeFor(T);
@@ -1119,6 +1122,7 @@ export function makeView(cv) {
         if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
         if (!entry.wheelSmokeAcc) entry.wheelSmokeAcc = [0, 0, 0, 0];
         if (!entry.prevWheelXY) entry.prevWheelXY = [null, null, null, null];
+        if (!entry.prevRutSD) entry.prevRutSD = [null, null, null, null];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           const steerRad = (c.in?.str || 0) * (R.veh?.maxSteer || 0.42);
@@ -1135,8 +1139,8 @@ export function makeView(cv) {
               entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
               entry.wheelSmokeAcc[i] = 0;
               entry.prevWheelXY[i] = null;
+              entry.prevRutSD[i] = null;
               fxSys.addWheelRibbon(c.id + '_' + i, null);
-              fxSys.addGrassRut(c.id + '_' + i, null);
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
@@ -1178,29 +1182,54 @@ export function makeView(cv) {
                 r: RUBBER_RGB[0] + (mk[0] - RUBBER_RGB[0]) * mx, g: RUBBER_RGB[1] + (mk[1] - RUBBER_RGB[1]) * mx, b: RUBBER_RGB[2] + (mk[2] - RUBBER_RGB[2]) * mx,
               });
             } else fxSys.addWheelRibbon(c.id + '_' + i, null);
-            // Per-wheel narrow continuous 3D mud rut strip on grass (strictly outside tarmac and kerbs)
-            if (ws === 'grass' && (c.z || 0) < 0.35 && Math.hypot(vWx, vWy) > 0.35) {
+            // Per-wheel track-space (s, d) surface deformation stamp on grass verges,
+            // or full-width across the road on deformable rally stages (dirt/gravel/mud/snow).
+            const roadSurf = R.T?.roadSurface || 'tarmac';
+            const rallyRoad = isDeformableRoadSurface(roadSurf);
+            const canDeformWheel = ws === 'grass' || (rallyRoad && (ws === 'asphalt' || ws === roadSurf || ws === 'dirt' || ws === 'gravel' || ws === 'mud' || ws === 'snow'));
+            if (canDeformWheel && (c.z || 0) < 0.35 && Math.hypot(vWx, vWy) > 0.35) {
               const seg0 = c.segIdx || 0;
               const dxW = wx - wq.x, dyW = wy - wq.y;
               const d_i = c.d + dxW * G.nx[seg0] + dyW * G.ny[seg0];
               const tx0 = G.tx ? G.tx[seg0] : Math.cos(G.ang[seg0]);
               const ty0 = G.ty ? G.ty[seg0] : Math.sin(G.ang[seg0]);
-              const s_i = ((c.s + dxW * tx0 + dyW * ty0) % G.L + G.L) % G.L;
-              const seg_i = Math.floor(s_i / G.ds) % G.N;
-              const rutW = Math.min(0.42, Math.max(0.22, carW * 0.165)) * (0.92 + 0.18 * Math.min(1, slipAng / 0.35));
+              const isLoop = R.isLoop !== false;
+              const rawS = c.s + dxW * tx0 + dyW * ty0;
+              const s_i = isLoop ? (((rawS % G.L) + G.L) % G.L) : Math.max(0, Math.min(G.L, rawS));
+              const seg_i = Math.floor((((s_i % G.L) + G.L) % G.L) / G.ds) % G.N;
+              const rutW = Math.min(0.36, Math.max(0.22, carW * 0.135)) * (0.92 + 0.14 * Math.min(1, slipAng / 0.35));
               const hasKerb = d_i < 0 ? (G.kerbL && G.kerbL[seg_i]) : (G.kerbR && G.kerbR[seg_i]);
-              const minGrassD = (hasKerb ? G.hw + 1.35 : G.hw) + rutW * 0.78;
-              if (Math.abs(d_i) >= minGrassD) {
-                const wearG = c.wheelGrassWear?.[i] || 0;
-                const dig = Math.min(1, 0.28 + wearG * 0.55 + Math.min(0.45, slipAng * 1.4) + (lockedW || spinningW ? 0.25 : 0));
-                const depthM = 0.022 + dig * 0.016;
-                const rutAlpha = Math.min(0.86, 0.36 + dig * 0.50);
-                fxSys.addGrassRut(c.id + '_' + i, {
-                  active: true, wx, wy, s: s_i, d: d_i, vx: vWx, vy: vWy, ang: skidAng,
-                  widthM: rutW, depthM, alpha: rutAlpha, wear: wearG,
-                });
-              } else fxSys.addGrassRut(c.id + '_' + i, null);
-            } else fxSys.addGrassRut(c.id + '_' + i, null);
+              const minDeformD = rallyRoad ? 0 : ((hasKerb ? G.hw + 1.35 : G.hw) + rutW * 0.78);
+              if (Math.abs(d_i) >= minDeformD) {
+                const prevSD = entry.prevRutSD[i];
+                let distM = Infinity;
+                if (prevSD) {
+                  let ds = s_i - prevSD.s;
+                  if (isLoop) {
+                    if (ds > G.L * 0.5) ds -= G.L;
+                    else if (ds < -G.L * 0.5) ds += G.L;
+                  }
+                  distM = Math.hypot(ds, d_i - prevSD.d);
+                }
+                if (distM >= 0.14) {
+                  const wearG = c.wheelGrassWear?.[i] || 0;
+                  const dig = Math.min(1, 0.28 + wearG * 0.55 + Math.min(0.45, slipAng * 1.4) + (lockedW || spinningW ? 0.25 : 0));
+                  const continuous = prevSD && distM < 8.0;
+                  stampSurfaceDeform(R, s_i, d_i, {
+                    prevS: continuous ? prevSD.s : undefined,
+                    prevD: continuous ? prevSD.d : undefined,
+                    widthM: rutW,
+                    depth: 0.30 + dig * 0.52,
+                    berm: 0.07 + dig * 0.14,
+                    tear: 0.35 + dig * 0.55,
+                    wear: 0.30 + dig * 0.50,
+                    profile: rallyRoad && Math.abs(d_i) <= G.hw ? roadSurf : 'grass',
+                  });
+                  if (!prevSD) entry.prevRutSD[i] = { s: s_i, d: d_i };
+                  else { prevSD.s = s_i; prevSD.d = d_i; }
+                }
+              } else entry.prevRutSD[i] = null;
+            } else entry.prevRutSD[i] = null;
             // Continuous distance-interpolated tire smoke driven by slip velocity, normal load, and friction heat
             const p0x = prevW ? prevW.x : wx, p0y = prevW ? prevW.y : wy;
             if (fx.smokeRate > 0) {
@@ -1274,6 +1303,7 @@ export function makeView(cv) {
             entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
             entry.wheelSmokeAcc[i] = 0;
             entry.prevWheelXY[i] = null;
+            entry.prevRutSD[i] = null;
             fxSys.addWheelRibbon(c.id + '_' + i, null);
           }
         }
@@ -1533,13 +1563,14 @@ export function makeView(cv) {
       if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
     }
 
+    lastRaceRef = R || null;
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
-      trackObj.update(fxT, _trackUpd, R ? R.grassWear : null);
+      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null);
     }
-    syncVehicles(R, kind, carL, useDotAssist, dt);
     fxSys.update(R, dt);
 
     if (trackObj && trackObj.setOccluderView) {
@@ -1563,7 +1594,14 @@ export function makeView(cv) {
     setTrack,
     layout,
     draw,
-    resetFx: fxSys.reset,
+    resetFx(targetR = null, force = false) {
+      const r = targetR || lastRaceRef;
+      if (r) resetSurfaceDeform(r, force);
+      for (const entry of carMeshes.values()) {
+        if (entry.prevRutSD) entry.prevRutSD.fill(null);
+      }
+      fxSys.reset();
+    },
     onEvents: fxSys.onEvents,
     setFollow,
     setTarget,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { TRACKS } from '../js/tracks.js';
+import * as tracksMod from '../js/tracks.js';
+const { TRACKS, SURFACE_PROFILES, getSurfaceProfile, isDeformableRoadSurface } = tracksMod;
 import * as dataMod from '../js/data.js';
 import * as geometryMod from '../js/geometry.js';
 import * as renderEnvMod from '../js/render-env.js';
@@ -279,6 +280,7 @@ function loadTrackModules(THREE_MOCK) {
     render_env: renderEnvMod,
     render_art: renderArtMod,
     track3d_math: track3dMathMod,
+    tracks: tracksMod,
   };
   return new Function('THREE', '__m', parts.join('\n'))(THREE_MOCK, __m);
 }
@@ -395,6 +397,9 @@ for (const id of TEST_IDS) {
       if (compiled.vertexShader.includes('attribute float aEdgeTaper;')) {
         assert.ok(m.geometry.getAttribute('aEdgeTaper'), `${id}: verge grass geometry missing aEdgeTaper attribute`);
       }
+      if (compiled.vertexShader.includes('attribute vec2 aTrackSD;')) {
+        assert.ok(m.geometry.getAttribute('aTrackSD'), `${id}: verge grass geometry missing aTrackSD attribute`);
+      }
       if (compiled.vertexShader.includes('attribute float aRubber;')) {
         assert.ok(m.geometry.getAttribute('aRubber'), `${id}: asphalt geometry missing aRubber attribute`);
       }
@@ -407,31 +412,31 @@ for (const id of TEST_IDS) {
     }
   }
 
-  // 1. Grass shell invariants: near-track verges use stacked shells on non-street circuits; distant ground/OSM/hills stay single-pass
+  // 1. Grass shell invariants: near-track verges (with aTrackSD) + masked seamless global green ground use stacked shells on non-street circuits
   assert.ok(shaders3d.GRASS_SHELL_LAYERS >= 5 && shaders3d.GRASS_SHELL_LAYERS <= 8, 'shell count must be 5-8');
   assert.ok(shaders3d.GRASS_SHELL_HEIGHT_M >= 0.16 && shaders3d.GRASS_SHELL_HEIGHT_M <= 0.28, 'shell height must be 0.16-0.28');
   if (T.type !== 'street') {
-    assert.ok(grassLayerCounts.size > 0, `${id}: expected shell-textured near-track verge grass`);
-    for (const [, count] of grassLayerCounts) {
-      assert.equal(count, shaders3d.GRASS_SHELL_LAYERS + 1, `${id}: each verge grass mesh must have base + ${shaders3d.GRASS_SHELL_LAYERS} shells`);
-    }
-    // Check shell uniforms & shader features on upper verge shells
-    const shellMeshes = byKey.get('redline-grass-shell-edge-v1') || [];
-    assert.ok(shellMeshes.length >= shaders3d.GRASS_SHELL_LAYERS, `${id}: expected upper verge grass shell meshes`);
-    const sampleShellShader = compileMaterialHook(shellMeshes[0].material, `${id}:grass-shell`);
+    assert.ok(grassLayerCounts.size >= 2, `${id}: expected both verge and masked global shell grass geometries`);
+    const vergeShells = byKey.get('redline-grass-shell-edge-sd-v2') || [];
+    const globalShells = byKey.get('redline-grass-shell-mask-v2') || [];
+    assert.ok(vergeShells.length >= shaders3d.GRASS_SHELL_LAYERS, `${id}: expected upper verge grass shell meshes with aTrackSD`);
+    assert.equal(globalShells.length, shaders3d.GRASS_SHELL_LAYERS, `${id}: expected masked global green ground shell layers`);
+    const sampleShellShader = compileMaterialHook(vergeShells[0].material, `${id}:grass-shell`);
     assert.ok(sampleShellShader.uniforms.uShellHeight.value > 0 && sampleShellShader.uniforms.uShellHeight.value <= 1.0);
     assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
+    assert.ok(sampleShellShader.fragmentShader.includes('fwidth(gMeter)'), 'upper shell must anti-alias high-freq octaves with fwidth');
     assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
     assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
     assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
-    // Distant ground plane and OSM background grass must stay single-pass (no upper discard shells)
-    assert.equal((byKey.get('redline-grass-shell-v1') || []).length, 0, `${id}: distant ground/OSM grass must not stack discard shells`);
-    assert.ok((byKey.get('redline-grass-base-v1') || []).length >= 1, `${id}: base ground plane must use single-pass procedural grass`);
+    const globalShellShader = compileMaterialHook(globalShells[0].material, `${id}:grass-global-shell`);
+    assert.ok(globalShellShader.fragmentShader.includes('rlSampleGrassMask'), 'global shell must sample static grass-exclusion mask');
+    assert.ok(sceneObj.grassUniforms.uGrassMaskInvSpan.value.x > 0 && sceneObj.grassUniforms.uGrassMaskInvSpan.value.y > 0, `${id}: static grass-exclusion mask must be bound`);
+    assert.ok((byKey.get('redline-grass-base-v2') || []).length >= 1, `${id}: base ground plane must use single-pass procedural grass`);
   } else {
     assert.equal(grassLayerCounts.size, 0, `${id}: street circuits must not stack grass shells`);
   }
 
-  // Verify trackObj.update updates uTime and uGrassCam in both ground and iso modes
+  // Verify trackObj.update updates uTime and uGrassCam in ground, iso, and 2D top-down modes
   sceneObj.update(4.25, { mode: 'ground', targetX: 10, targetZ: -5, halfH: 20 });
   assert.equal(sceneObj.grassUniforms.uTime.value, 4.25);
   assert.equal(sceneObj.grassUniforms.uGrassCam.value.z, 0);
@@ -440,11 +445,16 @@ for (const id of TEST_IDS) {
   assert.equal(sceneObj.grassUniforms.uGrassCam.value.z, 1);
   assert.ok(sceneObj.grassUniforms.uGrassCam.value.w > 0);
   if (T.type !== 'street') {
-    const shells = byKey.get('redline-grass-shell-edge-v1') || [];
+    const shells = [
+      ...(byKey.get('redline-grass-shell-edge-sd-v2') || []),
+      ...(byKey.get('redline-grass-shell-mask-v2') || []),
+    ];
     sceneObj.update(6.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 40 * scale });
     assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must be visible at close zoom`);
     sceneObj.update(6.1, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 100 * scale });
     assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in ortho when effDistM >= 95`);
+    sceneObj.update(6.15, { mode: 'top', targetX: 0, targetZ: 0, halfH: 40 * scale });
+    assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in 2D top-down mode`);
     sceneObj.update(6.2, { mode: 'ground', targetX: 0, targetZ: 0, halfH: 100 * scale });
     assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must remain visible in ground persp mode`);
   }
@@ -464,9 +474,16 @@ for (const id of TEST_IDS) {
       const skShader = compileMaterialHook(sm.material, `${id}:skirt`);
       assert.ok(skShader.fragmentShader.includes('smoothstep(0.0, 1.0, vAlpha + (skNoise - 0.5) * 0.6)'), 'skirt must break up alpha with world-space noise');
     }
-    // Near-track verge grass must have tapered aEdgeTaper from 0 (under skirt) through stray tufts to 1
-    const vergeMeshes = byKey.get('redline-grass-base-edge-v1') || [];
+    // Near-track verge grass must have tapered aEdgeTaper from 0 (under skirt) through stray tufts to 1, plus finite aTrackSD
+    const vergeMeshes = byKey.get('redline-grass-base-edge-sd-v2') || [];
     assert.ok(vergeMeshes.length > 0, `${id}: non-street circuit must have near-track tapered grass verge`);
+    const sdAttr = vergeMeshes[0].geometry.getAttribute('aTrackSD');
+    assert.ok(sdAttr && sdAttr.count > 0, `${id}: verge grass must have aTrackSD attribute`);
+    for (let i = 0; i < sdAttr.count; i++) {
+      const u = sdAttr.array[i * 2], v = sdAttr.array[i * 2 + 1];
+      assert.ok(Number.isFinite(u) && u >= 0 && u <= 1.0001, `${id}: aTrackSD.u out of [0,1]: ${u}`);
+      assert.ok(Number.isFinite(v) && v >= 0 && v <= 1.0, `${id}: aTrackSD.v out of [0,1]: ${v}`);
+    }
     const et = vergeMeshes[0].geometry.getAttribute('aEdgeTaper');
     let sawZero = false, sawStray = false, sawFull = false;
     for (let i = 0; i < et.count; i++) {
@@ -616,34 +633,93 @@ for (const id of TEST_IDS) {
   assert.ok(boardBackM < innerFaceM, `sponsor board back (${boardBackM}) must clear wall inner face (${innerFaceM})`);
 }
 
-// Verify grass wear shader uniforms, shell discard, base mud blend, and dirty-flag upload guard
+// Verify track-space uSurfaceMap shader uniforms, finite-difference 3D normals, warm soil albedo,
+// loop vs open-stage wrapping, and dirty-flag upload guard
 {
   const uniforms = shaders3d.createGrassSharedUniforms(0.25);
-  assert.ok(uniforms.uGrassWearMap && uniforms.uGrassWearMap.value, 'grass uniforms must provide default uGrassWearMap');
-  assert.ok(uniforms.uGrassWearInvSpan, 'grass uniforms must provide uGrassWearInvSpan');
+  assert.ok(uniforms.uSurfaceMap && uniforms.uSurfaceMap.value, 'grass uniforms must provide default uSurfaceMap');
+  assert.ok(uniforms.uSurfaceTexelSize, 'grass uniforms must provide uSurfaceTexelSize');
+  assert.ok(uniforms.uSurfaceWorldSize, 'grass uniforms must provide uSurfaceWorldSize');
+  assert.ok(uniforms.uGrassMask && uniforms.uGrassMask.value, 'grass uniforms must provide default uGrassMask');
 
   const g = new THREE_MOCK.Group();
   const geo = new THREE_MOCK.PlaneGeometry(4, 4);
+  geo.setAttribute('aTrackSD', new THREE_MOCK.BufferAttribute(new Float32Array(8), 2));
   const baseMat = new THREE_MOCK.MeshStandardMaterial({ color: 0x3a6e2a });
-  const meshes = shaders3d.addGrassShellMeshes(g, geo, baseMat, uniforms, 0.055, 2, false);
+  const meshes = shaders3d.addGrassShellMeshes(g, geo, baseMat, uniforms, 0.055, 2, false, { useTrackSD: true });
   const topShell = meshes.find(m => m.userData.grassLayer === shaders3d.GRASS_SHELL_LAYERS);
   const baseLayer = meshes.find(m => m.userData.grassLayer === 0);
-  const topShader = compileMaterialHook(topShell.material, 'grass-wear-top');
-  const baseShader = compileMaterialHook(baseLayer.material, 'grass-wear-base');
-  assert.ok(topShader.vertexShader.includes('rlSampleGrassWear'), 'upper shell vertex shader must sample wear map');
-  assert.ok(topShader.fragmentShader.includes('gTearN'), 'upper shell fragment shader must perturb wear discard with noise');
-  assert.ok(baseShader.fragmentShader.includes('gMudCol'), 'base grass layer must blend toward dark mud albedo');
-  assert.ok(baseShader.fragmentShader.includes('roughnessFactor = gBaseRough'), 'base grass layer must stay matte outside ruts');
+  const topShader = compileMaterialHook(topShell.material, 'surface-deform-top');
+  const baseShader = compileMaterialHook(baseLayer.material, 'surface-deform-base');
+  assert.ok(topShader.vertexShader.includes('rlSampleSurface'), 'upper shell vertex shader must sample uSurfaceMap');
+  assert.ok(topShader.vertexShader.includes('rlSurfaceHeight(gSurfV) * uScale * gEdge'), 'upper shell vertex shader must apply tapered 3D Y displacement');
+  assert.ok(topShader.vertexShader.includes('transformed.y += gDispY;'), 'upper shell vertex shader must displace vertex Y');
+  assert.ok(baseShader.vertexShader.includes('rlSampleSurface'), 'base verge vertex shader must sample uSurfaceMap');
+  assert.ok(baseShader.vertexShader.includes('rlSurfaceHeight(gSurfV) * uScale * gEdge'), 'base verge vertex shader must apply tapered 3D Y displacement');
+  assert.ok(baseShader.vertexShader.includes('transformed.y += gDispY;'), 'base verge vertex shader must displace vertex Y');
+  assert.ok(topShader.fragmentShader.includes('gTearN'), 'upper shell fragment shader must perturb tear discard with noise');
+  assert.ok(baseShader.fragmentShader.includes('rlSurfaceHeight'), 'base grass layer must compute finite-difference 3D rut height');
+  assert.ok(baseShader.fragmentShader.includes('uSurfaceWorldSize') && baseShader.fragmentShader.includes('dhds') && baseShader.fragmentShader.includes('dhdd'), 'base grass layer must compute isotropic meter-based finite-difference derivatives');
+  assert.ok(baseShader.fragmentShader.includes('rutWorldN'), 'base grass layer must perturb surface normals for sunlit/shadowed rut banks');
+  assert.ok(baseShader.fragmentShader.includes('uSurfaceTroughCol') && baseShader.fragmentShader.includes('uSurfaceBermCol'), 'base grass layer must use profile-driven trough & berm colors');
+  assert.ok(baseShader.fragmentShader.includes('uSurfaceRoughness'), 'base grass layer must use profile-driven trough & berm roughness');
 
-  // Dirty-flag guardrail: needsUpdate only flips when grassWear.ver advances
-  const gw = { size: 16, invSpanX: 0.01, invSpanY: 0.01, data: new Uint8Array(256), ver: 1 };
-  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), true, 'initial wear map bind must upload');
-  uniforms._wearTex.needsUpdate = false;
-  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), false, 'unchanged wear ver must skip upload');
-  assert.equal(uniforms._wearTex.needsUpdate, false, 'needsUpdate must stay false when clean');
-  gw.ver = 2;
-  assert.equal(shaders3d.syncGrassWearUniforms(uniforms, gw), true, 'incremented wear ver must trigger upload');
-  assert.equal(uniforms._wearTex.needsUpdate, true, 'needsUpdate must flip true on dirty frame');
+  // Verify subdivided verge corridor lateral spacing (~0.45-0.60m across active near-track zone) & zero-seam taper
+  const vc = geo3d.computeVergeColumns(6.0, 0.48, 26.0);
+  assert.equal(vc.ds.length, geo3d.VERGE_COL_COUNT, 'verge columns must match VERGE_COL_COUNT');
+  assert.equal(vc.tapers[0], 0, 'inner boundary must have aEdgeTaper=0 for zero-seam tarmac/kerb join');
+  assert.equal(vc.tapers[vc.tapers.length - 1], 0, 'outer boundary must have aEdgeTaper=0 for zero-seam ground join');
+  for (let c = 1; c < vc.ds.length; c++) {
+    assert.ok(vc.ds[c] > vc.ds[c - 1], `verge column distances must be strictly increasing at col ${c}`);
+  }
+  for (let c = 3; c <= 2 + geo3d.VERGE_ACTIVE_STEPS; c++) {
+    const stepM = vc.ds[c] - vc.ds[c - 1];
+    assert.ok(stepM >= 0.45 && stepM <= 0.60, `active verge lateral spacing must be 0.45-0.60m, got ${stepM.toFixed(3)}m`);
+  }
+
+  // Verify SURFACE_PROFILES config (grass, dirt, gravel, mud, snow) & default tarmac roadSurface on all 18 circuits
+  for (const name of ['grass', 'dirt', 'gravel', 'mud', 'snow']) {
+    const p = SURFACE_PROFILES[name];
+    assert.ok(p, `SURFACE_PROFILES must define ${name}`);
+    assert.ok(p.deformRate > 0 && p.maxDepthM > 0 && p.maxBermM > 0, `${name}: rates/depths must be positive`);
+    assert.equal(p.troughColor.length, 3, `${name}: troughColor must be linear RGB`);
+    assert.equal(p.bermColor.length, 3, `${name}: bermColor must be linear RGB`);
+    assert.ok(p.troughRoughness >= 0 && p.troughRoughness <= 1, `${name}: troughRoughness must be in [0,1]`);
+    assert.ok(p.bermRoughness >= 0 && p.bermRoughness <= 1, `${name}: bermRoughness must be in [0,1]`);
+    assert.equal(isDeformableRoadSurface(name), true, `${name} must be recognized as deformable road surface`);
+  }
+  assert.equal(isDeformableRoadSurface('tarmac'), false, 'tarmac must not be deformable');
+  for (const id of TEST_IDS) {
+    assert.equal(TRACKS[id].roadSurface, 'tarmac', `${id}: existing circuit must default to roadSurface='tarmac'`);
+  }
+
+  // Verify profile uniforms update when syncing a rally surfaceDeform (e.g. mud / snow)
+  const sdMud = { width: 32, height: 16, L: 2400, dMax: 30, isLoop: false, profile: 'mud', data: new Uint8Array(32 * 16 * 4), ver: 1 };
+  shaders3d.syncSurfaceDeformUniforms(uniforms, sdMud);
+  assert.equal(uniforms.uSurfaceDepthM.value, SURFACE_PROFILES.mud.maxDepthM, 'mud profile must update uSurfaceDepthM');
+  assert.equal(uniforms.uSurfaceBermM.value, SURFACE_PROFILES.mud.maxBermM, 'mud profile must update uSurfaceBermM');
+  assert.equal(uniforms.uSurfaceTroughCol.value.x, SURFACE_PROFILES.mud.troughColor[0], 'mud profile must update uSurfaceTroughCol');
+  assert.equal(uniforms.uSurfaceRoughness.value.x, SURFACE_PROFILES.mud.troughRoughness, 'mud profile must update uSurfaceRoughness');
+  shaders3d.applySurfaceProfileUniforms(uniforms, 'grass');
+  assert.equal(uniforms.uSurfaceDepthM.value, SURFACE_PROFILES.grass.maxDepthM, 'grass profile must restore uSurfaceDepthM');
+
+  // Dirty-flag guardrail + loop RepeatWrapping vs open-stage ClampToEdgeWrapping
+  const sdLoop = { width: 32, height: 16, L: 4800, dMax: 37.5, isLoop: true, data: new Uint8Array(32 * 16 * 4), ver: 1 };
+  assert.equal(shaders3d.syncSurfaceDeformUniforms(uniforms, sdLoop), true, 'initial surfaceDeform bind must upload');
+  assert.equal(uniforms.uSurfaceWorldSize.value.x, 4800, 'uSurfaceWorldSize.x must match track length L');
+  assert.equal(uniforms.uSurfaceWorldSize.value.y, 75, 'uSurfaceWorldSize.y must match 2 * dMax');
+  assert.equal(uniforms._surfaceTex.wrapS, THREE_MOCK.RepeatWrapping, 'closed circuit must use RepeatWrapping on U');
+  assert.equal(uniforms._surfaceTex.wrapT, THREE_MOCK.ClampToEdgeWrapping, 'surfaceDeform must use ClampToEdgeWrapping on V');
+  uniforms._surfaceTex.needsUpdate = false;
+  assert.equal(shaders3d.syncSurfaceDeformUniforms(uniforms, sdLoop), false, 'unchanged surfaceDeform ver must skip upload');
+  assert.equal(uniforms._surfaceTex.needsUpdate, false, 'needsUpdate must stay false when clean');
+  sdLoop.ver = 2;
+  assert.equal(shaders3d.syncSurfaceDeformUniforms(uniforms, sdLoop), true, 'incremented surfaceDeform ver must trigger upload');
+  assert.equal(uniforms._surfaceTex.needsUpdate, true, 'needsUpdate must flip true on dirty frame');
+
+  const sdStage = { width: 32, height: 16, isLoop: false, data: new Uint8Array(32 * 16 * 4), ver: 1 };
+  assert.equal(shaders3d.syncSurfaceDeformUniforms(uniforms, sdStage), true, 'switching to open stage must upload');
+  assert.equal(uniforms._surfaceTex.wrapS, THREE_MOCK.ClampToEdgeWrapping, 'open stage must use ClampToEdgeWrapping on U');
   uniforms.dispose();
 }
 

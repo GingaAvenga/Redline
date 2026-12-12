@@ -82,7 +82,7 @@ export const CAR_SHAPES = {
 };
 
 // Data-driven modular part specifications: physics, impulse thresholds, aero/grip penalties, debris, and pit repair.
-const _CLASS_MASS = { kart: 165, formula: 570, gp: 800, indy: 780, gt: 1320, proto: 930, hyper: 1060, stock: 1500, truck: 1550 };
+const _CLASS_MASS = { kart: 165, formula: 570, f2: 720, gp: 800, indy: 780, gt: 1320, proto: 930, hyper: 1060, stock: 1500, truck: 1550 };
 
 function _mkSpec(m, o) {
   return {
@@ -162,6 +162,7 @@ function _kartPartSpecs() {
 export const PART_SPECS = {
   kart: _kartPartSpecs(),
   formula: _openWheelPartSpecs('formula'),
+  f2: _openWheelPartSpecs('f2'),
   gp: _openWheelPartSpecs('gp'),
   indy: _openWheelPartSpecs('indy'),
   gt: _closedAeroPartSpecs('gt'),
@@ -225,7 +226,7 @@ export const PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 export const TIERS = [
   { id: 'kart',  n: 'Kart Club',      car: 'kart',    depth: 0, parent: null,    unlock: 0,     budget: 40000, purse: 940,    dur: 130,  incidentResponseMode: 'marshals', pits: false, wear: .45, field: 1.00, vmax: 100, liv: 'kart',   tracks: ['newcastle', 'southgarda'], feat: {} },
   { id: 'f4',    n: 'Formula 4',      car: 'formula', depth: 1, parent: 'kart',  unlock: 200,    budget: 450000, purse: 9000,   dur: 170, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 235, liv: 'open',   tracks: ['monza', 'silverstone', 'spa'], feat: {} },
-  { id: 'f2',    n: 'Formula 2',      car: 'formula', depth: 2, parent: 'f4',    unlock: 600,   budget: 2800000, purse: 52000,  dur: 210, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 290, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'monaco'], feat: { drs: 1 } },
+  { id: 'f2',    n: 'Formula 2',      car: 'formula', spec: 'f2', depth: 2, parent: 'f4',    unlock: 600,   budget: 2800000, purse: 52000,  dur: 210, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 290, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'monaco'], feat: { drs: 1 } },
   { id: 'gp',    n: 'Grand Prix',     car: 'gp',      depth: 3, parent: 'f2',    unlock: 1800, budget: 140000000, purse: 2100000,  dur: 250, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 345, liv: 'open',   tracks: ['monza', 'spa', 'silverstone', 'suzuka', 'monaco'], feat: { om: 1, aa: 1 } },
   { id: 'nxt',   n: 'Indy NXT',       car: 'indy',    depth: 2, parent: 'f4',    unlock: 600,   budget: 1100000, purse: 21000,   dur: 210, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 300, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1 } },
   { id: 'indy',  n: 'IndyCar',        car: 'indy',    depth: 3, parent: 'nxt',   unlock: 1800, budget: 7500000, purse: 120000,  dur: 250, incidentResponseMode: 'safety_car', pits: true,  wear: 1.3, field: 1.00, vmax: 370, liv: 'indy',   tracks: ['indy', 'longbeach', 'roadamerica', 'iowa'], feat: { p2p: 1, hybrid: 1 } },

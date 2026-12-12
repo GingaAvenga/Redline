@@ -6,7 +6,7 @@ import {
   newRace, grid, step,
   recomputeCarDamageFromSlots, applySlotImpulseDamage,
   spawnTrackDebris, stepDebris, computePitRepairTime,
-  sampleGrassWear, stampGrassWear, addSpill, querySpill,
+  ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill,
 } from '../js/sim.js';
 import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
 import { playerStats, driverTraits } from '../js/skills.js';
@@ -260,7 +260,7 @@ test('6. Local yellow, Safety Car cleanup threshold, AI debris avoidance & pit-s
   assert.equal(cp.massDelta, 0, 'pit stop must restore massDelta to 0');
 });
 
-test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud), deposit, and tire cleanup', () => {
+test('7. Track-space (s, d) surface deformation, two-stage pickup (grass_clippings -> dark_mud), deposit, and tire cleanup', () => {
   const { R, rng } = makeRace('gp', 'monza', 1, 77);
   const G = R.G;
   const c = R.cars[0];
@@ -273,25 +273,31 @@ test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud)
   }
   const segTest = Math.floor(sTest / G.ds) % G.N;
   assert.equal(surfaceAt(G, sTest, dGrass, segTest, false), 'grass', 'test point must be on grass');
-  const pGrass = pose(G, sTest, dGrass);
-  assert.equal(sampleGrassWear(R, pGrass.x, pGrass.y), 0, 'fresh grass starts at wear 0');
-  assert.equal(R.grassWear, undefined, 'grassWear grid is lazily allocated');
+  assert.deepEqual(sampleSurfaceDeform(R.surfaceDeform, sTest, dGrass), { depth: 0, berm: 0, tear: 0, wear: 0 }, 'fresh grass starts undeformed');
+  assert.equal(R.surfaceDeform, undefined, 'surfaceDeform grid is lazily allocated');
 
-  // Stamp wear and verify version increments only on modification
-  const w1 = stampGrassWear(R, pGrass.x, pGrass.y, 0.25, 0.7);
-  assert(w1 > 0.1 && w1 < 0.5, `first stamp should yield partial wear, got ${w1}`);
-  const ver1 = R.grassWear.ver;
-  assert(ver1 > 0, 'stamping must increment grassWear.ver');
+  // Stamp deformation and verify R/B/A in trough, G berms on tire edges, and version increment
+  const changed = stampSurfaceDeform(R, sTest, dGrass, { widthM: 0.32, lengthM: 1.5, depth: 0.40, berm: 0.36, tear: 0.45, wear: 0.35 });
+  assert.equal(changed, true, 'first stamp must modify surfaceDeform');
+  const ver1 = R.surfaceDeform.ver;
+  assert(ver1 > 0, 'stamping must increment surfaceDeform.ver');
+  const sCenter = sampleSurfaceDeform(R.surfaceDeform, sTest, dGrass);
+  assert(sCenter.depth > 0.15 && sCenter.tear > 0.15 && sCenter.wear > 0.10, `trough center must have depth/tear/wear, got ${JSON.stringify(sCenter)}`);
+  const sBermL = sampleSurfaceDeform(R.surfaceDeform, sTest, dGrass + 0.32);
+  const sBermR = sampleSurfaceDeform(R.surfaceDeform, sTest, dGrass - 0.32);
+  assert(sBermL.berm > 0.05 && sBermR.berm > 0.05, `tire edges must push raised G berms, got L=${sBermL.berm}, R=${sBermR.berm}`);
 
-  // Place car on intact grass (wear < 0.5): tire loads grass_clippings
-  c.s = sTest; c.d = dGrass; c.segIdx = segTest; c.p = sTest / G.L; c.x = pGrass.x; c.y = pGrass.y; c.theta = pGrass.a;
-  c.v = 18; c.vx = Math.cos(pGrass.a) * 18; c.vy = Math.sin(pGrass.a) * 18;
+  // Place car on intact grass (tear < 0.5): tire loads grass_clippings
+  const sFresh = sTest + 15;
+  const pFresh = pose(G, sFresh, dGrass);
+  c.s = sFresh; c.d = dGrass; c.segIdx = Math.floor(sFresh / G.ds) % G.N; c.p = sFresh / G.L; c.x = pFresh.x; c.y = pFresh.y; c.theta = pFresh.a;
+  c.v = 18; c.vx = Math.cos(pFresh.a) * 18; c.vy = Math.sin(pFresh.a) * 18;
   c.tireDirt = [0, 0, 0, 0]; c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
   step(R, 0.05, rng);
   assert(c.tireDirt.some(v => v > 0), 'driving on grass must load tireDirt');
-  assert(c.tireDirtKind.some(k => k === 'grass_clippings'), 'intact grass (<0.5 wear) must load grass_clippings');
+  assert(c.tireDirtKind.some(k => k === 'grass_clippings'), 'intact grass (<0.5 tear) must load grass_clippings');
 
-  // Tear up the grass past 0.5 wear at a fresh spot, then drive through -> loads dark_mud
+  // Tear up the grass past 0.7 tear at a fresh spot, then drive through -> loads dark_mud
   let sRut = sTest + 40;
   for (let s = sTest + 40; s < G.L - 100; s += 20) {
     const seg = Math.floor(s / G.ds) % G.N;
@@ -300,15 +306,14 @@ test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud)
   const segRut = Math.floor(sRut / G.ds) % G.N;
   const pRut = pose(G, sRut, dGrass);
   for (let k = -2; k <= 2; k++) {
-    const pk = pose(G, sRut + k * 1.5, dGrass);
-    stampGrassWear(R, pk.x, pk.y, 0.85, 2.5);
+    stampSurfaceDeform(R, sRut + k * 1.2, dGrass, { widthM: 2.5, lengthM: 2.5, depth: 0.85, berm: 0.6, tear: 0.90, wear: 0.85 });
   }
-  assert(sampleGrassWear(R, pRut.x, pRut.y) >= 0.7, 'torn rut must exceed 0.7 wear');
+  assert(sampleSurfaceDeform(R.surfaceDeform, sRut, dGrass).tear >= 0.7, 'torn rut must exceed 0.7 tear');
   c.s = sRut; c.d = dGrass; c.segIdx = segRut; c.p = sRut / G.L; c.x = pRut.x; c.y = pRut.y; c.theta = pRut.a;
   c.v = 16; c.vx = Math.cos(pRut.a) * 16; c.vy = Math.sin(pRut.a) * 16;
   c.tireDirt = [0, 0, 0, 0]; c.tireDirtKind = ['dirt', 'dirt', 'dirt', 'dirt'];
   step(R, 0.05, rng);
-  assert(c.tireDirtKind.some(k => k === 'dark_mud'), 'torn grass (>=0.5 wear) must load dark_mud');
+  assert(c.tireDirtKind.some(k => k === 'dark_mud'), 'torn grass (>=0.5 tear) must load dark_mud');
 
   // Return loaded car to asphalt -> deposits dark_mud spill, then subsequent passes sweep/clear it
   const sAsph = 520;
@@ -341,6 +346,45 @@ test('7. Grass wear map stamping, two-stage pickup (grass_clippings -> dark_mud)
   assert(spM.amount < amtM0, 'driving over dark_mud spill must sweep/reduce its amount');
 });
 
+test('9. Track-space (s, d) loop-wrapping vs. open-stage clamping & configurable persistence reset/retain', () => {
+  // Closed circuit (isLoop = true): stamping near s = L - 0.5 wraps smoothly across s = 0
+  const loopR = { G: { L: 200, hw: 7.5 }, isLoop: true, persistSurfaceDeform: false };
+  const loopDeform = ensureSurfaceDeform(loopR, { width: 256, height: 64, dMax: 20 });
+  assert.equal(loopDeform.isLoop, true);
+  assert.equal(loopDeform.persist, false);
+  stampSurfaceDeform(loopR, 199.6, 9.0, { widthM: 0.4, lengthM: 2.0, depth: 0.8, berm: 0.6, tear: 0.85, wear: 0.7 });
+  const atWrapPos = sampleSurfaceDeform(loopDeform, 0.2, 9.0);
+  const atWrapNeg = sampleSurfaceDeform(loopDeform, -0.4, 9.0);
+  assert(atWrapPos.depth > 0.2 && atWrapNeg.depth > 0.2, `closed loop must wrap across s=0/L, got +0.2=${atWrapPos.depth}, -0.4=${atWrapNeg.depth}`);
+  assert(Math.abs(sampleSurfaceDeform(loopDeform, 199.6, 9.0).depth - sampleSurfaceDeform(loopDeform, 399.6, 9.0).depth) < 1e-6, 'loop sample must be periodic mod L');
+
+  // Default circuit reset clears deformation
+  const verBeforeReset = loopDeform.ver;
+  assert.equal(resetSurfaceDeform(loopR), true, 'non-persistent circuit must reset on resetSurfaceDeform(R)');
+  assert(loopDeform.ver > verBeforeReset, 'reset must increment version');
+  assert.equal(sampleSurfaceDeform(loopDeform, 199.6, 9.0).depth, 0, 'reset must zero out deformation');
+
+  // Open point-to-point rally stage (isLoop = false, persistSurfaceDeform = true)
+  const rallyR = { G: { L: 200, hw: 6.0 }, isLoop: false, persistSurfaceDeform: true };
+  const rallyDeform = ensureSurfaceDeform(rallyR, { width: 256, height: 64, dMax: 20 });
+  assert.equal(rallyDeform.isLoop, false);
+  assert.equal(rallyDeform.persist, true);
+  stampSurfaceDeform(rallyR, 199.6, 8.0, { widthM: 0.4, lengthM: 2.0, depth: 0.85, berm: 0.6, tear: 0.9, wear: 0.75 });
+  const atEnd = sampleSurfaceDeform(rallyDeform, 199.6, 8.0);
+  const atStart = sampleSurfaceDeform(rallyDeform, 0.2, 8.0);
+  const pastEnd = sampleSurfaceDeform(rallyDeform, 250.0, 8.0);
+  assert(atEnd.depth > 0.3, 'open stage must stamp near finish s=L');
+  assert.equal(atStart.depth, 0, 'open stage must NOT wrap from s=L to s=0');
+  assert(Math.abs(pastEnd.depth - sampleSurfaceDeform(rallyDeform, 200.0, 8.0).depth) < 1e-6, 'open stage sample must clamp s > L to L');
+  assert.equal(sampleSurfaceDeform(rallyDeform, 100, 25.0).depth, 0, 'out-of-bounds |d| > dMax must return 0');
+
+  // Persistent rally stage retains ruts across normal race reset, clears only on force = true
+  assert.equal(resetSurfaceDeform(rallyR, false), false, 'persistent stage must retain ruts on normal reset');
+  assert(sampleSurfaceDeform(rallyDeform, 199.6, 8.0).depth > 0.3, 'ruts must remain after non-forced reset');
+  assert.equal(resetSurfaceDeform(rallyR, true), true, 'forced reset must clear persistent stage');
+  assert.equal(sampleSurfaceDeform(rallyDeform, 199.6, 8.0).depth, 0, 'forced reset must zero all ruts');
+});
+
 test('8. Grass wear scales with slip angle and weight: light roll flattens, sideways slide tears dark ruts on the first pass', () => {
   const passOnGrass = (slipYaw, sStart, mass) => {
     const { R, rng } = makeRace('gp', 'monza', 1, 91);
@@ -369,6 +413,60 @@ test('8. Grass wear scales with slip angle and weight: light roll flattens, side
   assert(slide.wear >= 0.5 && slide.kinds.some(k => k === 'dark_mud'), `one sideways pass must tear dark ruts (wear ${slide.wear})`);
   const heavy = passOnGrass(0.3, 300, 1600), light = passOnGrass(0.3, 300, 400);
   assert(heavy.wear > light.wear, `heavier car must dig deeper (${heavy.wear} vs ${light.wear})`);
+});
+
+test('10. Dynamic uSurfaceMap longitudinal resolution & smooth diagonal metric capsule continuity', () => {
+  // Dynamic width scaling with track length G.L clamped to [2048, 8192], keeping H = 256
+  const shortR = { G: { L: 700, hw: 4.5 } };
+  const medR = { G: { L: 1800, hw: 7.5 } };
+  const longR = { G: { L: 5300, hw: 7.5 } };
+  const dShort = ensureSurfaceDeform(shortR);
+  const dMed = ensureSurfaceDeform(medR);
+  const dLong = ensureSurfaceDeform(longR);
+  assert.equal(dShort.width, 2048, 'short kart circuit must stay compact at W=2048');
+  assert.equal(dMed.width, 4096, 'medium circuit must scale to W=4096');
+  assert.equal(dLong.width, 8192, 'long GP circuit must scale up to W=8192');
+  assert.equal(dLong.height, 256, 'surfaceDeform height must remain 256');
+  assert(dLong.L / dLong.width < 0.66, `long GP m/texel must be ~0.5-0.65m, got ${dLong.L / dLong.width}`);
+
+  // Diagonal capsule continuity: stamp a 45-deg rut across multiple s-texel columns on a long GP grid
+  const s0 = 100.0, d0 = 11.0;
+  const s1 = 104.0, d1 = 15.0;
+  assert.equal(stampSurfaceDeform(longR, s1, d1, { prevS: s0, prevD: d0, widthM: 0.28, depth: 0.80, berm: 0.20, tear: 0.85, wear: 0.70 }), true);
+  let minDepth = Infinity, maxDepth = 0;
+  for (let i = 1; i <= 31; i++) {
+    const f = i / 32;
+    const sample = sampleSurfaceDeform(dLong, s0 + (s1 - s0) * f, d0 + (d1 - d0) * f);
+    if (sample.depth < minDepth) minDepth = sample.depth;
+    if (sample.depth > maxDepth) maxDepth = sample.depth;
+  }
+  assert(minDepth > 0.45, `diagonal capsule centerline must stay smooth without beading/gaps (minDepth=${minDepth})`);
+  assert(minDepth / Math.max(1e-6, maxDepth) > 0.62, `diagonal capsule depth ripple must stay low (min=${minDepth}, max=${maxDepth})`);
+});
+
+test('11. Rally roadSurface profiles: tarmac blocks |d| <= G.hw while dirt/gravel/mud/snow deform full-width with profile deformRate', () => {
+  // Tarmac circuit: |d| <= hw must NOT deform; off-track |d| > hw still deforms with grass profile
+  const tarmacR = { G: { L: 200, hw: 7.0 }, T: { roadSurface: 'tarmac' }, isLoop: true };
+  const tarmacDeform = ensureSurfaceDeform(tarmacR, { width: 256, height: 64, dMax: 20 });
+  assert.equal(tarmacDeform.roadSurface, 'tarmac');
+  assert.equal(tarmacDeform.profile, 'grass');
+  assert.equal(stampSurfaceDeform(tarmacR, 50, 0.0, { widthM: 0.4, lengthM: 2.0, depth: 0.5, berm: 0.2, tear: 0.5, wear: 0.5 }), false, 'tarmac must reject road centerline stamp');
+  assert.equal(sampleSurfaceDeform(tarmacDeform, 50, 0.0).depth, 0, 'tarmac road centerline must stay undeformed');
+  assert.equal(stampSurfaceDeform(tarmacR, 50, 10.0, { widthM: 0.4, lengthM: 2.0, depth: 0.5, berm: 0.2, tear: 0.5, wear: 0.5 }), true, 'tarmac off-track grass verge must still deform');
+
+  // Rally stages (gravel vs mud): full-width road centerline (d=0) deforms and scales with deformRate (mud > gravel)
+  const gravelR = { G: { L: 200, hw: 6.0 }, T: { roadSurface: 'gravel' }, isLoop: false };
+  const mudR = { G: { L: 200, hw: 6.0 }, T: { roadSurface: 'mud' }, isLoop: false };
+  const gravelDeform = ensureSurfaceDeform(gravelR, { width: 256, height: 64, dMax: 20 });
+  const mudDeform = ensureSurfaceDeform(mudR, { width: 256, height: 64, dMax: 20 });
+  assert.equal(gravelDeform.profile, 'gravel');
+  assert.equal(mudDeform.profile, 'mud');
+  assert.equal(stampSurfaceDeform(gravelR, 60, 0.0, { widthM: 0.5, lengthM: 2.0, depth: 0.4, berm: 0.15, tear: 0.4, wear: 0.4 }), true, 'gravel stage must allow full-width road deformation');
+  assert.equal(stampSurfaceDeform(mudR, 60, 0.0, { widthM: 0.5, lengthM: 2.0, depth: 0.4, berm: 0.15, tear: 0.4, wear: 0.4 }), true, 'mud stage must allow full-width road deformation');
+  const gSample = sampleSurfaceDeform(gravelDeform, 60, 0.0);
+  const mSample = sampleSurfaceDeform(mudDeform, 60, 0.0);
+  assert(gSample.depth > 0.12, `gravel centerline must record rut depth, got ${gSample.depth}`);
+  assert(mSample.depth > gSample.depth * 1.4, `mud (deformRate=1.65) must deform significantly deeper than gravel (0.90): mud=${mSample.depth}, gravel=${gSample.depth}`);
 });
 
 console.log(`\nAll ${passed} damage & debris unit tests passed!`);

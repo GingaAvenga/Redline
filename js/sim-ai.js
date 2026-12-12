@@ -100,11 +100,16 @@ export function updateCornerAdapt(R, c) {
 }
 
 function followBuf(R, c) {
-  return R.L * (c.p < 0.30 ? 1.35 : 0.85);
+  const baseLen = R.L * (c.p < 0.30 ? 1.35 : 0.85);
+  return Math.max(baseLen, c.v * (c.p < 0.30 ? 0.28 : 0.18));
 }
 function carSideMargin(R, c) {
   const tight = clamp((modeAgg(c) + (c.drv?.skill ?? 0.6)) * 0.5, 0, 1);
-  if (R.openWheel) return R.W * (1.62 - tight * 0.12);
+  if (R.openWheel) {
+    const widthScale = clamp((R.G.hw / R.W - 2.6) / 1.0, 0, 1);
+    const hiSpeedPad = R.W * clamp((c.v - 45) / 40, 0, 1) * 0.25 * widthScale;
+    return R.W * (1.62 - tight * 0.12) + hiSpeedPad;
+  }
   if (R.carKind === 'kart') return R.W * (1.30 - tight * 0.10);
   return R.W * (1.36 - tight * 0.12);
 }
@@ -1088,15 +1093,16 @@ export function think(R, c, act, rng, lim) {
   const aSafe = safeBrakeA(R), buf = followBuf(R, c);
   const passScan = c.p < 0.35 ? Math.max(18, R.L * 6) : Math.max(25, R.L * 6, c.v * 2.2);
   const passing = c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK';
+  const spinScan = Math.max(R.L * 5.5, c.v * 1.15);
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);
     const latWin = (g < R.L * 6 || passing) ? R.W * 2.2 : R.W * 1.35;
     if (g > 0 && g < passScan && g < ag && Math.abs(o.d - c.d) < latWin) { A = o; ag = g; }
-    if (g > 0 && g < R.L * 5.5 && g < hg && (o.spinT > 0 || o.recState === 'OUT_OF_CONTROL' || o.recState === 'RECOVERING' || o.v < 6)) { haz = o; hg = g; }
+    if (g > 0 && g < spinScan && g < hg && (o.spinT > 0 || o.recState === 'OUT_OF_CONTROL' || o.recState === 'RECOVERING' || o.v < 6)) { haz = o; hg = g; }
     if (g < 0 && g > -R.L * 4) { if (o.p > c.p + .5) lapper = true; if (-g < R.L * 2.5 && o.p < c.p + .5) c.threat = true; }
   }
-  const wreckScan = Math.max(R.L * 8, c.v * 1.3);
+  const wreckScan = Math.max(R.L * 8, c.v * 1.5);
   for (const o of R.cars) {
     if (!wreckOnTrack(R, o)) continue;
     const g = sGapOf(G, o, c);
@@ -1175,8 +1181,12 @@ export function think(R, c, act, rng, lim) {
     if (!wreckOnTrack(R, o)) continue;
     const g = sGapOf(G, o, c);
     if (Math.abs(g) < besideGap) {
+      const vsO = (o.vx || 0) * txC + (o.vy || 0) * tyC;
+      const latVO = (o.vx || 0) * nxC + (o.vy || 0) * nyC;
+      const ttcW = g > 0 ? Math.min(g / Math.max(1, vsC - vsO), 0.6) : 0;
+      const predD = clamp(o.d + latVO * ttcW, -G.hw, G.hw);
       beside = true;
-      if (o.d >= c.d) hi = Math.min(hi, o.d - sideMargin); else lo = Math.max(lo, o.d + sideMargin);
+      if (predD >= c.d) hi = Math.min(hi, predD - sideMargin); else lo = Math.max(lo, predD + sideMargin);
     }
   }
   // Hairpins: nobody can run further inside than full lock allows, so a car caught there tucks in behind.
@@ -1186,7 +1196,8 @@ export function think(R, c, act, rng, lim) {
   const dv = A ? Math.max(0, c.v - A.v) : 0;
   const ttcA = A && dv > 0.2 ? Math.max(0, ag - R.L) / dv : 1e9;
   const stopDist = dv > 0 ? (dv * dv) / (2 * maxFollowDecel(R)) + dv * 0.20 : 0;
-  const pullOutGap = Math.max(R.L * 2.8, stopDist + buf + dv * 1.6 + R.L * 1.5);
+  const owPullPad = R.openWheel ? clamp((c.v - 45) / 40, 0, 1) * (R.L * 1.4 + dv * 0.35) : 0;
+  const pullOutGap = Math.max(R.L * 2.8, stopDist + buf + dv * 1.6 + R.L * 1.5 + owPullPad);
   const closing = !!A && (c.v > A.v + 0.30 || c.vFree > A.v * 1.003);
   const laneBlocked = !A && (passing || c.intent === 'DRAFTING');
   const prevCn = G.cn[(c.segIdx - 2 + G.N) % G.N] || 0;
@@ -1244,14 +1255,44 @@ export function think(R, c, act, rng, lim) {
     }
   }
 
-  const tarmacLim = R.oval ? lim : Math.max(0.5, G.hw - R.W * 0.5);
+  const curbMargin = R.street ? 0.15 : 0.25;
+  const tarmacLim = R.oval ? lim : Math.max(0.5, G.hw - R.W * 0.5 - curbMargin);
   const insideSign = Math.sign(apex || baseLine || 1);
   const insideTarmacGap = A ? (insideSign > 0 ? (tarmacLim - A.d) : (A.d + tarmacLim)) : Infinity;
+  const skArr = R.corridorSignedK || G.signedK;
+  const vortexWin = Math.max(R.L * 6, c.v * 1.35);
+  let vortexK = 0, vortexCn = 0;
+  if (!R.oval && skArr) {
+    for (let si = 1; si <= 6; si++) {
+      const j = idx(G, c.s + (vortexWin * si) / 6);
+      const sk = skArr[j] || 0;
+      if (Math.abs(sk) > Math.abs(vortexK)) vortexK = sk;
+      if (G.cn[j] > vortexCn) vortexCn = G.cn[j];
+    }
+  }
+  const vortexTurnSign = (vortexCn > 0.22 || Math.abs(vortexK) > 0.006) ? Math.sign(vortexK) : 0;
+  const vortexCorner = !R.oval && vortexTurnSign !== 0 && vortexTurnSign === insideSign;
+  const tarmacWidth = R.oval ? lim * 2 : G.hw * 2;
+  const twoWideFits = tarmacWidth >= 2 * R.W + sideMargin;
+  const leadOffLineOrSlow = !!A && (
+    (insideTarmacGap >= R.W * 1.45 && (A.d * insideSign < 0 || Math.abs(A.d - apex) > R.W * 0.85))
+    || dv > 2.2 || A.v < c.v * 0.94 || A.lockT > 0 || A.errT > 0
+  );
+  const vortexBlocked = vortexCorner && ag > R.L * 0.55 && !(leadOffLineOrSlow && twoWideFits);
   const straightBraking = (c.in.brk || 0) > 0.22 && Math.abs(c.alphaF || 0) < 0.55 * (R.alphaPeak || 0.14);
-  const brakingHold = (c.in.brk || 0) > 0.22 && !straightBraking && (c.passSideT > 0 || passing || c.intent === 'DRAFTING');
+  const highLatLoad = Math.abs(c.beta || 0) > 0.14
+    || Math.abs(c.omega || 0) > 1.6
+    || Math.abs(c.alphaF || 0) > 1.05 * (R.alphaPeak || 0.14);
+  const brakingHold = (c.in.brk || 0) > 0.22 && !straightBraking && !highLatLoad && (c.passSideT > 0 || passing || c.intent === 'DRAFTING');
+  const latVA = A ? ((A.vx || 0) * nxC + (A.vy || 0) * nyC) : 0;
+  const doorClosing = A && (insideTarmacGap < R.W * 1.15 || (insideTarmacGap < R.W * 1.25 && (latVA * insideSign > 0.35 || dv > 4.0)));
   if (haz && c.reactT <= 0) {
-    const leftClr = Math.abs(-lim - haz.d), rightClr = Math.abs(lim - haz.d);
-    wantD = rightClr >= leftClr ? Math.min(lim, haz.d + R.W * 1.8) : Math.max(-lim, haz.d - R.W * 1.8);
+    const vsH = (haz.vx || 0) * txC + (haz.vy || 0) * tyC;
+    const latVH = (haz.vx || 0) * nxC + (haz.vy || 0) * nyC;
+    const ttcH = Math.min(Math.max(0, hg - R.L) / Math.max(2, vsC - vsH), 0.6);
+    const hazD = clamp(haz.d + latVH * ttcH, -lim, lim);
+    const leftClr = Math.abs(-lim - hazD), rightClr = Math.abs(lim - hazD);
+    wantD = rightClr >= leftClr ? Math.min(lim, hazD + R.W * 1.8) : Math.max(-lim, hazD - R.W * 1.8);
     c.intent = 'AVOIDING';
     c.intentT = 0.22;
   } else if (beside) {
@@ -1301,22 +1342,21 @@ export function think(R, c, act, rng, lim) {
       }
       wantD = clamp(baseLine + stagger + weave, -lim * 0.85, lim * 0.85);
     }
-  } else if (c.intent === 'ATTACK_INSIDE' && A && ag > R.L * 0.85 && insideTarmacGap < R.W * 1.15) {
-    // Early "door closing" abort: runs even during brakingHold before overlap is established
+  } else if (c.intent === 'ATTACK_INSIDE' && A && ((ag > R.L * 0.45 && doorClosing) || (vortexBlocked && insideTarmacGap < R.W * 1.30))) {
+    // Early "door closing" / vortex-of-danger abort: runs even during brakingHold before overlap is established
     c.diveT = 0;
+    c.intentT = 0;
     c.passSide = 0; c.passSideT = 0;
     const alt = pickPassLane(R, c, act, A, ag, lim, -apex, wantD);
     if (alt && Math.sign(alt.d) !== insideSign) {
       c.intent = 'SWITCHBACK';
-      c.intentT = 0.65;
       wantD = alt.d;
       c.passSide = alt.side;
       c.passSideT = 0.8 + rng() * 0.45;
     } else {
       c.intent = 'DRAFTING';
-      c.intentT = 0.35;
-      c.back = Math.max(c.back, 0.20);
-      wantD = clamp(A.d + clamp(c.wanderD * 0.4, -R.W * 0.4, R.W * 0.4), tac.lo, tac.hi);
+      c.back = Math.max(c.back, 0.30);
+      wantD = clamp(A.d + clamp(c.wanderD * 0.4, -R.W * 0.4, R.W * 0.4), -tarmacLim, tarmacLim);
     }
   } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && (ag <= pullOutGap || ttcA <= 2.2)))) {
     c.intentT = 0.85 + rng() * 0.55;
@@ -1348,10 +1388,10 @@ export function think(R, c, act, rng, lim) {
           const nextIntent = best <= .22 ? 'PEEKING' : (Math.sign(wantD) === insideSign ? 'ATTACK_INSIDE' : 'ATTACK_OUTSIDE');
           if (nextIntent === 'ATTACK_INSIDE') {
             const dsAtEntry = ag - Math.max(0, dv) * (apexDist / Math.max(c.v, 8));
-            const cleanInside = dsAtEntry <= R.L * 0.85 && insideTarmacGap >= R.W * 1.2;
+            const cleanInside = !vortexBlocked && dsAtEntry <= R.L * 0.85 && insideTarmacGap >= R.W * 1.2;
             const boldArch = c.drv?.arch === 'Late Braker' || c.drv?.arch === 'Aggressive' || c.drv?.arch === 'Rookie';
             const lungeRisk = clamp(agg * 0.55 + (1 - pat) * 0.30 + (boldArch ? 0.20 : 0) - 0.35, 0, 0.85);
-            const borderlineInside = dsAtEntry <= R.L * 1.65 && insideTarmacGap >= R.W * 1.05 && rng() < lungeRisk;
+            const borderlineInside = !vortexBlocked && dsAtEntry <= R.L * 1.65 && insideTarmacGap >= R.W * 1.15 && rng() < lungeRisk;
             if (cleanInside || borderlineInside) {
               c.intent = 'ATTACK_INSIDE';
               wantD = clamp(wantD, -tarmacLim, tarmacLim);
@@ -1417,7 +1457,8 @@ export function think(R, c, act, rng, lim) {
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK') && A) {
     const pass = pickPassLane(R, c, act, A, ag, lim, apex, wantD);
     const passSpace = c.passSide > 0 ? (tac.hi - A.d) : c.passSide < 0 ? (A.d - tac.lo) : Infinity;
-    if (pass && passSpace >= R.W * 1.15) {
+    const insideSqueezed = c.intent === 'ATTACK_INSIDE' && (insideTarmacGap < R.W * 1.15 || (vortexBlocked && insideTarmacGap < R.W * 1.30));
+    if (pass && passSpace >= R.W * 1.15 && !insideSqueezed) {
       wantD = c.intent === 'ATTACK_INSIDE' ? clamp(pass.d, -tarmacLim, tarmacLim) : pass.d;
       if (c.passSide !== pass.side || c.passSideT <= 0) {
         c.passSide = pass.side;
@@ -1426,9 +1467,10 @@ export function think(R, c, act, rng, lim) {
     } else {
       c.intent = 'DRAFTING';
       c.intentT = 0;
+      c.diveT = 0;
       c.passSide = 0; c.passSideT = 0;
-      if (passSpace < R.W * 1.15) c.back = Math.max(c.back, 0.20);
-      wantD = clamp(A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5), tac.lo, tac.hi);
+      if (passSpace < R.W * 1.15 || insideSqueezed) c.back = Math.max(c.back, 0.28);
+      wantD = clamp(A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5), -tarmacLim, tarmacLim);
     }
   }
 
@@ -1483,6 +1525,36 @@ export function think(R, c, act, rng, lim) {
     const approachWin = Math.max(160, c.v * 3.5);
     if (sRel >= G.pit.entryStartS - approachWin && sRel < G.pit.entryStartS) {
       wantD = G.pit.side * G.hw * (R.oval ? 0.90 : 0.72);
+    }
+  }
+  if (!R.oval && R.sc <= 0 && c.pitState === 'none' && !haz && c.intent !== 'AVOIDING' && (!R.street || c.intent === 'ATTACK_INSIDE')) {
+    const squeezedPos = lo > tarmacLim;
+    const squeezedNeg = hi < -tarmacLim;
+    if (lo <= hi && (squeezedPos || squeezedNeg)) {
+      const yieldingBehind = c.intent === 'ATTACK_INSIDE'
+        || (A && ag > R.L * 0.25)
+        || (besideOpp && gapOf(R, besideOpp, c) > R.L * 0.25);
+      if (c.intent === 'ATTACK_INSIDE') {
+        c.intent = 'DRAFTING';
+        c.intentT = 0;
+        c.diveT = 0;
+        c.passSide = 0; c.passSideT = 0;
+      }
+      if (yieldingBehind) {
+        c.back = Math.max(c.back, 0.42);
+        const lead = A || besideOpp;
+        const safeD = beside
+          ? clamp(c.d, -tarmacLim, tarmacLim)
+          : clamp(lead ? lead.d : wantD, -tarmacLim, tarmacLim);
+        c._extTgt = false;
+        c.laneOffTgt = safeD - baseLine;
+        return;
+      }
+      if (squeezedPos) lo = Math.min(lo, tarmacLim);
+      if (squeezedNeg) hi = Math.max(hi, -tarmacLim);
+      wantD = clamp(wantD, -tarmacLim, tarmacLim);
+    } else if (c.intent === 'ATTACK_INSIDE') {
+      wantD = clamp(wantD, -tarmacLim, tarmacLim);
     }
   }
   c._extTgt = false;

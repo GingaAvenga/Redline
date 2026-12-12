@@ -6,8 +6,8 @@ import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
 export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
-  const MAX_RIBBON_QUADS = 3000, MAX_RUT_SEGS = 1800, MAX_VOL = 4096, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 520, MAX_RINGS = 16;
-  let wheelTrails = new Map(), rutTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
+  const MAX_RIBBON_QUADS = 3000, MAX_VOL = 4096, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 520, MAX_RINGS = 16;
+  let wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
@@ -269,184 +269,6 @@ export function createFxSystem(scene, view) {
     Object.assign(t, cur, { a: 0, v: 0, has: true });
   }
 
-  // ---- Pooled ring-buffered 3D grass rut strips (5-vertex sculpted cross-section: outerL, bermL, trough, bermR, outerR) ----
-  const RUT_FLOOR_Y = 0.003;
-  const RUT_COLS = 5;
-  const RUT_VERTS_PER_SEG = RUT_COLS * 2; // 10 verts (a + b) per segment
-  const RUT_IDX_PER_SEG = 4 * 6; // 4 quads = 8 tris = 24 indices per segment
-  const rutMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 0.92, metalness: 0.0,
-    transparent: true, depthTest: true, depthWrite: false, side: THREE.DoubleSide,
-    polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
-  });
-  rutMat.customProgramCacheKey = () => 'redline-fx-grass-rut-v2';
-  rutMat.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n attribute float aVertAlpha;\n attribute float aRutRough;\n varying float vVertAlpha;\n varying float vRutRough;\n varying vec3 vRutWorldPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vVertAlpha = aVertAlpha;\n vRutRough = aRutRough;\n vRutWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        varying float vVertAlpha;
-        varying float vRutRough;
-        varying vec3 vRutWorldPos;
-        float rutHash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-        float rutNoise2(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(mix(rutHash2(i), rutHash2(i + vec2(1.0, 0.0)), u.x),
-                     mix(rutHash2(i + vec2(0.0, 1.0)), rutHash2(i + vec2(1.0, 1.0)), u.x), u.y);
-        }`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        vec2 rPos = vRutWorldPos.xz;
-        float rClump = rutNoise2(rPos * 5.5 + vec2(2.3, 7.1));
-        float rGrain = rutNoise2(rPos * 19.0 + vec2(13.7, 4.9));
-        float rEdgeN = rutNoise2(rPos * 11.5 + vec2(8.4, 15.2));
-        // Break up outer skirt alpha with high-frequency world-space noise for ragged torn-turf border
-        float rAlpha = smoothstep(0.14, 0.78, vVertAlpha + (rEdgeN - 0.5) * 0.42 * (1.0 - vVertAlpha));
-        diffuseColor.a *= rAlpha;
-        // Multi-scale dirt grain/clump albedo modulation
-        diffuseColor.rgb *= mix(0.76, 1.24, rClump * 0.62 + rGrain * 0.38);`)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float rGrainR = rutNoise2(vRutWorldPos.xz * 19.0 + vec2(13.7, 4.9));
-        roughnessFactor = clamp(vRutRough + (rGrainR - 0.5) * 0.12, 0.80, 0.98);`);
-  };
-  const rtPos = new Float32Array(MAX_RUT_SEGS * RUT_VERTS_PER_SEG * 3);
-  const rtNorm = new Float32Array(MAX_RUT_SEGS * RUT_VERTS_PER_SEG * 3);
-  const rtCol = new Float32Array(MAX_RUT_SEGS * RUT_VERTS_PER_SEG * 3);
-  const rtAlpha = new Float32Array(MAX_RUT_SEGS * RUT_VERTS_PER_SEG);
-  const rtRough = new Float32Array(MAX_RUT_SEGS * RUT_VERTS_PER_SEG);
-  const rtIdx = new Uint32Array(MAX_RUT_SEGS * RUT_IDX_PER_SEG);
-  for (let s = 0; s < MAX_RUT_SEGS; s++) {
-    const v0 = s * RUT_VERTS_PER_SEG;
-    let o = s * RUT_IDX_PER_SEG;
-    for (let k = 0; k < 4; k++) {
-      const a0 = v0 + k, a1 = v0 + k + 1, b0 = v0 + RUT_COLS + k, b1 = v0 + RUT_COLS + k + 1;
-      rtIdx[o++] = a0; rtIdx[o++] = a1; rtIdx[o++] = b1;
-      rtIdx[o++] = a0; rtIdx[o++] = b1; rtIdx[o++] = b0;
-    }
-  }
-  const rutGeo = new THREE.BufferGeometry();
-  const rtAttrs = {
-    position: new THREE.BufferAttribute(rtPos, 3),
-    normal: new THREE.BufferAttribute(rtNorm, 3),
-    color: new THREE.BufferAttribute(rtCol, 3),
-    aVertAlpha: new THREE.BufferAttribute(rtAlpha, 1),
-    aRutRough: new THREE.BufferAttribute(rtRough, 1),
-  };
-  for (const k in rtAttrs) { if (THREE.DynamicDrawUsage) rtAttrs[k].setUsage(THREE.DynamicDrawUsage); rutGeo.setAttribute(k, rtAttrs[k]); }
-  rutGeo.setIndex(new THREE.BufferAttribute(rtIdx, 1));
-  rutGeo.setDrawRange(0, 0);
-  const rutMesh = new THREE.Mesh(rutGeo, rutMat);
-  rutMesh.frustumCulled = false;
-  rutMesh.receiveShadow = true;
-  rutMesh.renderOrder = 16.1;
-  fxGroup.add(rutMesh);
-  let rutHead = 0, rutCount = 0, rutDirty = false;
-  let lastRutWidthM = 0, lastRutDepthM = 0;
-
-  // Cross-section profile: [latMul, heightMul, alphaMul, roughBase, normTiltP]
-  // Concave 3D torn-earth groove: strong inward normal tilt on berm walls so sunlight catches one wall and shadows the other
-  const RUT_PROFILE = [
-    [ 1.45, 0.0, 0.00, 0.96,  0.32], // outerL torn-turf skirt (feathers into grass)
-    [ 0.88, 1.0, 0.86, 0.93, -0.62], // bermL raised lip (inner wall faces -p)
-    [ 0.00, 0.0, 1.00, 0.88,  0.00], // trough center (warm dark damp earth)
-    [-0.88, 1.0, 0.86, 0.93,  0.62], // bermR raised lip (inner wall faces +p)
-    [-1.45, 0.0, 0.00, 0.96, -0.32], // outerR torn-turf skirt (feathers into grass)
-  ];
-  function writeRutRow(baseVert, sec) {
-    const wear = sec.wear || 0;
-    // Warm sunlit linear-space earth palette: damp trough, warm exposed soil berms, earthy torn-turf skirts
-    const trR = 0.095 + (1 - wear) * 0.015, trG = 0.055 + (1 - wear) * 0.010, trB = 0.025 + (1 - wear) * 0.005;
-    const bmR = 0.185 + (1 - wear) * 0.020, bmG = 0.115 + (1 - wear) * 0.014, bmB = 0.055 + (1 - wear) * 0.008;
-    const edR = 0.135, edG = 0.088, edB = 0.042;
-    for (let k = 0; k < RUT_COLS; k++) {
-      const pr = RUT_PROFILE[k];
-      const lat = pr[0] * sec.hw;
-      const vi = baseVert + k;
-      const p3 = vi * 3;
-      rtPos[p3] = sec.x + sec.px * lat;
-      rtPos[p3 + 1] = sec.y + pr[1] * sec.bermH;
-      rtPos[p3 + 2] = sec.z + sec.pz * lat;
-      const tilt = pr[4] * (sec.bermH > 1e-5 ? 1 : 0);
-      const ny = Math.sqrt(Math.max(0.01, 1 - tilt * tilt));
-      rtNorm[p3] = sec.px * tilt;
-      rtNorm[p3 + 1] = ny;
-      rtNorm[p3 + 2] = sec.pz * tilt;
-      if (k === 2) {
-        rtCol[p3] = trR; rtCol[p3 + 1] = trG; rtCol[p3 + 2] = trB;
-      } else if (k === 1 || k === 3) {
-        rtCol[p3] = bmR; rtCol[p3 + 1] = bmG; rtCol[p3 + 2] = bmB;
-      } else {
-        rtCol[p3] = edR; rtCol[p3 + 1] = edG; rtCol[p3 + 2] = edB;
-      }
-      rtAlpha[vi] = sec.a * pr[2];
-      rtRough[vi] = pr[3];
-    }
-  }
-  function pushRutSeg(a, b) {
-    const baseVert = rutHead * RUT_VERTS_PER_SEG;
-    writeRutRow(baseVert, a);
-    writeRutRow(baseVert + RUT_COLS, b);
-    rutHead = (rutHead + 1) % MAX_RUT_SEGS;
-    if (rutCount < MAX_RUT_SEGS) rutCount++;
-    rutGeo.setDrawRange(0, rutCount * RUT_IDX_PER_SEG);
-    rutDirty = true;
-  }
-  function flushGrassRuts() {
-    if (!rutDirty) return;
-    for (const k in rtAttrs) rtAttrs[k].needsUpdate = true;
-    rutDirty = false;
-  }
-  function endGrassRut(t, scale) {
-    if (!t.has) return;
-    t.has = false;
-    if (t.a < 0.02) return;
-    // Soft tapered tail-out along wheel travel direction
-    const hx = t.pz, hz = -t.px, len = 0.32 * scale;
-    pushRutSeg(t, { x: t.x + hx * len, y: t.y, z: t.z + hz * len, px: t.px, pz: t.pz, hw: t.hw * 0.72, bermH: 0, a: 0, wear: t.wear });
-  }
-  // Per-wheel 3D grass rut strip. opts: { active, wx, wy, s, d, vx, vy, ang, widthM, depthM, alpha, wear }
-  function addGrassRut(key, o) {
-    let t = rutTrails.get(key);
-    if (!t) { t = { has: false, segs: 0, x: 0, y: 0, z: 0, px: 0, pz: 1, hw: 0, bermH: 0, a: 0, wear: 0 }; rutTrails.set(key, t); }
-    const scale = view.getScale();
-    if (!o || !o.active) { endGrassRut(t, scale); return; }
-    const w = toWorld(o.wx, o.wy, o.s || 0, o.d || 0);
-    const sp = Math.hypot(o.vx, o.vy);
-    let hx = sp > 1.0 ? o.vx / sp : Math.cos(o.ang || 0), hz = sp > 1.0 ? o.vy / sp : Math.sin(o.ang || 0);
-    const widthM = Math.max(0.18, Math.min(0.45, o.widthM || 0.30));
-    const depthM = Math.max(0.016, Math.min(0.042, o.depthM || 0.028));
-    lastRutWidthM = widthM;
-    lastRutDepthM = depthM;
-    const cur = {
-      x: w.x, y: w.y + RUT_FLOOR_Y * scale, z: w.z,
-      px: -hz, pz: hx, hw: widthM * scale * 0.5,
-      bermH: depthM * scale, a: Math.max(0, Math.min(1, o.alpha || 0.78)),
-      wear: Math.max(0, Math.min(1, o.wear || 0)),
-    };
-    if (t.has) {
-      const dx = cur.x - t.x, dz = cur.z - t.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 0.08 * scale) return;
-      if (dist > 8 * scale) {
-        endGrassRut(t, scale);
-      } else {
-        // Align cross-section perpendicular to actual segment travel vector so corners join seamlessly without gaps
-        const segPx = -dz / dist, segPz = dx / dist;
-        cur.px = segPx;
-        cur.pz = segPz;
-        if (t.segs === 0) {
-          t.px = segPx;
-          t.pz = segPz;
-        }
-        pushRutSeg(t, cur);
-        Object.assign(t, cur, { has: true, segs: t.segs + 1 });
-        return;
-      }
-    }
-    // Soft tapered lead-in: first cross-section starts flush and transparent
-    Object.assign(t, cur, { a: 0, bermH: 0, has: true, segs: 0 });
-  }
   const scorchPool = makeInstPool(scorchGeo, scorchMat, MAX_SCORCH, { renderOrder: 16 });
   let scorchHead = 0, scorchCount = 0;
 
@@ -784,7 +606,6 @@ export function createFxSystem(scene, view) {
 
   function clearFxGroup() {
     ribbonHead = 0; ribbonCount = 0; ribbonGeo.setDrawRange(0, 0); wheelTrails.clear();
-    rutHead = 0; rutCount = 0; rutGeo.setDrawRange(0, 0); rutTrails.clear();
     scorchHead = 0; scorchCount = 0; scorchPool.inst.count = 0;
     volMesh.count = 0;
     for (const l of fireLights) l.intensity = 0;
@@ -1555,7 +1376,6 @@ export function createFxSystem(scene, view) {
       for (let i = nFire; i < 4; i++) volFirePos[i].w = 0;
       for (let i = nFire; i < 2; i++) fireLights[i].intensity = 0;
       flushRibbon();
-      flushGrassRuts();
 
       // Populate zero-GC car wake descriptors (active cars, safety car, and moving recovery trucks)
       const carW_W = carW * scale;
@@ -1816,16 +1636,6 @@ export function createFxSystem(scene, view) {
     emitImpactCloud,
     addMark,
     addWheelRibbon,
-    addGrassRut,
-    getGrassRutStats: () => ({
-      count: rutCount,
-      maxSegs: MAX_RUT_SEGS,
-      lastWidthM: lastRutWidthM,
-      lastDepthM: lastRutDepthM,
-      positions: rtPos,
-      normals: rtNorm,
-      roughness: rtRough,
-    }),
     spawnDebris,
     spawnGrassRoost,
     getDebrisStats: () => debris,

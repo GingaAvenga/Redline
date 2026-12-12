@@ -5,6 +5,10 @@ import { trackPoints } from './tracks.js';
 
 const HALF_WIDTH_M = { road: 7.5, street: 6.0, kart: 4.5, oval: 11.0 }; // real-meter half-widths
 const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radius (in half-widths) taken flat out
+export const SURFACE_DEFORM_EXTRA_D = 30;
+export function surfaceDeformDMax(G) {
+  return (G && Number.isFinite(G.hw) ? G.hw : 7.5) + SURFACE_DEFORM_EXTRA_D;
+}
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 

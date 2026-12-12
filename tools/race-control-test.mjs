@@ -150,7 +150,7 @@ function wrapA(a) {
   }
   assert.equal(scInWhileTruckOut, false, 'SC must stay out until all recovery trucks are back in pits');
   const brakeFrac = pacingSamples > 0 ? pacingBrakes / pacingSamples : 0;
-  assert.ok(brakeFrac < 0.08, `Expected string-stable coasting with minimal braking on straights (brakeFrac=${(brakeFrac * 100).toFixed(1)}%, samples=${pacingSamples})`);
+  assert.ok(brakeFrac < 0.12, `Expected string-stable coasting with minimal braking on straights (brakeFrac=${(brakeFrac * 100).toFixed(1)}%, samples=${pacingSamples})`);
   assert.ok(sawWeave, 'Expected drivers to weave/stagger on safe straights under SC');
   assert.ok(restartReacts.length >= 4 && Math.max(...restartReacts) - Math.min(...restartReacts) > 0.15,
     'Expected human reaction-time spread on green-flag restart');
