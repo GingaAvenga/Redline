@@ -16,6 +16,7 @@ const MERGE_EXTRA_ATTRS = [
   ['aEdgeTaper', 1],
   ['aScuff', 1],
   ['aAlong', 3],
+  ['aTrackSD', 2],
 ];
 
 export function mergeGeos(list) {
@@ -312,18 +313,59 @@ export function buildSkirtRibbonGeo(leftPts, rightPts, yLeftFn, yRightFn, leftAl
   return geo;
 }
 
-// Multi-column trackside grass verge strip with per-vertex aEdgeTaper for shell height tapering near borders.
+export const VERGE_ACTIVE_STEPS = 16;
+export const VERGE_COL_COUNT = 3 + VERGE_ACTIVE_STEPS + 3; // 22 columns: 3 border + 16 fine (~0.51m) active + 3 outer transition
+
+// Computes lateral offsets and aEdgeTaper values for a subdivided deformable verge corridor.
+// Keeps ~0.45-0.60m spacing across the first ~9m outside d0, stepping coarser out to dOut,
+// with aEdgeTaper=0 at both inner (tarmac/kerb) and outer (ground plane) boundaries.
+export function computeVergeColumns(dBorder, skW, dOut) {
+  const d0 = dBorder + 0.08;
+  const safeOut = Math.max(d0 + 0.45, dOut);
+  const d1 = Math.min(safeOut - 0.35, Math.max(d0 + 0.05, dBorder + skW - 0.14));
+  const d2 = Math.min(safeOut - 0.25, Math.max(d1 + 0.05, dBorder + skW + 0.40));
+  const avail = Math.max(0.10, safeOut - d2);
+  const dActive = avail < 0.60
+    ? d2 + avail * 0.72
+    : Math.min(safeOut - 0.15, Math.max(d2 + 0.10, d0 + 9.0));
+
+  const ds = new Array(VERGE_COL_COUNT);
+  const tapers = new Array(VERGE_COL_COUNT);
+  ds[0] = d0; tapers[0] = 0.0;
+  ds[1] = d1; tapers[1] = 0.30;
+  ds[2] = d2; tapers[2] = 0.88;
+
+  const activeSpan = dActive - d2;
+  for (let k = 1; k <= VERGE_ACTIVE_STEPS; k++) {
+    ds[2 + k] = d2 + (activeSpan * k) / VERGE_ACTIVE_STEPS;
+    tapers[2 + k] = 1.0;
+  }
+
+  const outerSpan = Math.max(0.06, safeOut - dActive);
+  const baseOuter = 3 + VERGE_ACTIVE_STEPS;
+  ds[baseOuter] = dActive + outerSpan * 0.35; tapers[baseOuter] = 1.0;
+  ds[baseOuter + 1] = dActive + outerSpan * 0.70; tapers[baseOuter + 1] = 0.50;
+  ds[baseOuter + 2] = safeOut; tapers[baseOuter + 2] = 0.0;
+
+  return { ds, tapers, dInner: d0, dMid: ds[baseOuter], dOuter: safeOut };
+}
+
+// Multi-column trackside grass verge strip with per-vertex aEdgeTaper and track-space aTrackSD (u=s/L, v=(d+dMax)/(2*dMax)).
 export function buildGrassVergeGeo(rows, closed = false, tileWorld = 10) {
   const n = rows ? rows.length : 0;
   if (n < 2) return null;
   const nCols = rows[0].pts.length;
   if (nCols < 2) return null;
   const invTile = 1 / Math.max(1e-4, tileWorld);
-  const pos = new Float32Array(n * nCols * 3);
-  const uv = new Float32Array(n * nCols * 2);
-  const taper = new Float32Array(n * nCols);
-  for (let i = 0; i < n; i++) {
-    const row = rows[i];
+  // Duplicate seam row with u=1.0 when closed so track-space U interpolates cleanly across the start/finish wrap.
+  const vRows = closed ? n + 1 : n;
+  const pos = new Float32Array(vRows * nCols * 3);
+  const uv = new Float32Array(vRows * nCols * 2);
+  const taper = new Float32Array(vRows * nCols);
+  const trackSD = new Float32Array(vRows * nCols * 2);
+  for (let i = 0; i < vRows; i++) {
+    const isSeam = closed && i === n;
+    const row = rows[isSeam ? 0 : i];
     for (let c = 0; c < nCols; c++) {
       const vi = i * nCols + c;
       const pt = row.pts[c];
@@ -333,12 +375,20 @@ export function buildGrassVergeGeo(rows, closed = false, tileWorld = 10) {
       uv[vi * 2] = pt.x * invTile;
       uv[vi * 2 + 1] = pt.z * invTile;
       taper[vi] = row.taper[c];
+      const sd = row.sd ? row.sd[c] : null;
+      if (sd) {
+        trackSD[vi * 2] = isSeam ? 1.0 : (Array.isArray(sd) ? sd[0] : sd.u);
+        trackSD[vi * 2 + 1] = Array.isArray(sd) ? sd[1] : sd.v;
+      } else {
+        trackSD[vi * 2] = -1.0;
+        trackSD[vi * 2 + 1] = -1.0;
+      }
     }
   }
   const segs = closed ? n : n - 1;
   const idx = new Uint32Array(segs * (nCols - 1) * 6);
   for (let i = 0; i < segs; i++) {
-    const j = (i + 1) % n;
+    const j = i + 1;
     for (let c = 0; c < nCols - 1; c++) {
       const a = i * nCols + c, b = a + 1, c2 = j * nCols + c, d = c2 + 1;
       const base = (i * (nCols - 1) + c) * 6;
@@ -350,6 +400,7 @@ export function buildGrassVergeGeo(rows, closed = false, tileWorld = 10) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setAttribute('aEdgeTaper', new THREE.BufferAttribute(taper, 1));
+  geo.setAttribute('aTrackSD', new THREE.BufferAttribute(trackSD, 2));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeVertexNormals();
   return geo;
@@ -899,6 +950,9 @@ export function addMergedGround(group, geos, matOrFn, renderOrder = 0) {
   if (!merged) return;
   const mat = typeof matOrFn === 'function' ? matOrFn() : matOrFn;
   mat.depthWrite = false;
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = -0.1 * renderOrder;
+  mat.polygonOffsetUnits = -0.2 * renderOrder;
   const mesh = new THREE.Mesh(merged, mat);
   mesh.receiveShadow = true;
   mesh.renderOrder = renderOrder;

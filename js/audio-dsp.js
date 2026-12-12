@@ -260,3 +260,84 @@ export function setPannerPos(panner, x, y, z, now) {
     panner.setPosition(x, z, y);
   }
 }
+
+export function createSoftLimiterCurve(samples = 1024) {
+  const n = Math.max(64, samples | 0);
+  const curve = new Float32Array(n);
+  const knee = 0.72;
+  const headroom = 0.95 - knee;
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    const ax = Math.abs(x);
+    if (ax <= knee) {
+      curve[i] = x;
+    } else {
+      const over = (ax - knee) / Math.max(1e-4, headroom);
+      curve[i] = Math.sign(x) * (knee + headroom * Math.tanh(over));
+    }
+  }
+  return curve;
+}
+
+export function createCrunchCurve(samples = 1024, drive = 4.5) {
+  const n = Math.max(64, samples | 0);
+  const curve = new Float32Array(n);
+  const d = Math.max(1, Number.isFinite(drive) ? drive : 4.5);
+  const norm = Math.tanh(d);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    // Slight asymmetry adds metallic/composite crunch harmonics
+    const shaped = Math.tanh((x + 0.06 * x * x) * d) / norm;
+    curve[i] = clamp(shaped, -0.98, 0.98);
+  }
+  return curve;
+}
+
+export function computeTireMix(slip, lock, speedMps, isTowed = false, isKart = false) {
+  const sp = Math.max(0, Number.isFinite(speedMps) ? speedMps : 0);
+  const sl = Math.max(0, Number.isFinite(slip) ? slip : 0);
+  const lk = lock ? 1 : 0;
+
+  const speedScale = clamp((sp - 2) / 18, 0, 1);
+  const minorScrub = clamp((sl - 0.38) / 0.42, 0, 1);
+  const dragScrub = isTowed && sp > 2 ? clamp((sp / 22) * 0.08, 0, 0.09) : 0;
+  const scrubGain = sp > 2
+    ? clamp((Math.pow(minorScrub, 1.45) * 0.07 + (lk > 0 ? 0.055 : 0) + dragScrub) * (0.45 + 0.55 * speedScale), 0, 0.11)
+    : 0;
+  const scrubHz = 620 + clamp(sl, 0, 1.2) * 460;
+
+  const heavySlide = clamp((sl - 0.78) / 0.22, 0, 1);
+  const overLimit = Math.max(clamp((sl - 0.86) / 0.14, 0, 1), lk > 0 ? 0.85 : 0);
+  const squealSpeed = clamp((sp - 5) / 22, 0, 1);
+  const squealGain = sp > 5 && (heavySlide > 0 || overLimit > 0)
+    ? clamp((Math.pow(heavySlide, 1.6) * 0.035 + Math.pow(overLimit, 1.25) * 0.085) * squealSpeed, 0, 0.11)
+    : 0;
+  const squealHz = 780 + heavySlide * 140 + overLimit * 360 + clamp(sp / 80, 0, 1) * 90;
+  const squealQ = 3.8 - overLimit * 1.9;
+  const modHz = (isKart ? 20 : 15) + overLimit * (isKart ? 32 : 24);
+  const modDepth = 5 + overLimit * (isKart ? 48 : 36);
+  const gritDepth = 18 + Math.pow(overLimit, 1.15) * 220;
+
+  return { scrubGain, scrubHz, squealGain, squealHz, squealQ, modHz, modDepth, gritDepth, overLimit };
+}
+
+export function computeGearboxWhine(dtState, speedMps) {
+  const sp = Math.max(0, Number.isFinite(speedMps) ? speedMps : 0);
+  if (!dtState?.running || sp < 2.5) {
+    return { freqHz: 220, overtoneHz: 440, gain: 0, overtoneGain: 0, filterHz: 900, filterQ: 2.0, coast: 0 };
+  }
+  const whineScale = dtState.prof?.gearWhine ?? 0.65;
+  const vNorm = clamp(sp / Math.max(15, dtState.vmax || 65), 0, 1.15);
+  const load = clamp(dtState.load ?? 0, 0, 1);
+  const coast = load < 0.24 ? clamp((0.24 - load) / 0.24, 0, 1) : 0;
+  const gear = Math.max(1, dtState.gear || 1);
+  const baseHz = (185 + vNorm * 1280) * (1 + (gear - 1) * 0.025) * (1 - coast * 0.035);
+  const cutMul = dtState.shiftCutT > 0 ? 0.22 : 1.0;
+  const loadFactor = 0.26 + Math.pow(load, 1.2) * 0.74;
+  const coastFactor = coast * 0.44 * clamp((sp - 8) / 25, 0, 1);
+  const gain = clamp(whineScale * clamp(vNorm * 1.4, 0, 1) * Math.max(loadFactor, coastFactor) * 0.14 * cutMul, 0, 0.16);
+  const overtoneGain = clamp(gain * (0.28 + load * 0.48 + coast * 0.18), 0, 0.10);
+  const filterHz = baseHz * (1.35 + load * 0.95 - coast * 0.22);
+  const filterQ = 2.6 + load * 2.4 - coast * 0.6;
+  return { freqHz: baseHz, overtoneHz: baseHz * 2.0, gain, overtoneGain, filterHz, filterQ, coast };
+}

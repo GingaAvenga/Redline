@@ -1,8 +1,10 @@
 // Pure 3D track math, elevation/banking profiles, and track/pit-lane clearance guards.
 // No DOM or Three.js imports so headless Node tests can verify all 18 circuits directly.
 import { pose } from './geometry.js';
+import { inPoly } from './render-env.js';
 
-export const TRACK_Y = 0.06;
+export const TRACK_Y = 0.0;
+export const TREE_BARRIER_MARGIN = 3.2;
 
 export function pitRoadCenterD(G, sRel) {
   const { pit, hw } = G;
@@ -87,6 +89,13 @@ export function makeTrackClearance(G) {
     arr.push(x, y, idx);
   };
   for (let i = 0; i < G.N; i++) addPt(trackGrid, G.cx[i], G.cy[i], i);
+  let maxWall = G.hw;
+  if (G.wallPos && G.wallNeg) {
+    for (let i = 0; i < G.N; i++) {
+      if (G.wallPos[i] > maxWall) maxWall = G.wallPos[i];
+      if (G.wallNeg[i] > maxWall) maxWall = G.wallNeg[i];
+    }
+  }
   const addPitPt = (x, y) => {
     if (x < pitMinX) pitMinX = x; if (x > pitMaxX) pitMaxX = x;
     if (y < pitMinY) pitMinY = y; if (y > pitMaxY) pitMaxY = y;
@@ -204,15 +213,106 @@ export function makeTrackClearance(G) {
     return true;
   };
 
+  const isOutsideBarriers = (mx, my, margin = TREE_BARRIER_MARGIN) => {
+    const ix = Math.floor(mx / cell), iy = Math.floor(my / cell);
+    const rad = Math.max(2, Math.ceil((maxWall + margin + G.ds) / cell));
+    const hasWalls = !!(G.wallPos && G.wallNeg);
+    for (let dy = -rad; dy <= rad; dy++) {
+      const cyKey = (iy + dy + 32768) & 0xffff;
+      for (let dx = -rad; dx <= rad; dx++) {
+        const arr = trackGrid.get((((ix + dx + 32768) & 0xffff) << 16) | cyKey);
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k += 3) {
+          const i = arr[k + 2];
+          const j = (i + 1) % G.N;
+          const ax = G.cx[i], ay = G.cy[i], bx = G.cx[j], by = G.cy[j];
+          const abx = bx - ax, aby = by - ay;
+          const len2 = abx * abx + aby * aby;
+          const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((mx - ax) * abx + (my - ay) * aby) / len2)) : 0;
+          const ddx = mx - (ax + abx * t), ddy = my - (ay + aby * t);
+          const dist = Math.hypot(ddx, ddy);
+          let wallDist = G.hw;
+          if (hasWalls) {
+            const nx = G.nx[i] * (1 - t) + G.nx[j] * t;
+            const ny = G.ny[i] * (1 - t) + G.ny[j] * t;
+            wallDist = (ddx * nx + ddy * ny) >= 0
+              ? G.wallPos[i] * (1 - t) + G.wallPos[j] * t
+              : G.wallNeg[i] * (1 - t) + G.wallNeg[j] * t;
+          }
+          if (dist <= wallDist + margin) return false;
+        }
+      }
+    }
+    return true;
+  };
+
   return {
     nearestTrack,
     pitClearance,
     trackClearance,
     otherTrackClearance,
     asphaltClearance,
+    isOutsideBarriers,
     approxTrackDist2,
     isPolyClear,
     isBoxClear,
+  };
+}
+
+export function makeTreeClearance({ clearance, envCache = [], osmBuildingsBox = null, osmExcludePolys = null }) {
+  const excludePolys = osmExcludePolys ? [...osmExcludePolys] : [];
+  const buildingBoxes = osmBuildingsBox ? [...osmBuildingsBox] : [];
+  const serviceRoads = [];
+  for (let i = 0; i < envCache.length; i++) {
+    const item = envCache[i];
+    const { f, kind, bbox } = item;
+    if (f.outer) {
+      if (!osmExcludePolys && (kind === 'water' || kind === 'gravel' || kind === 'asphalt_paddock')) {
+        excludePolys.push({ bbox, outer: f.outer, holes: f.holes });
+      }
+      if (!osmBuildingsBox && (kind === 'building' || kind === 'grandstand')) {
+        buildingBoxes.push(bbox);
+      } else if (osmBuildingsBox && kind === 'grandstand') {
+        buildingBoxes.push(bbox);
+      }
+    } else if (f.line && f.line.length >= 2 && kind === 'service_road') {
+      serviceRoads.push({ bbox, line: f.line });
+    }
+  }
+
+  return function isTreeClear(mx, my, opts = {}) {
+    const barrierMargin = opts.barrierMargin ?? TREE_BARRIER_MARGIN;
+    const pitMargin = opts.pitMargin ?? 3.5;
+    const roadMargin = opts.roadMargin ?? 5.0;
+    const buildingPad = opts.buildingPad ?? 3.5;
+    if (!clearance.isOutsideBarriers(mx, my, barrierMargin)) return false;
+    if (clearance.pitClearance(mx, my) <= pitMargin) return false;
+    for (let i = 0; i < buildingBoxes.length; i++) {
+      const b = buildingBoxes[i];
+      if (mx >= b.minX - buildingPad && mx <= b.maxX + buildingPad && my >= b.minY - buildingPad && my <= b.maxY + buildingPad) {
+        return false;
+      }
+    }
+    for (let i = 0; i < excludePolys.length; i++) {
+      const p = excludePolys[i];
+      if (mx >= p.bbox.minX && mx <= p.bbox.maxX && my >= p.bbox.minY && my <= p.bbox.maxY && inPoly(mx, my, p.outer, p.holes)) {
+        return false;
+      }
+    }
+    const roadMargin2 = roadMargin * roadMargin;
+    for (let i = 0; i < serviceRoads.length; i++) {
+      const r = serviceRoads[i];
+      if (mx < r.bbox.minX - roadMargin || mx > r.bbox.maxX + roadMargin || my < r.bbox.minY - roadMargin || my > r.bbox.maxY + roadMargin) continue;
+      const line = r.line;
+      for (let k = 0; k < line.length - 1; k++) {
+        const ax = line[k][0], ay = line[k][1], bx = line[k + 1][0], by = line[k + 1][1];
+        const abx = bx - ax, aby = by - ay, l2 = abx * abx + aby * aby;
+        const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((mx - ax) * abx + (my - ay) * aby) / l2)) : 0;
+        const dx = mx - (ax + abx * t), dy = my - (ay + aby * t);
+        if (dx * dx + dy * dy <= roadMargin2) return false;
+      }
+    }
+    return true;
   };
 }
 
@@ -534,7 +634,46 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-const SHADOW_TIERS = [10, 18, 36, 72, 136];
+export const ISO_DEFAULT_YAW_DEG = 28;
+export const ISO_DEFAULT_YAW = (ISO_DEFAULT_YAW_DEG * Math.PI) / 180;
+export const ISO_DEFAULT_PITCH_DEG = 52;
+export const ISO_MIN_PITCH_DEG = 7;
+export const ISO_MAX_PITCH_DEG = 80;
+export const ISO_DEFAULT_PITCH = (ISO_DEFAULT_PITCH_DEG * Math.PI) / 180;
+export const ISO_MIN_PITCH = (ISO_MIN_PITCH_DEG * Math.PI) / 180;
+export const ISO_MAX_PITCH = (ISO_MAX_PITCH_DEG * Math.PI) / 180;
+
+export function shortestAngleDelta(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 0;
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+export function clampIsoPitch(rad) {
+  if (!Number.isFinite(rad)) return ISO_DEFAULT_PITCH;
+  return Math.max(ISO_MIN_PITCH, Math.min(ISO_MAX_PITCH, rad));
+}
+
+export function computeIsoCamOffset(azimuth, pitch, dist, out = { x: 0, y: 0, z: 0 }) {
+  const p = clampIsoPitch(pitch);
+  const cosP = Math.cos(p), sinP = Math.sin(p);
+  out.x = Math.sin(azimuth) * cosP * dist;
+  out.y = sinP * dist;
+  out.z = Math.cos(azimuth) * cosP * dist;
+  return out;
+}
+
+export function screenToGroundIso(dxPx, dyPx, worldPerPx, azimuth, pitch) {
+  const cosA = Math.cos(azimuth), sinA = Math.sin(azimuth);
+  const sinE = Math.max(0.15, Math.sin(clampIsoPitch(pitch)));
+  const rx = cosA, rz = -sinA;
+  const fx = -sinA / sinE, fz = -cosA / sinE;
+  return {
+    wx: (dxPx * rx - dyPx * fx) * worldPerPx,
+    wz: (dxPx * rz - dyPx * fz) * worldPerPx,
+  };
+}
+
+const SHADOW_TIERS = [10, 18, 36, 72, 136, 240];
 
 export function computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, elevation, prevExtent = 0, mapSize = 2048, targetY = 0) {
   const needed = Math.hypot(halfW, halfH / Math.max(0.2, Math.sin(elevation))) * 1.25;
@@ -800,4 +939,18 @@ export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, i
     }
   }
   return out;
+}
+
+// Camera shake from an impact: faint when zoomed out or far away, punchy when zoomed in / following / close.
+export function computeImpactShake(norm, distM, focus, involvesTarget) {
+  const distAtten = 1 / (1 + (distM / 38) * (distM / 38));
+  let zoomGain = 0.5;
+  if (focus) {
+    zoomGain = (!focus.follow && focus.zoom <= 1.25)
+      ? 0.14
+      : Math.min(1.35, Math.max(0.28, 0.28 + Math.log2(Math.max(1, focus.zoom)) * 0.36));
+    if (focus.mode === 'ground') zoomGain *= 1.35;
+  }
+  if (involvesTarget) zoomGain *= 1.25;
+  return Math.min(12, norm * 8.5 * distAtten * zoomGain);
 }

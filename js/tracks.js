@@ -4,6 +4,69 @@ import { OSM_TRACKS } from './osm-data.js';
 // base: lap time in game seconds; wear/crash: multipliers; pit: pit-lane time loss in seconds.
 // corner: share of lap time decided by corner speed (vs straight speed); the speed profile is calibrated to it.
 
+// Data-driven surface deformation profiles for trackside grass verges and future rally stages.
+// troughColor / bermColor are linear RGB triples; roughness values are PBR roughness in [0, 1].
+export const SURFACE_PROFILES = {
+  grass: {
+    id: 'grass',
+    deformRate: 1.0,
+    maxDepthM: 0.065,
+    maxBermM: 0.020,
+    troughColor: [0.065, 0.036, 0.015],
+    bermColor: [0.145, 0.088, 0.038],
+    troughRoughness: 0.72,
+    bermRoughness: 0.94,
+  },
+  dirt: {
+    id: 'dirt',
+    deformRate: 1.25,
+    maxDepthM: 0.085,
+    maxBermM: 0.028,
+    troughColor: [0.115, 0.068, 0.032],
+    bermColor: [0.220, 0.142, 0.072],
+    troughRoughness: 0.84,
+    bermRoughness: 0.95,
+  },
+  gravel: {
+    id: 'gravel',
+    deformRate: 0.90,
+    maxDepthM: 0.055,
+    maxBermM: 0.024,
+    troughColor: [0.165, 0.150, 0.132],
+    bermColor: [0.275, 0.252, 0.222],
+    troughRoughness: 0.90,
+    bermRoughness: 0.96,
+  },
+  mud: {
+    id: 'mud',
+    deformRate: 1.65,
+    maxDepthM: 0.120,
+    maxBermM: 0.038,
+    troughColor: [0.042, 0.025, 0.012],
+    bermColor: [0.092, 0.056, 0.026],
+    troughRoughness: 0.42,
+    bermRoughness: 0.78,
+  },
+  snow: {
+    id: 'snow',
+    deformRate: 1.40,
+    maxDepthM: 0.110,
+    maxBermM: 0.042,
+    troughColor: [0.460, 0.520, 0.620],
+    bermColor: [0.760, 0.800, 0.860],
+    troughRoughness: 0.58,
+    bermRoughness: 0.88,
+  },
+};
+
+export function getSurfaceProfile(name) {
+  return (name && SURFACE_PROFILES[name]) || SURFACE_PROFILES.grass;
+}
+
+export function isDeformableRoadSurface(roadSurface) {
+  return !!(roadSurface && roadSurface !== 'tarmac' && SURFACE_PROFILES[roadSurface]);
+}
+
 export const TRACKS = {
   newcastle: { corner: 0.6, n: 'New Castle Motorsports Park', loc: 'Indiana, USA', type: 'kart', base: 10, wear: 1, crash: 1.2, pit: 3 },
   southgarda: { corner: 0.62, n: 'South Garda Karting', loc: 'Lonato, Italy', type: 'kart', base: 11, wear: 1.1, crash: 1.2, pit: 3 },
@@ -43,6 +106,7 @@ function orientPoints(orig, reverse, sfFrac) {
 }
 for (const [id, t] of Object.entries(TRACKS)) {
   t.id = id;
+  t.roadSurface = t.roadSurface || 'tarmac';
   t.pts = orientPoints(OSM_TRACKS[id].pts, t.reverse, t.sfFrac);
   t.env = OSM_TRACKS[id].env;
 }

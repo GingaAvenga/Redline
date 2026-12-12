@@ -221,12 +221,50 @@ export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel 
   return best;
 }
 
+// 3D crash response: converts a planar impact impulse at a world contact point into pitch/roll rate
+// (nose-dive, inside wheels hiking, slap-back) plus a vertical wedge pop on hard hits.
+export function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg, skipVz = false) {
+  const jMag = Math.hypot(jx, jy);
+  if (!(jMag >= mass * 0.25)) return 0;
+  const cosT = Math.cos(car.theta), sinT = Math.sin(car.theta);
+  const dx = px - car.x, dy = py - car.y;
+  const jLon = jx * cosT + jy * sinT;
+  const jLat = -jx * sinT + jy * cosT;
+  const rLon = dx * cosT + dy * sinT;
+  const rLat = -dx * sinT + dy * cosT;
+  const jz = jMag > mass * 1.8 ? Math.min(mass * 3.0, (jMag - mass * 1.8) * 0.14) : 0;
+  const dPitch = clamp((jLon * hcg * 1.15 + jz * rLon * 0.45) / Iy, -4.8, 4.8);
+  const dRoll = clamp((jLat * hcg * 1.35 + jz * rLat * 0.55) / Ix, -6.2, 6.2);
+  car.pitchRate = clamp((car.pitchRate || 0) + dPitch, -8, 8);
+  car.rollRate = clamp((car.rollRate || 0) + dRoll, -10, 10);
+  if (!skipVz && jz > 0 && (car.z || 0) < 0.25) {
+    const dvz = clamp(jz / mass, 0, 2.8);
+    car.vz = Math.min(5.2, (car.vz || 0) + dvz);
+    if (dvz > 0.35) car.z = Math.max(car.z || 0, 0.02);
+  }
+  return jMag;
+}
+
 export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, opts = {}) {
-  if (Math.abs((a.z || 0) - (b.z || 0)) > 0.9) return null;
+  const zBand = 0.9
+    + Math.abs(Math.sin(a.roll || 0)) * halfW + Math.abs(Math.sin(b.roll || 0)) * halfW
+    + Math.abs(Math.sin(a.pitch || 0)) * halfL * 0.5 + Math.abs(Math.sin(b.pitch || 0)) * halfL * 0.5;
+  if (Math.abs((a.z || 0) - (b.z || 0)) > zBand) return null;
   const yawResist = Math.max(1, opts.yawResist || 1);
   const shapes = CAR_SHAPES[opts.carKind] || (opts.openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
   const cosA = Math.cos(a.theta), sinA = Math.sin(a.theta);
   const cosB = Math.cos(b.theta), sinB = Math.sin(b.theta);
+  const aTilted = Math.abs(a.roll || 0) > 0.15 || Math.abs(a.pitch || 0) > 0.15;
+  const bTilted = Math.abs(b.roll || 0) > 0.15 || Math.abs(b.pitch || 0) > 0.15;
+  const aHlScale = aTilted ? Math.max(0.65, Math.abs(Math.cos(a.pitch || 0))) : 1;
+  const aHwScale = aTilted ? Math.max(0.65, Math.abs(Math.cos(a.roll || 0))) : 1;
+  const aHlPad = aTilted ? Math.abs(Math.sin(a.pitch || 0)) * 0.45 : 0;
+  const aHwPad = aTilted ? Math.abs(Math.sin(a.roll || 0)) * 0.45 : 0;
+  const bHlScale = bTilted ? Math.max(0.65, Math.abs(Math.cos(b.pitch || 0))) : 1;
+  const bHwScale = bTilted ? Math.max(0.65, Math.abs(Math.cos(b.roll || 0))) : 1;
+  const bHlPad = bTilted ? Math.abs(Math.sin(b.pitch || 0)) * 0.45 : 0;
+  const bHwPad = bTilted ? Math.abs(Math.sin(b.roll || 0)) * 0.45 : 0;
+  const exposedWheels = !!(opts.openWheel || opts.carKind === 'kart');
 
   const hits = [];
   for (let i = 0; i < shapes.length; i++) {
@@ -241,22 +279,26 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
       const sbx = b.x + cosB * (sb.lx * halfL) - sinB * (sb.ly * halfW);
       const sby = b.y + sinB * (sb.lx * halfL) + cosB * (sb.ly * halfW);
       const bWheel = sb.kind === 'wheel';
-      const rSum = (sa.hl + sb.hl) * halfL + (sa.hw + sb.hw) * halfW;
+      const aHL = sa.hl * halfL * aHlScale + aHlPad;
+      const aHW = sa.hw * halfW * aHwScale + aHwPad;
+      const bHL = sb.hl * halfL * bHlScale + bHlPad;
+      const bHW = sb.hw * halfW * bHwScale + bHwPad;
+      const rSum = aHL + bHL + aHW + bHW;
       const dxP = sbx - sax, dyP = sby - say;
       if (dxP * dxP + dyP * dyP > rSum * rSum) continue;
       const aTheta = (aWheel && sa.front) ? a.theta + (a.steerAngle || 0) : a.theta;
       const bTheta = (bWheel && sb.front) ? b.theta + (b.steerAngle || 0) : b.theta;
-      const col = satOBB(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, sbx, sby, bTheta, sb.hl * halfL, sb.hw * halfW);
+      const col = satOBB(sax, say, aTheta, aHL, aHW, sbx, sby, bTheta, bHL, bHW);
       if (!col) continue;
       let contactKind, mu, prio, wa = null, wb = null;
-      if (opts.openWheel && aWheel && bWheel) {
+      if (exposedWheels && aWheel && bWheel) {
         const isFrontRear = (sa.front && !sb.front) || (!sa.front && sb.front);
         contactKind = isFrontRear ? 'wheelCandidate' : 'wheelRub';
         mu = isFrontRear ? 0.55 : 1.15;
         prio = isFrontRear ? 3 : 2;
         wa = sa;
         wb = sb;
-      } else if (opts.openWheel && (aWheel || bWheel)) {
+      } else if (exposedWheels && (aWheel || bWheel)) {
         contactKind = 'chassis';
         mu = 0.65;
         prio = 1;
@@ -267,8 +309,9 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
       }
       let e = 0.18;
       if (opts.carKind) {
-        const spA = getPartSpec(opts.carKind, sa.slot, a.parts?.[sa.slot] || 'default');
-        const spB = getPartSpec(opts.carKind, sb.slot, b.parts?.[sb.slot] || 'default');
+        const pk = opts.partKind || opts.carKind;
+        const spA = getPartSpec(pk, sa.slot, a.parts?.[sa.slot] || 'default');
+        const spB = getPartSpec(pk, sb.slot, b.parts?.[sb.slot] || 'default');
         if (spA && spB) e = 0.5 * (spA.restitution + spB.restitution);
         else if (spA) e = spA.restitution;
         else if (spB) e = spB.restitution;
@@ -339,6 +382,9 @@ export function collectCarContacts(a, b, halfL, halfW, massA, IzA, massB, IzB, o
     a, b, massA, IzA, massB, IzB, halfL, halfW, carKind: opts.carKind,
     nx: best.col.nx, ny: best.col.ny, pen: best.col.pen, px: best.col.px, py: best.col.py, points,
     e: best.e, mu: best.mu, contactKind: best.contactKind, wa: best.wa, wb: best.wb, yawResist,
+    Ix: opts.Ix || IzA * 0.35, Iy: opts.Iy || IzA * 0.85, hcg: opts.hcg || 0.38,
+    rWheel: opts.rWheel || (opts.carKind === 'kart' ? 0.14 : 0.34),
+    Iwheel: opts.Iwheel || (opts.carKind === 'kart' ? 0.18 : 1.15),
     slotA: best.slotA || null, slotB: best.slotB || null,
   };
 }
@@ -383,9 +429,11 @@ export function solveContactConstraints(contacts, iterations = 6) {
       const c = contacts[k];
       const { a, b, massA, IzA, massB, IzB, points } = c;
       const invMassA = 1 / massA, invMassB = 1 / massB, invMassSum = invMassA + invMassB;
-      const yawScale = (c.contactKind === 'chassis' && c.yawResist > 1) ? c.yawResist : 1;
-      const invIzA = 1 / (IzA * yawScale);
-      const invIzB = 1 / (IzB * yawScale);
+      // Spinning cars transfer full angular impulse so swinging noses/tails deflect instead of clipping
+      const yawScaleA = (c.contactKind === 'chassis' && c.yawResist > 1 && Math.abs(a.omega || 0) < 1.5 && !(a.spinT > 0)) ? c.yawResist : 1;
+      const yawScaleB = (c.contactKind === 'chassis' && c.yawResist > 1 && Math.abs(b.omega || 0) < 1.5 && !(b.spinT > 0)) ? c.yawResist : 1;
+      const invIzA = 1 / (IzA * yawScaleA);
+      const invIzB = 1 / (IzB * yawScaleB);
       for (let i = 0; i < points.length; i++) {
         const pt = points[i];
         const nx = pt.nx ?? c.nx;
@@ -401,7 +449,8 @@ export function solveContactConstraints(contacts, iterations = 6) {
         const rACrossN = rAx * ny - rAy * nx;
         const rBCrossN = rBx * ny - rBy * nx;
         const denomN = invMassSum + rACrossN * rACrossN * invIzA + rBCrossN * rBCrossN * invIzB;
-        const rest = (iter === 0 && vn < -1.0) ? -e * vn : 0;
+        const bias = (vn < 0 && pt.pen > 0.02) ? Math.min(2.5, (pt.pen - 0.02) * 12) : 0;
+        const rest = (iter === 0 && vn < -1.0) ? Math.max(-e * vn, bias) : bias;
         let dJn = (-vn + rest) / denomN;
         const oldJn = pt.jnAcc;
         pt.jnAcc = Math.max(0, oldJn + dJn);
@@ -431,7 +480,7 @@ export function solveContactConstraints(contacts, iterations = 6) {
   }
 
   // Pass 2: position correction across all contacts and distinct sub-shape normals
-  for (let iter = 0; iter < 4; iter++) {
+  for (let iter = 0; iter < 6; iter++) {
     for (let k = 0; k < contacts.length; k++) {
       const c = contacts[k];
       const { a, b, massA, massB, dx0, dy0 } = c;
@@ -440,8 +489,8 @@ export function solveContactConstraints(contacts, iterations = 6) {
       for (let m = 0; m < pNorms.length; m++) {
         const pn = pNorms[m];
         const curPen = pn.pen - (((b.x - a.x) - dx0) * pn.nx + ((b.y - a.y) - dy0) * pn.ny);
-        if (curPen <= 0.005) continue;
-        const corr = (curPen - 0.005) * 0.65 / invMassSum;
+        if (curPen <= 0.002) continue;
+        const corr = (curPen - 0.002) * 0.85 / invMassSum;
         a.x -= pn.nx * corr * invMassA; a.y -= pn.ny * corr * invMassA;
         b.x += pn.nx * corr * invMassB; b.y += pn.ny * corr * invMassB;
       }
@@ -463,7 +512,10 @@ export function solveContactConstraints(contacts, iterations = 6) {
       leading = wb.front ? a : b;
       trailing = wb.front ? b : a;
       const wTrail = trailing === a ? wa : wb;
-      victimCorner = (wTrail.front ? 0 : 2) + (wTrail.right ? 1 : 0);
+      const wLead = wb.front ? wa : wb;
+      const ciTrail = (wTrail.front ? 0 : 2) + (wTrail.right ? 1 : 0);
+      const ciLead = (wLead.front ? 0 : 2) + (wLead.right ? 1 : 0);
+      victimCorner = ciTrail;
       const cosL = Math.cos(leading.theta), sinL = Math.sin(leading.theta);
       const lonClosing = (trailing.vx - leading.vx) * cosL + (trailing.vy - leading.vy) * sinL;
       closingV = Math.max(-relVn0, lonClosing);
@@ -472,7 +524,8 @@ export function solveContactConstraints(contacts, iterations = 6) {
         const mTrail = wb.front ? c.massB : c.massA;
         const Ix = (wb.front ? c.IzB : c.IzA) * 0.25 || 220;
         const Iy = (wb.front ? c.IzB : c.IzA) * 0.80 || 700;
-        const wLead = wb.front ? wa : wb;
+        const rW = c.rWheel || 0.34;
+        const Iw = c.Iwheel || 1.15;
         const xTrail = Math.abs(wTrail.lx) * (c.halfL || 2.4);
         const yTrail = Math.abs(wTrail.ly) * (c.halfW || 1.0);
         const xLead = Math.abs(wLead.lx) * (c.halfL || 2.4);
@@ -480,13 +533,21 @@ export function solveContactConstraints(contacts, iterations = 6) {
         const vLeadLon = Math.max(0, leading.vx * cosL + leading.vy * sinL);
         const cosT = Math.cos(trailing.theta), sinT = Math.sin(trailing.theta);
         const vTrailLon = Math.max(0, trailing.vx * cosT + trailing.vy * sinT);
-        const vSlipZ = vLeadLon + vTrailLon;
+        // Physical tread surface velocity at the contact patch: omega_wheel x r_contact
+        const wLeadOm = leading.wheelOmega?.[ciLead] ?? (vLeadLon / rW);
+        const wTrailOm = trailing.wheelOmega?.[ciTrail] ?? (vTrailLon / rW);
+        const vTreadTrailZ = -wTrailOm * rW;
+        const vTreadLeadZ = wLeadOm * rW;
+        const vRelTanZ = ((trailing.vz || 0) + vTreadTrailZ) - ((leading.vz || 0) + vTreadLeadZ);
         const mEff = 1 / (1 / mTrail + (xTrail * xTrail) / Iy + (yTrail * yTrail) / Ix
-          + 1 / mLead + (xLead * xLead) / Iy + (yLead * yLead) / Ix);
-        const rawJz = Math.min(1.1 * totalJn * Math.min(1, pen / 0.08), mEff * vSlipZ);
+          + 1 / mLead + (xLead * xLead) / Iy + (yLead * yLead) / Ix + (rW * rW) / (Iw * 8));
+        const muRubber = 1.55;
+        const rawJz = vRelTanZ < -4.0
+          ? Math.min(muRubber * totalJn * Math.min(1, pen / 0.035), mEff * Math.abs(vRelTanZ))
+          : 0;
         const Jz = (trailing.z || 0) < 0.25 ? Math.min(rawJz, mTrail * 2.4) : 0;
         const climbDv = Jz / mTrail;
-        const canLaunch = climbDv > 0.28 || ((trailing.z || 0) > 0.025 && climbDv > 0.04);
+        const canLaunch = climbDv > 0.22 || ((trailing.z || 0) > 0.025 && climbDv > 0.04);
         if (canLaunch) {
           contactKind = 'wheelInterlock';
           const leadSign = (wb.front ? wa.right : wb.right) ? 1 : -1;
@@ -499,11 +560,21 @@ export function solveContactConstraints(contacts, iterations = 6) {
           trailing.vz = clamp((trailing.vz || 0) + climbDv, -4, 5.2);
           trailing.z = Math.max(trailing.z || 0, 0.035);
           trailing.isAirborne = true;
-          trailing.pitchRate = (trailing.pitchRate || 0) + clamp((Jz * xTrail) / Iy, 0, 2.5);
-          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp((Jz * yTrail) / Ix, 0, 2.2);
+          trailing.pitchRate = (trailing.pitchRate || 0) + clamp((Jz * xTrail) / Iy, 0, 3.2);
+          trailing.rollRate = (trailing.rollRate || 0) + leadSign * clamp((Jz * yTrail) / Ix, 0, 2.6);
           leading.vz = clamp((leading.vz || 0) - Jz / mLead, -4, 5.2);
-          leading.pitchRate = (leading.pitchRate || 0) + clamp((Jz * xLead) / Iy, 0, 1.8);
-          leading.rollRate = (leading.rollRate || 0) - leadSign * clamp((Jz * yLead) / Ix, 0, 1.6);
+          leading.pitchRate = (leading.pitchRate || 0) + clamp((Jz * xLead) / Iy, 0, 2.0);
+          leading.rollRate = (leading.rollRate || 0) - leadSign * clamp((Jz * yLead) / Ix, 0, 1.8);
+          // Decelerate both wheels' physical spin from the rubber-on-rubber climbing impulse
+          const dOm = (Jz * rW) / Iw;
+          if (trailing.wheelOmega && Number.isFinite(trailing.wheelOmega[ciTrail])) {
+            const sgn = Math.sign(trailing.wheelOmega[ciTrail]);
+            trailing.wheelOmega[ciTrail] = sgn * Math.max(0, Math.abs(trailing.wheelOmega[ciTrail]) - dOm);
+          }
+          if (leading.wheelOmega && Number.isFinite(leading.wheelOmega[ciLead])) {
+            const sgn = Math.sign(leading.wheelOmega[ciLead]);
+            leading.wheelOmega[ciLead] = sgn * Math.max(0, Math.abs(leading.wheelOmega[ciLead]) - dOm);
+          }
           launched = trailing;
         } else {
           contactKind = 'wheelRub';
@@ -518,6 +589,27 @@ export function solveContactConstraints(contacts, iterations = 6) {
       const rubKick = clamp(totalJn / (avgMass * 12), 0, 0.30);
       a.omega += rubSign * rubKick;
       b.omega -= rubSign * rubKick;
+      if (wa && wb) {
+        const ciA = (wa.front ? 0 : 2) + (wa.right ? 1 : 0);
+        const ciB = (wb.front ? 0 : 2) + (wb.right ? 1 : 0);
+        const scrubOm = Math.min(18, (totalJn * (c.rWheel || 0.34)) / Math.max(0.2, c.Iwheel || 1.15) * 0.15);
+        if (a.wheelOmega && Number.isFinite(a.wheelOmega[ciA])) a.wheelOmega[ciA] *= Math.max(0.5, 1 - scrubOm / Math.max(20, Math.abs(a.wheelOmega[ciA])));
+        if (b.wheelOmega && Number.isFinite(b.wheelOmega[ciB])) b.wheelOmega[ciB] *= Math.max(0.5, 1 - scrubOm / Math.max(20, Math.abs(b.wheelOmega[ciB])));
+      }
+    }
+
+    // 3D pitch/roll response from the net solved impulse at the contact point
+    if (!c.isSc && totalJn > 0) {
+      let netJx = 0, netJy = 0;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const pnx = pt.nx ?? nx, pny = pt.ny ?? ny;
+        netJx += pt.jnAcc * pnx - pt.jtAcc * pny;
+        netJy += pt.jnAcc * pny + pt.jtAcc * pnx;
+      }
+      const skipVz = contactKind === 'wheelInterlock';
+      apply3DImpactTorque(a, -netJx, -netJy, px, py, c.massA, c.Ix, c.Iy, c.hcg, skipVz);
+      apply3DImpactTorque(b, netJx, netJy, px, py, c.massB, c.Ix, c.Iy, c.hcg, skipVz);
     }
 
     results.push({
@@ -665,7 +757,7 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   }
 
   if (maxPen <= 0) {
-    return { hit: false, imp: 0, jn: 0, jt: 0, px: 0, py: 0, pen: 0, slot: null, slots: [] };
+    return { hit: false, imp: 0, jn: 0, jt: 0, px: 0, py: 0, pen: 0, slot: null, slots: [], bKind: null, relVn: 0, relVt: 0 };
   }
 
   // Identify struck CAR_SHAPES sub-shape slot(s) against the same wall/pit-wall limits
@@ -735,23 +827,25 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   const vn = vxP * wnx + vyP * wny;
 
   if (vn >= 0) {
-    return { hit: true, imp: 0, jn: 0, jt: 0, px: hitX, py: hitY, nx: wnx, ny: wny, pen: maxPen, slot: struckRaw[0]?.slot || null, slots: [] };
+    return { hit: true, imp: 0, jn: 0, jt: 0, px: hitX, py: hitY, nx: wnx, ny: wny, pen: maxPen, slot: struckRaw[0]?.slot || null, slots: [], bKind: null, relVn: 0, relVt: 0 };
   }
 
   const BARRIER = {
-    tire:  { e: 0.05, mu: 0.68 },
-    armco: { e: 0.10, mu: 0.52 },
-    safer: { e: 0.12, mu: 0.45 },
-    concrete: { e: 0.10, mu: 0.50 },
+    tire:  { e: 0.04, mu: 0.95 },
+    armco: { e: 0.08, mu: 0.78 },
+    safer: { e: 0.11, mu: 0.65 },
+    concrete: { e: 0.09, mu: 0.72 },
   };
   const bKind = hitPitWall ? 'concrete' : (G.kind === 'street' ? 'armco' : G.kind === 'oval' ? 'safer' : 'tire');
-  const { e, mu: muWall } = BARRIER[bKind];
+  const { e, mu: muBase } = BARRIER[bKind];
   const rCrossN = rx * wny - ry * wnx;
   const denomN = 1 / mass + (rCrossN * rCrossN) / Iz;
   const jn = -(1 + e) * vn / denomN;
 
   const tx = -wny, ty = wnx;
   const vt = vxP * tx + vyP * ty;
+  // Hard fast scrapes grab harder: nose snaps in, rear whips around into a secondary slap
+  const muWall = (vn < -3.0 && Math.abs(vt) > 5.0) ? muBase * clamp(1 + (Math.abs(vn) - 3.0) / 14, 1, 1.55) : muBase;
   const rCrossT = rx * ty - ry * tx;
   const denomT = 1 / mass + (rCrossT * rCrossT) / Iz;
   const jt = clamp(-vt / denomT, -muWall * jn, muWall * jn);
@@ -763,6 +857,11 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
   c.vx += jx / mass;
   c.vy += jy / mass;
   c.omega += (rx * jy - ry * jx) / Iz;
+  const rLonHit = rx * Math.cos(c.theta) + ry * Math.sin(c.theta);
+  if (vn < -3.0 && rLonHit > 0.2 * halfL && Math.abs(jt) > 0.3 * Math.abs(jn)) {
+    c.omega += Math.sign(rx * jy - ry * jx) * Math.min(1.6, Math.abs(jt) / (mass * 14));
+  }
+  apply3DImpactTorque(c, jx, jy, hitX, hitY, mass, opts.Ix || Iz * 0.35, opts.Iy || Iz * 0.85, opts.hcg || 0.38);
 
   // Barrier energy absorption: cap normal CG rebound and scrub tangential speed
   if (vnCgPre < -2.5) {
@@ -796,6 +895,10 @@ export function resolveCarWallCollision(c, halfL, halfW, mass, Iz, G, wallDist, 
     pen: maxPen,
     slot: slots[0]?.slot || null,
     slots,
+    bKind,
+    barrierKind: bKind,
+    relVn: Math.abs(vn),
+    relVt: Math.abs(vt),
   };
 }
 

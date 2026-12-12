@@ -1,6 +1,7 @@
 // Lightweight procedural world-space shaders for trackside shell grass, ragged skirts,
 // asphalt/runoff wear, modular concrete barriers, ridged kerbs, and faceted distant hills.
 import * as THREE from 'three';
+import { getSurfaceProfile } from './tracks.js';
 
 export const GRASS_SHELL_LAYERS = 6; // 6 stacked shell layers above base layer on near-track verges (7 meshes total)
 export const GRASS_SHELL_HEIGHT_M = 0.22; // ~22cm tall shaggy turf
@@ -29,21 +30,210 @@ float rlFbm2(vec2 p) {
 }
 `;
 
-export function createGrassSharedUniforms(scale) {
+const SURFACE_SAMPLE_GLSL = /* glsl */ `
+vec4 rlSampleSurface(vec2 sd) {
+  if (uSurfaceActive < 0.5 || sd.y < 0.0 || sd.y > 1.0) return vec4(0.0);
+  return texture2D(uSurfaceMap, sd);
+}
+float rlSurfaceHeight(vec4 s) {
+  return s.g * uSurfaceBermM - s.r * uSurfaceDepthM;
+}
+`;
+
+const GRASS_MASK_SAMPLE_GLSL = /* glsl */ `
+float rlSampleGrassMask(vec2 meterPos) {
+  if (uGrassMaskInvSpan.x <= 0.0 || uGrassMaskInvSpan.y <= 0.0) return 1.0;
+  vec2 muv = meterPos * uGrassMaskInvSpan + 0.5;
+  if (muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 1.0;
+  return texture2D(uGrassMask, muv).r;
+}
+`;
+
+export function applySurfaceProfileUniforms(uniforms, profileOrName) {
+  if (!uniforms) return null;
+  const prof = (profileOrName && typeof profileOrName === 'object' && profileOrName.maxDepthM !== undefined)
+    ? profileOrName
+    : getSurfaceProfile(profileOrName);
+  if (uniforms.uSurfaceDepthM) uniforms.uSurfaceDepthM.value = prof.maxDepthM;
+  if (uniforms.uSurfaceBermM) uniforms.uSurfaceBermM.value = prof.maxBermM;
+  if (uniforms.uSurfaceTroughCol) uniforms.uSurfaceTroughCol.value.set(prof.troughColor[0], prof.troughColor[1], prof.troughColor[2]);
+  if (uniforms.uSurfaceBermCol) uniforms.uSurfaceBermCol.value.set(prof.bermColor[0], prof.bermColor[1], prof.bermColor[2]);
+  if (uniforms.uSurfaceRoughness) uniforms.uSurfaceRoughness.value.set(prof.troughRoughness, prof.bermRoughness);
+  uniforms._surfaceProfile = prof.id || 'grass';
+  return prof;
+}
+
+export function createGrassSharedUniforms(scale, profileName = 'grass') {
   const safeScale = Math.max(1e-4, scale || 1);
+  const prof = getSurfaceProfile(profileName);
+  const emptySurfaceTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  emptySurfaceTex.magFilter = THREE.LinearFilter;
+  emptySurfaceTex.minFilter = THREE.LinearFilter;
+  emptySurfaceTex.wrapS = THREE.ClampToEdgeWrapping;
+  emptySurfaceTex.wrapT = THREE.ClampToEdgeWrapping;
+  emptySurfaceTex.unpackAlignment = 1;
+  emptySurfaceTex.flipY = false;
+  emptySurfaceTex.needsUpdate = true;
+
+  const maskFmt = THREE.RedFormat ?? THREE.RGBAFormat;
+  const emptyMaskData = maskFmt === THREE.RedFormat ? new Uint8Array([255]) : new Uint8Array([255, 255, 255, 255]);
+  const emptyMaskTex = new THREE.DataTexture(emptyMaskData, 1, 1, maskFmt);
+  emptyMaskTex.magFilter = THREE.LinearFilter;
+  emptyMaskTex.minFilter = THREE.LinearFilter;
+  emptyMaskTex.wrapS = THREE.ClampToEdgeWrapping;
+  emptyMaskTex.wrapT = THREE.ClampToEdgeWrapping;
+  emptyMaskTex.unpackAlignment = 1;
+  emptyMaskTex.flipY = false;
+  emptyMaskTex.needsUpdate = true;
+
   return {
     uTime: { value: 0 },
     uScale: { value: safeScale },
     uInvScale: { value: 1 / safeScale },
     // xy = ortho focus XZ, z = 1 if ortho (iso/top) else 0 (ground persp), w = ortho effective distance in meters
     uGrassCam: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uSurfaceMap: { value: emptySurfaceTex },
+    uSurfaceTexelSize: { value: new THREE.Vector2(0, 0) },
+    uSurfaceWorldSize: { value: new THREE.Vector2(1, 1) },
+    uSurfaceActive: { value: 0.0 },
+    uSurfaceDepthM: { value: prof.maxDepthM },
+    uSurfaceBermM: { value: prof.maxBermM },
+    uSurfaceTroughCol: { value: new THREE.Vector3(prof.troughColor[0], prof.troughColor[1], prof.troughColor[2]) },
+    uSurfaceBermCol: { value: new THREE.Vector3(prof.bermColor[0], prof.bermColor[1], prof.bermColor[2]) },
+    uSurfaceRoughness: { value: new THREE.Vector2(prof.troughRoughness, prof.bermRoughness) },
+    uGrassMask: { value: emptyMaskTex },
+    uGrassMaskInvSpan: { value: new THREE.Vector2(0, 0) },
+    _emptySurfaceTex: emptySurfaceTex,
+    _surfaceTex: null,
+    _surfaceDataRef: null,
+    _surfaceVer: -1,
+    _surfaceIsLoop: true,
+    _surfaceProfile: prof.id,
+    _emptyMaskTex: emptyMaskTex,
+    _maskTex: null,
     _shellMeshes: [],
+    dispose() {
+      emptySurfaceTex.dispose();
+      emptyMaskTex.dispose();
+      if (this._surfaceTex) {
+        this._surfaceTex.dispose();
+        this._surfaceTex = null;
+      }
+      if (this._maskTex) {
+        this._maskTex.dispose();
+        this._maskTex = null;
+      }
+      this._surfaceDataRef = null;
+      this._surfaceVer = -1;
+    },
   };
 }
 
-export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale) {
+export function setGrassMask(uniforms, maskData, size, spanX, spanY) {
+  if (!uniforms || !uniforms.uGrassMask || !uniforms.uGrassMaskInvSpan) return false;
+  if (!maskData || !size || !spanX || !spanY) {
+    uniforms.uGrassMaskInvSpan.value.set(0, 0);
+    uniforms.uGrassMask.value = uniforms._emptyMaskTex;
+    return false;
+  }
+  const maskFmt = THREE.RedFormat ?? THREE.RGBAFormat;
+  let uploadData = maskData;
+  if (maskFmt !== THREE.RedFormat && maskData.length === size * size) {
+    uploadData = new Uint8Array(size * size * 4);
+    for (let i = 0; i < maskData.length; i++) {
+      const v = maskData[i];
+      uploadData[i * 4] = v;
+      uploadData[i * 4 + 1] = v;
+      uploadData[i * 4 + 2] = v;
+      uploadData[i * 4 + 3] = 255;
+    }
+  }
+  if (uniforms._maskTex) uniforms._maskTex.dispose();
+  const tex = new THREE.DataTexture(uploadData, size, size, maskFmt);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.unpackAlignment = 1;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  uniforms._maskTex = tex;
+  uniforms.uGrassMask.value = tex;
+  uniforms.uGrassMaskInvSpan.value.set(1 / spanX, 1 / spanY);
+  return true;
+}
+
+export function syncSurfaceDeformUniforms(uniforms, surfaceDeform) {
+  if (!uniforms || !uniforms.uSurfaceMap || !uniforms.uSurfaceTexelSize || !uniforms.uSurfaceActive) return false;
+  if (!surfaceDeform || !surfaceDeform.data) {
+    if (uniforms.uSurfaceActive.value !== 0) {
+      uniforms.uSurfaceActive.value = 0;
+      uniforms.uSurfaceTexelSize.value.set(0, 0);
+      if (uniforms.uSurfaceWorldSize) uniforms.uSurfaceWorldSize.value.set(1, 1);
+      uniforms.uSurfaceMap.value = uniforms._emptySurfaceTex;
+      uniforms._surfaceDataRef = null;
+      uniforms._surfaceVer = -1;
+    }
+    return false;
+  }
+  const w = surfaceDeform.width;
+  const h = surfaceDeform.height;
+  const wantWrapS = surfaceDeform.isLoop ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  if (surfaceDeform.profile && uniforms._surfaceProfile !== surfaceDeform.profile) {
+    applySurfaceProfileUniforms(uniforms, surfaceDeform.profile);
+  }
+  uniforms.uSurfaceActive.value = 1.0;
+  uniforms.uSurfaceTexelSize.value.set(1 / Math.max(1, w), 1 / Math.max(1, h));
+  if (uniforms.uSurfaceWorldSize) {
+    const worldS = Math.max(1, Number.isFinite(surfaceDeform.L) ? surfaceDeform.L : w * 0.5);
+    const worldD = Math.max(1, Number.isFinite(surfaceDeform.dMax) ? surfaceDeform.dMax * 2 : h * 0.25);
+    uniforms.uSurfaceWorldSize.value.set(worldS, worldD);
+  }
+
+  const curW = uniforms._surfaceTex ? (uniforms._surfaceTex.width ?? uniforms._surfaceTex.image?.width) : 0;
+  const curH = uniforms._surfaceTex ? (uniforms._surfaceTex.height ?? uniforms._surfaceTex.image?.height) : 0;
+  if (!uniforms._surfaceTex || curW !== w || curH !== h) {
+    if (uniforms._surfaceTex) uniforms._surfaceTex.dispose();
+    const tex = new THREE.DataTexture(surfaceDeform.data, w, h, THREE.RGBAFormat);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.wrapS = wantWrapS;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.unpackAlignment = 1;
+    tex.flipY = false;
+    tex.needsUpdate = true;
+    uniforms._surfaceTex = tex;
+    uniforms.uSurfaceMap.value = tex;
+    uniforms._surfaceDataRef = surfaceDeform.data;
+    uniforms._surfaceVer = surfaceDeform.ver;
+    uniforms._surfaceIsLoop = !!surfaceDeform.isLoop;
+    return true;
+  }
+  if (uniforms._surfaceTex.wrapS !== wantWrapS) {
+    uniforms._surfaceTex.wrapS = wantWrapS;
+    uniforms._surfaceTex.needsUpdate = true;
+    uniforms._surfaceIsLoop = !!surfaceDeform.isLoop;
+  }
+  if (uniforms._surfaceDataRef !== surfaceDeform.data) {
+    if (uniforms._surfaceTex.image) uniforms._surfaceTex.image.data = surfaceDeform.data;
+    else uniforms._surfaceTex.data = surfaceDeform.data;
+    uniforms._surfaceDataRef = surfaceDeform.data;
+    uniforms._surfaceTex.needsUpdate = true;
+    uniforms._surfaceVer = surfaceDeform.ver;
+    return true;
+  }
+  if (uniforms._surfaceVer !== surfaceDeform.ver) {
+    uniforms._surfaceTex.needsUpdate = true;
+    uniforms._surfaceVer = surfaceDeform.ver;
+    return true;
+  }
+  return false;
+}
+
+export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale, surfaceDeform) {
   if (!uniforms) return;
   uniforms.uTime.value = Number.isFinite(timeSec) ? timeSec : 0;
+  if (surfaceDeform !== undefined) syncSurfaceDeformUniforms(uniforms, surfaceDeform);
   if (!camInfo) return;
   const invScale = 1 / Math.max(1e-4, scale || uniforms.uScale.value || 1);
   let shellsVisible = true;
@@ -51,10 +241,10 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale) {
     uniforms.uGrassCam.value.set(0, 0, 0, 0);
   } else {
     // Orthographic camera: map visible viewport half-height to effective viewing distance in meters
-    // so full-circuit overview collapses upper shells cleanly while close zoom shows fuzzy turf.
+    // so full-circuit overview and 2D top-down view collapse upper shells cleanly while close zoom shows fuzzy turf.
     const effDistM = (camInfo.halfH || 0) * 1.15 * invScale;
     uniforms.uGrassCam.value.set(camInfo.targetX || 0, camInfo.targetZ || 0, 1, effDistM);
-    shellsVisible = effDistM < 95;
+    shellsVisible = camInfo.mode !== 'top' && effDistM < 95;
   }
   const shells = uniforms._shellMeshes;
   if (shells) {
@@ -62,16 +252,25 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale) {
   }
 }
 
-function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, isBase, useEdgeAttr) {
-  const key = isBase
-    ? (useEdgeAttr ? 'redline-grass-base-edge-v1' : 'redline-grass-base-v1')
-    : (useEdgeAttr ? 'redline-grass-shell-edge-v1' : 'redline-grass-shell-v1');
+function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, isBase, useEdgeAttr, useTrackSD = false, useGrassMask = false) {
+  const key = `redline-grass-${isBase ? 'base' : 'shell'}${useEdgeAttr ? '-edge' : ''}${useTrackSD ? '-sd' : ''}${useGrassMask ? '-mask' : ''}-v2`;
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = shader => {
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.uniforms.uScale = sharedUniforms.uScale;
     shader.uniforms.uInvScale = sharedUniforms.uInvScale;
     shader.uniforms.uGrassCam = sharedUniforms.uGrassCam;
+    shader.uniforms.uSurfaceMap = sharedUniforms.uSurfaceMap;
+    shader.uniforms.uSurfaceTexelSize = sharedUniforms.uSurfaceTexelSize;
+    shader.uniforms.uSurfaceWorldSize = sharedUniforms.uSurfaceWorldSize;
+    shader.uniforms.uSurfaceActive = sharedUniforms.uSurfaceActive;
+    shader.uniforms.uSurfaceDepthM = sharedUniforms.uSurfaceDepthM;
+    shader.uniforms.uSurfaceBermM = sharedUniforms.uSurfaceBermM;
+    shader.uniforms.uSurfaceTroughCol = sharedUniforms.uSurfaceTroughCol;
+    shader.uniforms.uSurfaceBermCol = sharedUniforms.uSurfaceBermCol;
+    shader.uniforms.uSurfaceRoughness = sharedUniforms.uSurfaceRoughness;
+    shader.uniforms.uGrassMask = sharedUniforms.uGrassMask;
+    shader.uniforms.uGrassMaskInvSpan = sharedUniforms.uGrassMaskInvSpan;
     shader.uniforms.uShellHeight = { value: shellHeight };
     shader.uniforms.uShellTotalH = { value: shellTotalH };
 
@@ -82,12 +281,22 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         uniform float uTime;
         uniform float uScale;
         uniform float uInvScale;
+        uniform sampler2D uSurfaceMap;
+        uniform vec2 uSurfaceTexelSize;
+        uniform float uSurfaceActive;
+        uniform float uSurfaceDepthM;
+        uniform float uSurfaceBermM;
+        uniform sampler2D uGrassMask;
+        uniform vec2 uGrassMaskInvSpan;
         uniform float uShellHeight;
         uniform float uShellTotalH;
         ${useEdgeAttr ? 'attribute float aEdgeTaper;' : ''}
+        ${useTrackSD ? 'attribute vec2 aTrackSD;\n        varying vec2 vTrackSD;' : ''}
         varying vec3 vGrassWorldPos;
         varying float vGrassEdgeTaper;
-        ${WORLD_NOISE_GLSL}`
+        ${WORLD_NOISE_GLSL}
+        ${SURFACE_SAMPLE_GLSL}
+        ${GRASS_MASK_SAMPLE_GLSL}`
       )
       .replace(
         '#include <begin_vertex>',
@@ -95,12 +304,25 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 grassWp0 = (modelMatrix * vec4(transformed, 1.0)).xyz;
         vec2 grassMeter0 = grassWp0.xz * uInvScale;
         float gEdge = ${useEdgeAttr ? 'clamp(aEdgeTaper, 0.0, 1.0)' : '1.0'};
+        ${useTrackSD ? `
+        vTrackSD = aTrackSD;
+        vec4 gSurfV = rlSampleSurface(aTrackSD);
+        float gDispY = rlSurfaceHeight(gSurfV) * uScale * gEdge;
+        transformed.y += gDispY;
+        ` : ''}
         float gMacroV = rlFbm2(grassMeter0 * 0.14);
-        float gHeightVar = mix(0.72, 1.28, gMacroV);
+        float gHeightVar = mix(0.84, 1.24, gMacroV);
         ${isBase ? '' : `
-        float gLift = uShellHeight * uShellTotalH * gHeightVar * gEdge;
+        float gMaskV = ${useGrassMask ? 'rlSampleGrassMask(grassMeter0)' : '1.0'};
+        float gDeformScale = 1.0;
+        ${useTrackSD ? `
+        float gTearV = max(gSurfV.r, gSurfV.b);
+        gDeformScale = clamp(1.0 - smoothstep(0.16, 0.50, gTearV), 0.0, 1.0);
+        ` : ''}
+        float gLiftMask = gEdge * gMaskV * gDeformScale;
+        float gLift = uShellHeight * uShellTotalH * gHeightVar * gLiftMask;
         transformed.y += gLift;
-        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gEdge;
+        float gSway = sin(uTime + grassMeter0.x * 0.5 + grassMeter0.y * 0.22) * uShellHeight * uShellHeight * 0.032 * uScale * gLiftMask;
         transformed.x += gSway;
         transformed.z += gSway * 0.6;
         `}
@@ -114,10 +336,24 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         `#include <common>
         uniform float uInvScale;
         uniform vec4 uGrassCam;
+        uniform sampler2D uSurfaceMap;
+        uniform vec2 uSurfaceTexelSize;
+        uniform vec2 uSurfaceWorldSize;
+        uniform float uSurfaceActive;
+        uniform float uSurfaceDepthM;
+        uniform float uSurfaceBermM;
+        uniform vec3 uSurfaceTroughCol;
+        uniform vec3 uSurfaceBermCol;
+        uniform vec2 uSurfaceRoughness;
+        uniform sampler2D uGrassMask;
+        uniform vec2 uGrassMaskInvSpan;
         uniform float uShellHeight;
         varying vec3 vGrassWorldPos;
         varying float vGrassEdgeTaper;
-        ${WORLD_NOISE_GLSL}`
+        ${useTrackSD ? 'varying vec2 vTrackSD;' : ''}
+        ${WORLD_NOISE_GLSL}
+        ${SURFACE_SAMPLE_GLSL}
+        ${GRASS_MASK_SAMPLE_GLSL}`
       )
       .replace(
         '#include <clipping_planes_fragment>',
@@ -126,21 +362,36 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           ? max(uGrassCam.w, length(vGrassWorldPos.xz - uGrassCam.xy) * uInvScale)
           : distance(cameraPosition, vGrassWorldPos) * uInvScale;
         float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
-        ${isBase ? '' : 'if (gDistFade < 0.02 || vGrassEdgeTaper < 0.03) discard;'}
+        ${useTrackSD ? 'vec4 gSurf = rlSampleSurface(vTrackSD);' : 'vec4 gSurf = vec4(0.0);'}
+        float gTearDrive = max(gSurf.r, gSurf.b);
+        float gMaskF = ${useGrassMask ? 'rlSampleGrassMask(gMeter)' : '1.0'};
+        float gEdgeF = vGrassEdgeTaper * gMaskF;
+        ${isBase ? '' : `
+        float gTearN = rlFbm2(gMeter * 2.8 + vec2(4.1, 9.7)) * 0.65 + rlNoise2(gMeter * 10.5 + vec2(17.3, 6.2)) * 0.35;
+        if (gDistFade < 0.02 || gEdgeF < 0.04 || gTearDrive > (0.28 + (gTearN - 0.5) * 0.28)) discard;
+        `}
         float gMacro = rlFbm2(gMeter * 0.14);
         float gClump = rlFbm2(gMeter * 0.85 + vec2(5.2, 11.8));
         ${isBase ? '' : `
-        // Domain-warped, two-angle rotated organic tuft noise (no axis-aligned grid lines)
+        // Non-repeating 3-octave incommensurate-angle domain-warped blade density with fwidth anti-aliasing
+        float gAa = length(fwidth(gMeter));
+        float gWFine = 1.0 - smoothstep(0.03, 0.14, gAa);
+        float gWMid = 1.0 - smoothstep(0.08, 0.32, gAa);
         vec2 gWarp = vec2(
-          rlNoise2(gMeter * 0.90 + vec2(3.1, 7.4)),
-          rlNoise2(gMeter * 0.90 + vec2(19.7, 11.2))
-        ) - 0.5;
-        vec2 gPos = gMeter + gWarp * 0.18 - gWarp * (0.05 * uShellHeight * uShellHeight);
-        vec2 gRot1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos / 0.072);
-        vec2 gRot2 = mat2(0.4848, -0.8746, 0.8746, 0.4848) * (gPos / 0.041) + vec2(13.7, 29.3);
-        float gTuft = smoothstep(0.16, 0.90, rlNoise2(gRot1) * 0.62 + rlNoise2(gRot2) * 0.38);
-        float gLocalHeight = clamp(mix(0.68, 1.28, gMacro * 0.60 + gClump * 0.40) * vGrassEdgeTaper * gDistFade, 0.01, 1.32);
-        float gThresh = (pow(uShellHeight, 0.80) * 0.92) / gLocalHeight;
+          rlNoise2(gMeter * 1.15 + vec2(3.1, 7.4)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(11.2, 5.8)),
+          rlNoise2(gMeter * 1.15 + vec2(19.7, 11.2)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(27.4, 15.3))
+        ) - 0.725;
+        vec2 gPos = gMeter + gWarp * 0.24 - gWarp * (0.045 * uShellHeight * uShellHeight);
+        vec2 gO1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos * 4.3);
+        vec2 gO2 = mat2(0.0523, -0.9986, 0.9986, 0.0523) * (gPos * 9.1) + vec2(13.7, 29.3);
+        vec2 gO3 = mat2(-0.8572, -0.5150, 0.5150, -0.8572) * (gPos * 17.7) + vec2(41.2, 17.9);
+        float gN1 = rlNoise2(gO1);
+        float gN2 = mix(0.55, rlNoise2(gO2), gWMid);
+        float gN3 = mix(0.55, rlNoise2(gO3), gWFine);
+        float gTuft = smoothstep(0.10, 0.88, gN1 * 0.45 + gN2 * 0.35 + gN3 * 0.20);
+        float gWearH = clamp(1.0 - smoothstep(0.16, 0.46, gTearDrive + (gTearN - 0.5) * 0.22), 0.0, 1.0);
+        float gLocalHeight = clamp(mix(0.88, 1.24, gMacro * 0.55 + gClump * 0.45) * gEdgeF * gDistFade * gWearH, 0.001, 1.32);
+        float gThresh = (pow(uShellHeight, 0.85) * 0.86) / gLocalHeight;
         if (gTuft < gThresh) discard;
         `}
         #include <clipping_planes_fragment>`
@@ -153,18 +404,75 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec3 gCool = vec3(0.84, 0.94, 0.86);
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
-          ? (useEdgeAttr ? 'mix(0.92, 0.40, gDistFade * vGrassEdgeTaper)' : '0.92')
+          ? (useEdgeAttr ? 'mix(mix(0.92, 0.44, gDistFade * vGrassEdgeTaper), 1.0, smoothstep(0.14, 0.48, max(gTearDrive, gSurf.g)))' : '0.92')
           : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
         diffuseColor.rgb *= gAo;
-        ${isBase ? '' : `
+        ${isBase && useTrackSD ? `
+        // Rich damp brown earth modulated by isotropic world-space fBm (deep wet trough -> subtle disturbed soil lip)
+        float gMudDrive = max(gTearDrive, gSurf.g * 0.35);
+        float gMudEdgeN = rlFbm2(gMeter * 2.8 + vec2(4.1, 9.7)) * 0.65 + rlNoise2(gMeter * 10.5 + vec2(17.3, 6.2)) * 0.35;
+        float gMudNoiseAmp = smoothstep(0.015, 0.14, gMudDrive);
+        float gMudMix = smoothstep(0.18, 0.44, gMudDrive + (gMudEdgeN - 0.5) * 0.36 * gMudNoiseAmp);
+        float gDeepWet = smoothstep(0.42, 0.92, gSurf.r);
+        if (gMudMix > 0.005) {
+          float gDirtClump = rlFbm2(gMeter * 4.2 + vec2(2.3, 7.1));
+          float gDirtGrain = rlNoise2(gMeter * 18.0 + vec2(13.7, 4.9));
+          float gDirtTex = mix(0.82, 1.18, gDirtClump * 0.60 + gDirtGrain * 0.40);
+          float gBermFrac = clamp(gSurf.g / max(0.05, gSurf.r + gSurf.g), 0.0, 1.0);
+          vec3 gTroughCol = uSurfaceTroughCol;
+          vec3 gBermCol = uSurfaceBermCol;
+          vec3 gMudCol = mix(gTroughCol, gBermCol, gBermFrac) * mix(1.0, 0.68, gDeepWet) * gDirtTex;
+          diffuseColor.rgb = mix(diffuseColor.rgb, gMudCol, gMudMix);
+        }
+        ` : !isBase ? `
         vec3 gTipTint = mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25));
         diffuseColor.rgb *= gTipTint * mix(0.92, 1.08, gClump);
-        `}`
+        ` : ''}`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.93, 0.98, gMacro);`
+        float gBaseRough = mix(0.93, 0.98, gMacro);
+        ${isBase && useTrackSD ? `
+        float gTroughRough = mix(uSurfaceRoughness.x, max(0.20, uSurfaceRoughness.x - 0.14), gDeepWet);
+        float gSoilRough = mix(gTroughRough, uSurfaceRoughness.y, clamp(gSurf.g / max(0.05, gSurf.r + gSurf.g), 0.0, 1.0));
+        roughnessFactor = mix(gBaseRough, gSoilRough, gMudMix);
+        ` : `
+        roughnessFactor = gBaseRough;
+        `}`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        ${isBase && useTrackSD ? `
+        if (uSurfaceActive > 0.5 && max(gSurf.r, gSurf.g) > 0.02 && vTrackSD.y >= 0.0 && vTrackSD.y <= 1.0) {
+          vec2 texelM = uSurfaceTexelSize * uSurfaceWorldSize;
+          float stepU_m = max(texelM.x, 1e-3);
+          float stepV_m = max(texelM.y, min(texelM.x * 0.75, texelM.y * 2.0));
+          float du = stepU_m / max(uSurfaceWorldSize.x, 1e-3);
+          float dv = stepV_m / max(uSurfaceWorldSize.y, 1e-3);
+          float hMM = rlSurfaceHeight(texture2D(uSurfaceMap, vTrackSD + vec2(-du, -dv)));
+          float hPM = rlSurfaceHeight(texture2D(uSurfaceMap, vTrackSD + vec2( du, -dv)));
+          float hMP = rlSurfaceHeight(texture2D(uSurfaceMap, vTrackSD + vec2(-du,  dv)));
+          float hPP = rlSurfaceHeight(texture2D(uSurfaceMap, vTrackSD + vec2( du,  dv)));
+          float dhds = ((hPP + hPM) - (hMP + hMM)) / (4.0 * stepU_m);
+          float dhdd = ((hPP + hMP) - (hPM + hMM)) / (4.0 * stepV_m);
+          vec3 dPdx = dFdx(vGrassWorldPos);
+          vec3 dPdy = dFdy(vGrassWorldPos);
+          vec2 dUVdx = dFdx(vTrackSD);
+          vec2 dUVdy = dFdy(vTrackSD);
+          float det = dUVdx.x * dUVdy.y - dUVdx.y * dUVdy.x;
+          if (abs(det) > 1e-10) {
+            vec3 tU = normalize((dPdx * dUVdy.y - dPdy * dUVdx.y) / det);
+            vec3 tV = normalize((-dPdx * dUVdy.x + dPdy * dUVdx.x) / det);
+            const float rutRelief = 6.5;
+            vec3 rutWorldN = normalize(vec3(0.0, 1.0, 0.0) - tU * (dhds * rutRelief) - tV * (dhdd * rutRelief));
+            vec3 rutViewN = normalize((viewMatrix * vec4(rutWorldN, 0.0)).xyz);
+            float rutNWeight = smoothstep(0.03, 0.22, max(gSurf.r, gSurf.g * 0.45));
+            normal = normalize(mix(normal, rutViewN, rutNWeight));
+          }
+        }
+        ` : ''}`
       );
   };
   return mat;
@@ -176,12 +484,17 @@ export function enhanceBaseGrassMaterial(mat, sharedUniforms) {
   mat.depthWrite = true;
   mat.roughness = 0.95;
   mat.metalness = 0.0;
-  return patchGrassShellMaterial(mat, sharedUniforms, 0.0, 0.0, true, false);
+  return patchGrassShellMaterial(mat, sharedUniforms, 0.0, 0.0, true, false, false, false);
 }
 
 // Create opaque depth-writing base grass mesh plus N stacked shell layers sharing one BufferGeometry.
-export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, shellTotalH, baseRenderOrder = 2, useEdgeAttr = true) {
+export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, shellTotalH, baseRenderOrder = 2, useEdgeAttr = true, opts = null) {
   if (!geometry || !baseMat) return [];
+  const useTrackSD = opts && opts.useTrackSD !== undefined
+    ? !!opts.useTrackSD
+    : !!(useEdgeAttr && geometry.getAttribute && geometry.getAttribute('aTrackSD'));
+  const useGrassMask = !!(opts && opts.useGrassMask);
+  const skipBase = !!(opts && opts.skipBase);
   const meshes = [];
 
   // Stacked shell layers N..1 rendered top-down with depthWrite=true (early-Z cuts lower-shell fill-rate
@@ -196,7 +509,7 @@ export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, sh
       transparent: false,
       depthWrite: true,
     });
-    patchGrassShellMaterial(shellMat, sharedUniforms, hNorm, shellTotalH, false, useEdgeAttr);
+    patchGrassShellMaterial(shellMat, sharedUniforms, hNorm, shellTotalH, false, useEdgeAttr, useTrackSD, useGrassMask);
     const shellMesh = new THREE.Mesh(geometry, shellMat);
     shellMesh.receiveShadow = true;
     shellMesh.castShadow = false;
@@ -207,19 +520,21 @@ export function addGrassShellMeshes(group, geometry, baseMat, sharedUniforms, sh
     if (sharedUniforms?._shellMeshes) sharedUniforms._shellMeshes.push(shellMesh);
   }
 
-  // Layer 0: opaque, depth-writing base layer (uShellHeight = 0.0) fills underneath all blade gaps.
-  baseMat.transparent = false;
-  baseMat.depthWrite = true;
-  baseMat.roughness = 0.95;
-  baseMat.metalness = 0.0;
-  patchGrassShellMaterial(baseMat, sharedUniforms, 0.0, shellTotalH, true, useEdgeAttr);
-  const baseMesh = new THREE.Mesh(geometry, baseMat);
-  baseMesh.receiveShadow = true;
-  baseMesh.castShadow = false;
-  baseMesh.renderOrder = baseRenderOrder + GRASS_SHELL_LAYERS * 0.025 + 0.015;
-  baseMesh.userData.grassLayer = 0;
-  group.add(baseMesh);
-  meshes.push(baseMesh);
+  if (!skipBase) {
+    // Layer 0: opaque, depth-writing base layer (uShellHeight = 0.0) fills underneath all blade gaps.
+    baseMat.transparent = false;
+    baseMat.depthWrite = true;
+    baseMat.roughness = 0.95;
+    baseMat.metalness = 0.0;
+    patchGrassShellMaterial(baseMat, sharedUniforms, 0.0, shellTotalH, true, useEdgeAttr, useTrackSD, useGrassMask);
+    const baseMesh = new THREE.Mesh(geometry, baseMat);
+    baseMesh.receiveShadow = true;
+    baseMesh.castShadow = false;
+    baseMesh.renderOrder = baseRenderOrder + GRASS_SHELL_LAYERS * 0.025 + 0.015;
+    baseMesh.userData.grassLayer = 0;
+    group.add(baseMesh);
+    meshes.push(baseMesh);
+  }
   return meshes;
 }
 

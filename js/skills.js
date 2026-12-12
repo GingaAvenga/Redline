@@ -107,8 +107,35 @@ export const ARCHETYPES = {
   Balanced:      { skill: 0,   braking: 0,    aggression: 0,   composure: 0 },
 };
 const clamp01 = v => Math.max(.2, Math.min(1, v));
+const clamp11 = v => Math.max(-1, Math.min(1, v));
+const STYLE_BIAS = {
+  'Late Braker': { shape: .42, snap: .25 },
+  Smooth:        { shape: -.45, snap: -.40 },
+  Aggressive:    { shape: .32, snap: .35 },
+  Rookie:        { shape: .05, snap: .12 },
+  Balanced:      { shape: 0,   snap: 0 },
+};
+function styleNoise(key) {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) / 2147483647.5) - 1; // [-1, +1]
+}
+export function hydrateDriverStyle(drv, name = '', num = 0) {
+  if (!drv) return drv;
+  const arch = drv.arch || 'Balanced';
+  const b = STYLE_BIAS[arch] || STYLE_BIAS.Balanced;
+  const baseKey = `${arch}|${name}|${num}`;
+  if (!Number.isFinite(drv.cornerShape)) drv.cornerShape = clamp11(b.shape + styleNoise(baseKey + '|shape') * .55);
+  if (!Number.isFinite(drv.inputSnap)) drv.inputSnap = clamp11(b.snap + styleNoise(baseKey + '|snap') * .55);
+  if (!Number.isFinite(drv.speedAffinity)) drv.speedAffinity = clamp11(styleNoise(baseKey + '|speed') * .85);
+  return drv;
+}
 export function driverTraits(tier, st, arch = 'Balanced', rng = Math.random) {
   const a = ARCHETYPES[arch] || ARCHETYPES.Balanced, d = (tier?.depth || 0) * .06;
+  const b = STYLE_BIAS[arch] || STYLE_BIAS.Balanced;
   const skill = clamp01(.45 + d + (st.craft || .5) * .35 + a.skill);
   const composure = clamp01(.48 + d + (1 - (st.noise || .01) * 20) * .25 + a.composure);
   const patBias = arch === 'Smooth' ? .14 : arch === 'Aggressive' ? -.14 : arch === 'Late Braker' ? -.08 : arch === 'Rookie' ? -.06 : 0;
@@ -122,6 +149,9 @@ export function driverTraits(tier, st, arch = 'Balanced', rng = Math.random) {
     patience: clamp01(.35 + composure * .45 + patBias),
     consistency: clamp01(.32 + skill * .42 + composure * .24 + conBias),
     lineBias: (rng() - .5) * .24,
+    cornerShape: clamp11(b.shape + (rng() - .5) * 1.1),
+    inputSnap: clamp11(b.snap + (rng() - .5) * 1.1),
+    speedAffinity: clamp11((rng() - .5) * 1.7),
   };
 }
 

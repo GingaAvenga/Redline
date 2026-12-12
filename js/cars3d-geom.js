@@ -1541,6 +1541,42 @@ export function buildDebrisGeometry(kind = 'carbon') {
     geo.computeVertexNormals();
   } else if (k === 'rubber') {
     geo = new THREE.SphereGeometry(0.08, 5, 4);
+  } else if (k === 'grass') {
+    // Unit-normalized flat grass blade/fleck (X=length 1.0, Y=thickness 1.0, Z=width 1.0)
+    const pos = new Float32Array([
+      -0.50, -0.50, -0.22,   0.00, -0.50, -0.50,   0.50, -0.50, -0.14,   0.04, -0.50,  0.50,
+      -0.46,  0.50, -0.18,   0.02,  0.50, -0.44,   0.48,  0.50, -0.10,   0.00,  0.50,  0.46,
+    ]);
+    const idx = [
+      0, 2, 1,  0, 3, 2,
+      4, 5, 6,  4, 6, 7,
+      0, 1, 5,  0, 5, 4,
+      1, 2, 6,  1, 6, 5,
+      2, 3, 7,  2, 7, 6,
+      3, 0, 4,  3, 4, 7,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  } else if (k === 'turf') {
+    // Unit-normalized irregular blocky dirt/turf clod (~1.0 diameter)
+    const pos = new Float32Array([
+      -0.48, -0.44, -0.42,   0.46, -0.50, -0.36,   0.50, -0.40,  0.44,  -0.40, -0.48,  0.48,
+      -0.38,  0.46, -0.46,   0.42,  0.50, -0.32,   0.44,  0.40,  0.40,  -0.46,  0.44,  0.36,
+    ]);
+    const idx = [
+      0, 2, 1,  0, 3, 2,
+      4, 5, 6,  4, 6, 7,
+      0, 1, 5,  0, 5, 4,
+      1, 2, 6,  1, 6, 5,
+      2, 3, 7,  2, 7, 6,
+      3, 0, 4,  3, 4, 7,
+    ];
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
   } else {
     // 'carbon' splinter (default)
     const pos = new Float32Array([

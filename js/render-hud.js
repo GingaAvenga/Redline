@@ -91,9 +91,15 @@ export function createHudOverlay(hg, view) {
     // Camera viewport footprint box
     const camMX = targetX / scale + cx0, camMY = targetZ / scale + cy0;
     const vwM = (halfW * 2) / scale, vhM = (halfH * 2 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) / scale;
+    const vcx = camMX * mk + mox, vcy = camMY * mk + moy;
+    const vrw = vwM * mk, vrh = vhM * mk;
+    hg.save();
+    hg.translate(vcx, vcy);
+    if (camMode !== 'top' && st.azimuth) hg.rotate(-st.azimuth);
     hg.strokeStyle = 'rgba(255,255,255,.45)';
     hg.lineWidth = 1;
-    hg.strokeRect((camMX - vwM / 2) * mk + mox, (camMY - vhM / 2) * mk + moy, vwM * mk, vhM * mk);
+    hg.strokeRect(-vrw / 2, -vrh / 2, vrw, vrh);
+    hg.restore();
 
     // Safety car dot
     if (R.sc > 0 && (R.scCar || R.scLead)) {

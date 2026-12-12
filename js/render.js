@@ -3,17 +3,35 @@
 import * as THREE from 'three';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
-import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh } from './cars3d.js';
+import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh } from './cars3d.js';
 import { buildTrackScene } from './models3d.js';
-import { computeShadowFrustum, evalWheelFx } from './track3d-math.js';
+import {
+  computeShadowFrustum,
+  evalWheelFx,
+  ISO_DEFAULT_YAW,
+  ISO_DEFAULT_PITCH,
+  ISO_MIN_PITCH,
+  ISO_MAX_PITCH,
+  clampIsoPitch,
+  shortestAngleDelta,
+  computeIsoCamOffset,
+  screenToGroundIso,
+} from './track3d-math.js';
 import { createFxSystem } from './render-fx.js';
 import { createHudOverlay } from './render-hud.js';
+import { stampSurfaceDeform, resetSurfaceDeform } from './sim-control.js';
+import { isDeformableRoadSurface } from './tracks.js';
 
 const WORLD_SPAN = 160;
-const AZIMUTH = 28 * Math.PI / 180;
-const ELEVATION = 52 * Math.PI / 180;
+const AZIMUTH = ISO_DEFAULT_YAW;
+const ELEVATION = ISO_DEFAULT_PITCH;
 const CAM_DIST = 175;
 const GLOW_HEX = { DRS: 0x35c27a, OT: 0x8b7bff, P2P: 0xff4f4f, HYB: 0xf5c518, DRAFT: 0xffffff };
+// Linear-space tints for contact-patch ribbon vertex colours: charcoal rubber and carried-on mud / grass / gravel
+const _s2l = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+const _lin = hex => [_s2l(((hex >> 16) & 255) / 255), _s2l(((hex >> 8) & 255) / 255), _s2l((hex & 255) / 255)];
+const RUBBER_RGB = _lin(0x111317);
+const TIRE_MUD_RGB = { dark_mud: _lin(0x3c2918), grass_clippings: _lin(0x4b5724), gravel: _lin(0x9e8c6e), dirt: _lin(0x5c4329) };
 
 
 function disposeObject(obj) {
@@ -198,21 +216,27 @@ export function makeView(cv) {
   rim.position.set(-70, 38, -60);
   scene.add(rim);
 
-  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, 10, 500);
+  const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.08, 2200);
   let camMode = 'iso';
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
-    if (qCam === 'ground') camMode = 'ground';
+    if (qCam === 'ground' || qCam === 'orbit') camMode = 'ground';
     else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
+  const ORBIT_DEF_PITCH = 0.26, ORBIT_MIN_PITCH = 0.06, ORBIT_MAX_PITCH = 1.35;
+  const ORBIT_DEF_DIST = 2.5, ORBIT_MIN_DIST = 1.2, ORBIT_MAX_DIST = 7.5;
+  let orbitYaw = 0, targetOrbitYaw = 0;
+  let orbitPitch = ORBIT_DEF_PITCH, targetOrbitPitch = ORBIT_DEF_PITCH;
+  let orbitDist = ORBIT_DEF_DIST, targetOrbitDist = ORBIT_DEF_DIST;
+  let orbitInit = false, orbitIdleT = 99;
   let activeCamera = camMode === 'ground' ? perspCamera : camera;
   let shadowExtent = 0;
-  const camOffset = new THREE.Vector3(
-    Math.sin(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST,
-    Math.sin(ELEVATION) * CAM_DIST,
-    Math.cos(AZIMUTH) * Math.cos(ELEVATION) * CAM_DIST
-  );
+  let camPitch = ELEVATION, targetPitch = ELEVATION;
+  let camYaw = AZIMUTH, targetYaw = AZIMUTH;
+  const camOffset = new THREE.Vector3();
+  const syncCamOffset = () => computeIsoCamOffset(camYaw, camPitch, CAM_DIST, camOffset);
+  syncCamOffset();
 
   // Sibling 2D HUD overlay canvas (position tags, minimap, markers, floaters, overview LOD dots)
   const hud = document.createElement('canvas');
@@ -222,11 +246,11 @@ export function makeView(cv) {
 
   let G = null, T = null, W = 1, H = 1, dpr = 1;
   let cx0 = 0, cy0 = 0, scale = 1, baseHalfH = 50;
-  let trackObj = null, trackGroup = null;
+  let trackObj = null, trackGroup = null, lastRaceRef = null;
   let pitTeamN = -1, lastStartLights = -1;
   const pitTeamC1 = [], pitTeamC2 = [];
   let carMeshes = new Map(), carKind = null, lastCarL = 0;
-  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [];
+  let scMesh = null, scShadow = null, scShadowBaseScale = 1, scBeacon = null, scFrontWheels = [], scBrakeLights = null, scUpdateRig = null, truckMeshes = [], marshalPostMeshes = [], marshalMeshes = [];
   const ovLights = typeof document !== 'undefined' ? document.getElementById('ov-lights') : null;
   const ovLightEls = ovLights ? Array.from(ovLights.querySelectorAll('i')) : null;
   let fxT = 0;
@@ -301,7 +325,7 @@ export function makeView(cv) {
   const _tqOut = { x: 0, y: 0, a: 0 };
   const _keptX = new Float64Array(5), _keptZ = new Float64Array(5);
   const _rigState = {
-    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, cornerDmg: null, slotDmg: null,
+    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, wheelOmega: null, cornerDmg: null, slotDmg: null,
     drsOpen: false, frontAeroLoss: 0, rearAeroLoss: 0, damage: 0, fire: 0, braking: false,
   };
   const _scRigState = { steer: 0, v: 0 };
@@ -316,11 +340,11 @@ export function makeView(cv) {
   };
   const _hudState = {
     G: null, W: 1, H: 1, dpr: 1, cx0: 0, cy0: 0, scale: 1, cam: null,
-    camMode: 'iso', elevation: ELEVATION, showAcousticOverlay: false, audioDbg: null, flashT: 0,
+    camMode: 'iso', azimuth: AZIMUTH, elevation: ELEVATION, showAcousticOverlay: false, audioDbg: null, flashT: 0,
   };
 
   function surfaceYAt(s, d = 0) {
-    return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.06;
+    return trackObj && trackObj.surfaceYAt ? trackObj.surfaceYAt(s, d) : 0.0;
   }
   function elevAt(s) {
     return trackObj && trackObj.elevAt ? trackObj.elevAt(s) : 0;
@@ -368,6 +392,12 @@ export function makeView(cv) {
     toWorld,
     carWorldPose,
     getCarMeshes: () => carMeshes,
+    getSunDir: () => sunDir,
+    getCameraFocus: () => ({
+      x: cx0 + cam.panX / Math.max(1e-6, scale),
+      y: cy0 + cam.panY / Math.max(1e-6, scale),
+      zoom: cam.zoom, follow: cam.follow, targetId: cam.targetId, mode: camMode,
+    }),
   });
 
   const hudOverlay = createHudOverlay(hg, {
@@ -377,7 +407,7 @@ export function makeView(cv) {
     getState: () => {
       _hudState.G = G; _hudState.W = W; _hudState.H = H; _hudState.dpr = dpr;
       _hudState.cx0 = cx0; _hudState.cy0 = cy0; _hudState.scale = scale; _hudState.cam = cam;
-      _hudState.camMode = camMode; _hudState.showAcousticOverlay = showAcousticOverlay;
+      _hudState.camMode = camMode; _hudState.azimuth = camYaw; _hudState.elevation = camPitch; _hudState.showAcousticOverlay = showAcousticOverlay;
       _hudState.audioDbg = audioDbg; _hudState.flashT = fxSys.getFlash();
       return _hudState;
     },
@@ -404,9 +434,38 @@ export function makeView(cv) {
     return Math.max(1, Math.min(maxZoom(), z));
   }
 
+  function setPitch(rad) {
+    targetPitch = clampIsoPitch(rad);
+    if (calm) { camPitch = targetPitch; syncCamOffset(); }
+  }
+  function setPitchDeg(deg) {
+    setPitch((deg * Math.PI) / 180);
+  }
+  function resetPitch() {
+    setPitch(ELEVATION);
+  }
+  function setYaw(rad) {
+    if (!Number.isFinite(rad)) return;
+    targetYaw = rad;
+    if (calm) { camYaw = targetYaw; syncCamOffset(); }
+  }
+  function setYawDeg(deg) {
+    setYaw((deg * Math.PI) / 180);
+  }
+  function resetAngle() {
+    targetPitch = ELEVATION;
+    targetYaw = camYaw + shortestAngleDelta(camYaw, AZIMUTH);
+    targetOrbitPitch = ORBIT_DEF_PITCH;
+    targetOrbitDist = ORBIT_DEF_DIST;
+    orbitIdleT = 99;
+    orbitInit = false;
+    if (calm) { camPitch = targetPitch; camYaw = targetYaw; orbitPitch = targetOrbitPitch; orbitDist = targetOrbitDist; syncCamOffset(); }
+  }
+
   function resetCam() {
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
     cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false; lookDirInit = false;
+    resetAngle();
   }
 
   function setFollow(on) {
@@ -432,6 +491,11 @@ export function makeView(cv) {
   }
 
   function zoomBy(f) {
+    if (camMode === 'ground') {
+      targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
+      if (calm) orbitDist = targetOrbitDist;
+      return;
+    }
     manualZoom = true;
     targetZoom = clampZoom(targetZoom * f);
     if (calm) {
@@ -443,19 +507,18 @@ export function makeView(cv) {
   function screenToGroundOffset(dxPx, dyPx, zoom) {
     const worldPerPx = (baseHalfH * 2) / Math.max(1, H * zoom);
     if (camMode === 'top') return { wx: dxPx * worldPerPx, wz: dyPx * worldPerPx };
-    const cosA = Math.cos(AZIMUTH), sinA = Math.sin(AZIMUTH), sinE = Math.sin(ELEVATION);
-    const rx = cosA, rz = -sinA;
-    const fx = -sinA / sinE, fz = -cosA / sinE;
-    return {
-      wx: (dxPx * rx - dyPx * fx) * worldPerPx,
-      wz: (dxPx * rz - dyPx * fz) * worldPerPx,
-    };
+    return screenToGroundIso(dxPx, dyPx, worldPerPx, camYaw, camPitch);
   }
 
   cv.addEventListener('wheel', e => {
     e.preventDefault();
-    const prevTgt = targetZoom;
     const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    if (camMode === 'ground') {
+      targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
+      if (calm) orbitDist = targetOrbitDist;
+      return;
+    }
+    const prevTgt = targetZoom;
     manualZoom = true;
     targetZoom = clampZoom(targetZoom * f);
     if (!cam.follow && targetZoom > 1.01 && prevTgt > 0) {
@@ -470,7 +533,22 @@ export function makeView(cv) {
     }
   }, { passive: false });
 
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+
   cv.addEventListener('pointerdown', e => {
+    if (camMode === 'ground' && (e.button === 0 || e.button === 1 || e.button === 2)) {
+      e.preventDefault();
+      orbitIdleT = 0;
+      drag = { kind: 'ground-orbit', x: e.clientX, y: e.clientY, pitch: targetOrbitPitch, yaw: targetOrbitYaw, pointerId: e.pointerId };
+      cv.setPointerCapture(e.pointerId);
+      return;
+    }
+    if ((e.button === 2 || e.button === 1) && camMode === 'iso') {
+      e.preventDefault();
+      drag = { kind: 'orbit', x: e.clientX, y: e.clientY, pitch: targetPitch, yaw: targetYaw, pointerId: e.pointerId };
+      cv.setPointerCapture(e.pointerId);
+      return;
+    }
     if (e.button !== 0) return;
     const miniRect = hudOverlay.getMiniRect();
     if (miniRect && cam.zoom > 1.35 && G) {
@@ -495,18 +573,41 @@ export function makeView(cv) {
         return;
       }
     }
-    drag = { x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY };
+    drag = { kind: 'pan', x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY, pointerId: e.pointerId };
     cv.setPointerCapture(e.pointerId);
   });
 
   cv.addEventListener('pointermove', e => {
     if (!drag) return;
+    if (drag.kind === 'ground-orbit') {
+      const pitchRadPerPx = (ORBIT_MAX_PITCH - ORBIT_MIN_PITCH) / Math.max(180, H * 0.5);
+      const yawRadPerPx = (Math.PI * 1.6) / Math.max(320, W * 0.75);
+      targetOrbitPitch = Math.max(ORBIT_MIN_PITCH, Math.min(ORBIT_MAX_PITCH, drag.pitch + (e.clientY - drag.y) * pitchRadPerPx));
+      targetOrbitYaw = drag.yaw + (e.clientX - drag.x) * yawRadPerPx;
+      orbitIdleT = 0;
+      if (calm) { orbitPitch = targetOrbitPitch; orbitYaw = targetOrbitYaw; }
+      return;
+    }
+    if (drag.kind === 'orbit') {
+      const pitchRadPerPx = (ISO_MAX_PITCH - ISO_MIN_PITCH) / Math.max(180, H * 0.45);
+      const yawRadPerPx = (Math.PI * 1.5) / Math.max(320, W * 0.75);
+      setPitch(drag.pitch + (e.clientY - drag.y) * pitchRadPerPx);
+      setYaw(drag.yaw - (e.clientX - drag.x) * yawRadPerPx);
+      return;
+    }
     cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
     const off = screenToGroundOffset(e.clientX - drag.x, e.clientY - drag.y, cam.zoom);
     cam.panX = drag.px - off.wx;
     cam.panY = drag.py - off.wz;
   });
-  cv.addEventListener('pointerup', () => { drag = null; });
+  function endDrag(e) {
+    if (drag && e?.pointerId !== undefined && cv.hasPointerCapture?.(e.pointerId)) {
+      cv.releasePointerCapture(e.pointerId);
+    }
+    drag = null;
+  }
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
   cv.addEventListener('dblclick', resetCam);
 
 
@@ -526,6 +627,10 @@ export function makeView(cv) {
       if (tm.hook) { scene.remove(tm.hook); tm.hook.geometry.dispose(); tm.hook.material.dispose(); }
     }
     truckMeshes = [];
+    for (const pm of marshalPostMeshes) { scene.remove(pm.group); disposeObject(pm.group); }
+    marshalPostMeshes = [];
+    for (const mm of marshalMeshes) { scene.remove(mm.group); disposeObject(mm.group); }
+    marshalMeshes = [];
   }
 
   function setTrack(t) {
@@ -548,6 +653,7 @@ export function makeView(cv) {
     pitTeamN = -1;
     lastStartLights = -1;
     clearCars();
+    if (lastRaceRef) resetSurfaceDeform(lastRaceRef, false);
     fxSys.reset();
 
     const theme = themeFor(T);
@@ -611,7 +717,8 @@ export function makeView(cv) {
   }
 
   function updateDynamicShadows(targetX, targetZ, halfW, halfH, targetY = 0) {
-    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, ELEVATION, shadowExtent, 2048, targetY);
+    const shElev = camMode === 'top' ? Math.PI / 2 : camPitch;
+    const sh = computeShadowFrustum(targetX, targetZ, halfW, halfH, sunDir, shElev, shadowExtent, 2048, targetY);
     shadowExtent = sh.extent;
     sun.target.position.set(sh.snapX, sh.snapY, sh.snapZ);
     sun.position.set(sh.snapX + sunDir.x * sh.sunDist, sh.snapY + sunDir.y * sh.sunDist, sh.snapZ + sunDir.z * sh.sunDist);
@@ -633,6 +740,20 @@ export function makeView(cv) {
   }
 
   function updateCameraAndShadows(R, tgt, dt) {
+    const needPitch = Math.abs(targetPitch - camPitch) > 1e-4;
+    const needYaw = Math.abs(targetYaw - camYaw) > 1e-4;
+    if (needPitch || needYaw) {
+      const ap = calm ? 1 : 1 - Math.exp(-12 * dt);
+      if (needPitch) {
+        camPitch = clampIsoPitch(camPitch + (targetPitch - camPitch) * ap);
+        if (Math.abs(targetPitch - camPitch) < 1e-4) camPitch = targetPitch;
+      }
+      if (needYaw) {
+        camYaw += (targetYaw - camYaw) * ap;
+        if (Math.abs(targetYaw - camYaw) < 1e-4) camYaw = targetYaw;
+      }
+      syncCamOffset();
+    }
     if (cam.follow && tgt && G) {
       const wq = carWorldPoseInto(tgt, _wqOut);
       const w = toWorldInto(wq.x, wq.y, tgt.s, tgt.d, _wOut);
@@ -677,7 +798,8 @@ export function makeView(cv) {
         const visHalfH = baseHalfH / Math.max(1, curZ);
         const visHalfW = visHalfH * aspect;
         const maxDx = visHalfW * 1.25;
-        const maxDz = visHalfH * (camMode === 'top' ? 1.25 : 1.25 / Math.sin(ELEVATION));
+        const sinPitch = camMode === 'top' ? 1 : Math.max(0.15, Math.sin(camPitch));
+        const maxDz = visHalfH * (1.25 / sinPitch);
         // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
         _keptX[0] = w.x; _keptZ[0] = w.z;
         let keptN = 1;
@@ -700,12 +822,12 @@ export function makeView(cv) {
           if (!manualZoom) {
             const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
             const spanX = (maxX - minX) + margin;
-            const spanZ = ((maxZ - minZ) + margin) / (camMode === 'top' ? 1 : Math.sin(ELEVATION));
+            const spanZ = ((maxZ - minZ) + margin) / sinPitch;
             const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
             const nextZ = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
             const fHalfH = baseHalfH / nextZ, fHalfW = fHalfH * aspect;
             // Only shift focal point to midpoint if every kept car stays inside the central viewport
-            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / (camMode === 'top' ? 1 : Math.sin(ELEVATION))) {
+            if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / sinPitch) {
               wantX = midX + lookDirX * aheadM * 0.45 * scale;
               wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
               targetZoom = nextZ;
@@ -747,8 +869,10 @@ export function makeView(cv) {
     }
 
     const shake = fxSys.getShake();
-    const sx = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
-    const sz = shake > 0 ? (Math.random() - 0.5) * 0.2 * shake / Math.max(1, cam.zoom * 0.4) : 0;
+    const shHalfH = baseHalfH / Math.max(1, cam.zoom);
+    const shAmp = shake > 0 ? 2 * shHalfH * 0.011 * shake : 0;
+    const sx = shake > 0 ? (Math.random() - 0.5) * shAmp : 0;
+    const sz = shake > 0 ? (Math.random() - 0.5) * shAmp : 0;
     const aspect = W / H;
     const halfH = baseHalfH / cam.zoom;
     const halfW = halfH * aspect;
@@ -758,23 +882,52 @@ export function makeView(cv) {
     if (camMode === 'ground' && G) {
       scene.fog = horizonFog;
       activeCamera = perspCamera;
-      perspCamera.aspect = aspect;
-      perspCamera.updateProjectionMatrix();
       const gTgt = tgt || (R && R.cars[0]);
       const gwq = gTgt ? carWorldPoseInto(gTgt, _wqOut) : pose(G, 0, 0);
       const gw = toWorldInto(gwq.x, gwq.y, gTgt ? gTgt.s : 0, gTgt ? gTgt.d : 0, _wOut);
-      const dirX = lookDirInit ? lookDirX : Math.cos(gwq.a);
-      const dirZ = lookDirInit ? lookDirZ : Math.sin(gwq.a);
-      const sideX = -dirZ, sideZ = dirX;
-      const distBack = Math.max(carL * 2.2, 8.5 * scale);
-      const camH = Math.max(carL * 0.56, 2.0 * scale);
-      perspCamera.position.set(
-        gw.x - dirX * distBack + sideX * distBack * 0.16,
-        gw.y + camH,
-        gw.z - dirZ * distBack + sideZ * distBack * 0.16
-      );
-      perspCamera.lookAt(gw.x + dirX * distBack * 2.4, gw.y + camH * 0.42, gw.z + dirZ * distBack * 2.4);
-      updateDynamicShadows(gw.x + dirX * 20, gw.z + dirZ * 20, 36, 36);
+      const carAng = lookDirInit ? Math.atan2(lookDirZ, lookDirX) : gwq.a;
+      const behindYaw = carAng + Math.PI;
+      if (!orbitInit) {
+        orbitYaw = targetOrbitYaw = behindYaw;
+        orbitInit = true;
+      }
+      const isOrbitDragging = drag && drag.kind === 'ground-orbit';
+      if (!isOrbitDragging) {
+        orbitIdleT += dt;
+        const spd = gTgt?.v || 0;
+        if (orbitIdleT > 1.8 && spd > 2) {
+          const dYaw = Math.atan2(Math.sin(behindYaw - targetOrbitYaw), Math.cos(behindYaw - targetOrbitYaw));
+          const recRate = Math.min(3.5, 0.8 + spd * 0.04);
+          targetOrbitYaw += dYaw * (1 - Math.exp(-recRate * dt));
+        }
+      }
+      const damp = calm ? 1 : (1 - Math.exp(-10 * dt));
+      const yawErr = Math.atan2(Math.sin(targetOrbitYaw - orbitYaw), Math.cos(targetOrbitYaw - orbitYaw));
+      orbitYaw += yawErr * damp;
+      orbitPitch += (targetOrbitPitch - orbitPitch) * damp;
+      orbitDist += (targetOrbitDist - orbitDist) * damp;
+      const distW = Math.max(carL * orbitDist, 4.0 * scale);
+      const cosP = Math.cos(orbitPitch), sinP = Math.sin(orbitPitch);
+      const ox = Math.cos(orbitYaw) * cosP * distW;
+      const oz = Math.sin(orbitYaw) * cosP * distW;
+      const oy = Math.max(0.45 * scale, sinP * distW + carL * 0.14);
+      const safeNear = Math.max(0.08, Math.min(2.5, Math.min(distW * 0.05, oy * 0.35)));
+      if (perspCamera.aspect !== aspect || Math.abs(perspCamera.near - safeNear) > 1e-4) {
+        perspCamera.aspect = aspect;
+        perspCamera.near = safeNear;
+        perspCamera.updateProjectionMatrix();
+      }
+      perspCamera.position.set(gw.x + ox, gw.y + oy, gw.z + oz);
+      if (shake > 0) {
+        const gAmp = shake * 0.011 * distW * 0.5;
+        perspCamera.position.x += (Math.random() - 0.5) * gAmp;
+        perspCamera.position.y += (Math.random() - 0.5) * gAmp;
+        perspCamera.position.z += (Math.random() - 0.5) * gAmp;
+      }
+      perspCamera.lookAt(gw.x, gw.y + carL * 0.16, gw.z);
+      if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+      skyMesh.visible = true;
+      updateDynamicShadows(gw.x, gw.z, 36, 36);
     } else {
       scene.fog = null;
       activeCamera = camera;
@@ -787,14 +940,19 @@ export function makeView(cv) {
       if (camMode === 'top') {
         camera.up.set(0, 0, -1);
         camera.position.set(targetX, CAM_DIST, targetZ);
+        camera.lookAt(targetX, 0, targetZ);
+        if (sun.castShadow) sun.castShadow = false;
+        skyMesh.visible = false;
       } else {
         camera.up.set(0, 1, 0);
         camera.position.set(targetX + camOffset.x, camOffset.y, targetZ + camOffset.z);
+        camera.lookAt(targetX, 0, targetZ);
+        if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+        skyMesh.visible = true;
+        updateDynamicShadows(targetX, targetZ, halfW, halfH);
       }
-      camera.lookAt(targetX, 0, targetZ);
-      updateDynamicShadows(targetX, targetZ, halfW, halfH);
     }
-    skyMesh.position.copy(activeCamera.position);
+    if (skyMesh.visible) skyMesh.position.copy(activeCamera.position);
     if (G && scale > 0) {
       activeCamera.updateMatrixWorld();
       activeCamera.getWorldDirection(_camFwd);
@@ -889,18 +1047,17 @@ export function makeView(cv) {
         const cz = c.z || 0;
         let wheelLift = 0;
         if (c.wheelGroundZ) {
-          let sumGz = 0, maxGz = 0;
+          let sumGz = 0, maxGz = -Infinity;
           for (let wi = 0; wi < 4; wi++) {
-            const gz = Math.max(0, c.wheelGroundZ[wi] || 0);
+            const gz = Math.max(-0.04, Math.min(0.25, c.wheelGroundZ[wi] || 0));
             sumGz += gz;
             if (gz > maxGz) maxGz = gz;
           }
-          wheelLift = Math.max(sumGz * 0.25, maxGz * 0.45);
+          wheelLift = sumGz < 0 ? sumGz * 0.25 : Math.max(sumGz * 0.25, maxGz * 0.45);
         }
-        // Keep tires riding on top of asphalt, kerbs, and gravel instead of sinking into the surface
-        const zOff = Math.max(wheelLift, cz + wheelLift * 0.35) * scale;
+        const zOff = (cz > 0.001 ? Math.max(wheelLift, cz + wheelLift * 0.35) : wheelLift) * scale;
 
-        entry.mesh.position.set(w.x, w.y + 0.008 + zOff, w.z);
+        entry.mesh.position.set(w.x, w.y + zOff, w.z);
         entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
         entry.mesh.visible = !useDotAssist;
 
@@ -908,7 +1065,7 @@ export function makeView(cv) {
           entry.shadow.visible = !useDotAssist;
           const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
           const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
-          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.005, w.z + SUN.dy * zOff * 0.65);
+          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.001, w.z + SUN.dy * zOff * 0.65);
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
@@ -934,6 +1091,7 @@ export function makeView(cv) {
           _rigState.comp = c.comp;
           _rigState.wheelLock = c.wheelLock;
           _rigState.wheelSpin = c.wheelSpin;
+          _rigState.wheelOmega = c.wheelOmega;
           _rigState.cornerDmg = c.cornerDmg;
           _rigState.slotDmg = c.slotDmg;
           _rigState.drsOpen = drsOpen;
@@ -962,8 +1120,12 @@ export function makeView(cv) {
 
         // Live tire smoke, gravel dust, and fire FX
         if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
+        if (!entry.wheelSmokeAcc) entry.wheelSmokeAcc = [0, 0, 0, 0];
+        if (!entry.prevWheelXY) entry.prevWheelXY = [null, null, null, null];
+        if (!entry.prevRutSD) entry.prevRutSD = [null, null, null, null];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
+          const steerRad = (c.in?.str || 0) * (R.veh?.maxSteer || 0.42);
           const lf = R.veh ? R.veh.lf : R.L * 0.30;
           const lr = R.veh ? R.veh.lr : R.L * 0.30;
           const halfT = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
@@ -972,40 +1134,178 @@ export function makeView(cv) {
           const mass = R.veh ? R.veh.mass : 800;
           const fzNom = mass * 9.81 * 0.25;
           const markW = Math.max(0.24, carW * 0.17);
-          const markLen = Math.max(0.45, Math.min(2.2, c.v * dt * 1.5));
           for (let i = 0; i < 4; i++) {
             if (c.cornerDmg?.[i]?.detached) {
               entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+              entry.wheelSmokeAcc[i] = 0;
+              entry.prevWheelXY[i] = null;
+              entry.prevRutSD[i] = null;
+              fxSys.addWheelRibbon(c.id + '_' + i, null);
               continue;
             }
             const fz = c.fz ? (c.fz[i] || 0) : fzNom;
             const fx = evalWheelFx(fz, mass, !!(c.wheelLock && c.wheelLock[i]), !!(c.wheelSpin && c.wheelSpin[i]), (c.slipPower && c.slipPower[i]) || 0, entry.wheelSlipT[i], dt, _wheelFxOut);
             entry.wheelSlipT[i] = fx.slipT;
-            if (!fx.mark && fx.smokeRate <= 0) continue;
+            const ws = c.wheelSurf?.[i];
+            const td = c.tireDirt?.[i] || 0;
+            const hasSurfFx = ws === 'gravel' || ws === 'grass' || ws === 'dirt' || (ws === 'asphalt' && td > 0.35 && c.v > 6);
             const wx = wq.x + cosA * _lx[i] - sinA * _ly[i];
             const wy = wq.y + sinA * _lx[i] + cosA * _ly[i];
+            const prevW = entry.prevWheelXY[i];
             const vWx = (c.vx || 0) - (c.omega || 0) * (wy - wq.y);
             const vWy = (c.vy || 0) + (c.omega || 0) * (wx - wq.x);
             const skidAng = Math.hypot(vWx, vWy) > 2 ? Math.atan2(vWy, vWx) : ang;
-            if (fx.mark) {
-              fxSys.addMark({ kind: 'skid', wx, wy, s: c.s, d: c.d, a: skidAng, w: markW, len: markLen });
+            // Contact-patch ribbon: width and alpha follow this tire's vertical load, slip power, and slip angle
+            const onPave = ws === 'asphalt' || ws === 'kerb';
+            const lockedW = !!(c.wheelLock && c.wheelLock[i]);
+            const spinningW = !!(c.wheelSpin && c.wheelSpin[i]);
+            const slipP = (c.slipPower && c.slipPower[i]) || 0;
+            const fzN = Math.min(2.2, fz / Math.max(1, fzNom));
+            const slipAng = Math.abs((c.alpha && c.alpha[i]) || 0);
+            let rubA = 0;
+            if (onPave && fzN >= 0.16 && (lockedW || slipP > mass * 6)) {
+              rubA = lockedW ? 0.6 : Math.min(1, (slipP - mass * 6) / (mass * 34)) * 0.62 + 0.06;
+              rubA *= 0.45 + 0.55 * Math.min(1, fzN);
+              // Wheel-hop chatter: light-load tires lay rubber in broken dashes
+              if (fzN < 0.6) rubA *= 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(fxT * 70 + i * 1.7 + c.id));
             }
-            if (fx.smokeRate > 0 && chance(fx.smokeRate)) {
-              const spread = fx.color === 0xf2f4f7 ? 0.7 : 0.6;
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * u * spread, (Math.random() - 0.5) * u * spread, carW * fx.smokeScale, fx.color, fx.smokeAlpha, 'smoke');
+            const mudA = onPave && td > 0.06 && c.v > 3 ? Math.min(0.85, td * 0.9) * 0.7 : 0;
+            const ribA = 1 - (1 - rubA) * (1 - mudA);
+            if (ribA > 0.03) {
+              const mk = TIRE_MUD_RGB[c.tireDirtKind?.[i]] || TIRE_MUD_RGB.dirt;
+              // Earthy brown fades back to charcoal rubber as the tire cleans off (td -> 0)
+              const mx = mudA / (mudA + rubA * 0.8 + 1e-4);
+              const rubW = markW * (0.7 + 0.35 * Math.min(1.4, fzN) + 0.5 * Math.min(1, slipAng / 0.3)) * (lockedW ? 1.15 : 1);
+              const widthM = Math.max(rubA > 0 ? rubW : 0, mudA > 0 ? carW * 0.15 * (0.6 + 0.4 * td) : 0);
+              fxSys.addWheelRibbon(c.id + '_' + i, {
+                active: true, wx, wy, s: c.s, d: c.d, vx: vWx, vy: vWy, ang: skidAng, widthM, alpha: Math.min(0.9, ribA),
+                r: RUBBER_RGB[0] + (mk[0] - RUBBER_RGB[0]) * mx, g: RUBBER_RGB[1] + (mk[1] - RUBBER_RGB[1]) * mx, b: RUBBER_RGB[2] + (mk[2] - RUBBER_RGB[2]) * mx,
+              });
+            } else fxSys.addWheelRibbon(c.id + '_' + i, null);
+            // Per-wheel track-space (s, d) surface deformation stamp on grass verges,
+            // or full-width across the road on deformable rally stages (dirt/gravel/mud/snow).
+            const roadSurf = R.T?.roadSurface || 'tarmac';
+            const rallyRoad = isDeformableRoadSurface(roadSurf);
+            const canDeformWheel = ws === 'grass' || (rallyRoad && (ws === 'asphalt' || ws === roadSurf || ws === 'dirt' || ws === 'gravel' || ws === 'mud' || ws === 'snow'));
+            if (canDeformWheel && (c.z || 0) < 0.35 && Math.hypot(vWx, vWy) > 0.35) {
+              const seg0 = c.segIdx || 0;
+              const dxW = wx - wq.x, dyW = wy - wq.y;
+              const d_i = c.d + dxW * G.nx[seg0] + dyW * G.ny[seg0];
+              const tx0 = G.tx ? G.tx[seg0] : Math.cos(G.ang[seg0]);
+              const ty0 = G.ty ? G.ty[seg0] : Math.sin(G.ang[seg0]);
+              const isLoop = R.isLoop !== false;
+              const rawS = c.s + dxW * tx0 + dyW * ty0;
+              const s_i = isLoop ? (((rawS % G.L) + G.L) % G.L) : Math.max(0, Math.min(G.L, rawS));
+              const seg_i = Math.floor((((s_i % G.L) + G.L) % G.L) / G.ds) % G.N;
+              const rutW = Math.min(0.36, Math.max(0.22, carW * 0.135)) * (0.92 + 0.14 * Math.min(1, slipAng / 0.35));
+              const hasKerb = d_i < 0 ? (G.kerbL && G.kerbL[seg_i]) : (G.kerbR && G.kerbR[seg_i]);
+              const minDeformD = rallyRoad ? 0 : ((hasKerb ? G.hw + 1.35 : G.hw) + rutW * 0.78);
+              if (Math.abs(d_i) >= minDeformD) {
+                const prevSD = entry.prevRutSD[i];
+                let distM = Infinity;
+                if (prevSD) {
+                  let ds = s_i - prevSD.s;
+                  if (isLoop) {
+                    if (ds > G.L * 0.5) ds -= G.L;
+                    else if (ds < -G.L * 0.5) ds += G.L;
+                  }
+                  distM = Math.hypot(ds, d_i - prevSD.d);
+                }
+                if (distM >= 0.14) {
+                  const wearG = c.wheelGrassWear?.[i] || 0;
+                  const dig = Math.min(1, 0.28 + wearG * 0.55 + Math.min(0.45, slipAng * 1.4) + (lockedW || spinningW ? 0.25 : 0));
+                  const continuous = prevSD && distM < 8.0;
+                  stampSurfaceDeform(R, s_i, d_i, {
+                    prevS: continuous ? prevSD.s : undefined,
+                    prevD: continuous ? prevSD.d : undefined,
+                    widthM: rutW,
+                    depth: 0.30 + dig * 0.52,
+                    berm: 0.07 + dig * 0.14,
+                    tear: 0.35 + dig * 0.55,
+                    wear: 0.30 + dig * 0.50,
+                    profile: rallyRoad && Math.abs(d_i) <= G.hw ? roadSurf : 'grass',
+                  });
+                  if (!prevSD) entry.prevRutSD[i] = { s: s_i, d: d_i };
+                  else { prevSD.s = s_i; prevSD.d = d_i; }
+                }
+              } else entry.prevRutSD[i] = null;
+            } else entry.prevRutSD[i] = null;
+            // Continuous distance-interpolated tire smoke driven by slip velocity, normal load, and friction heat
+            const p0x = prevW ? prevW.x : wx, p0y = prevW ? prevW.y : wy;
+            if (fx.smokeRate > 0) {
+              const tAng = i < 2 ? ang + steerRad : ang;
+              const tCos = Math.cos(tAng), tSin = Math.sin(tAng);
+              const tLatX = -tSin, tLatY = tCos;
+              const vLatW = vWx * tLatX + vWy * tLatY;
+              const slipInt = Math.min(1, slipP / Math.max(1, mass * 32));
+              const sideSign = i % 2 === 0 ? 1 : -1;
+              let ejVx = vWx * 0.08, ejVy = vWy * 0.08;
+              if (spinningW) {
+                const jet = 5.0 + 9.0 * slipInt;
+                ejVx = vWx * 0.06 - tCos * jet;
+                ejVy = vWy * 0.06 - tSin * jet;
+              } else if (lockedW) {
+                ejVx = vWx * 0.09 + tLatX * sideSign * 0.55;
+                ejVy = vWy * 0.09 + tLatY * sideSign * 0.55;
+              } else {
+                ejVx = vWx * 0.09 - tLatX * vLatW * 0.45;
+                ejVy = vWy * 0.09 - tLatY * vLatW * 0.45;
+              }
+              const r0M = Math.max(0.09, carW * 0.082) * (0.85 + 0.28 * Math.min(1.5, fzN));
+              const heat = lockedW ? 0.92 : spinningW ? 0.82 : Math.min(0.95, 0.38 + slipInt * 0.55);
+              const pMass = Math.min(1.25, 0.62 + 0.50 * Math.max(slipInt, lockedW ? 0.85 : 0) * Math.min(1.4, fzN));
+              const lifeSec = 8.5 + 5.0 * Math.max(slipInt, lockedW ? 0.85 : 0);
+              const stepM = Math.max(0.16, r0M * 1.45);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, stepM, ejVx, ejVy, r0M, fx.color, lifeSec, 'tire', 0, { heat, mass: pMass, lifeSec });
             }
-            const ws = c.wheelSurf?.[i];
-            if (ws === 'gravel' && Math.random() < 0.40) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.45, (Math.random() - 0.5) * carW * 0.45, carW * 0.12, 0xc8b28e, 0.42, 'smoke');
+            if (!prevW) entry.prevWheelXY[i] = { x: wx, y: wy };
+            else { prevW.x = wx; prevW.y = wy; }
+            if (!fx.mark && fx.smokeRate <= 0 && !hasSurfFx) continue;
+            if (ws === 'gravel') {
+              const rDust = Math.max(0.11, carW * 0.11);
+              const bSpd = Math.min(18, c.v * 0.16);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.8), -cosA * bSpd + vWx * 0.06, -sinA * bSpd + vWy * 0.06, rDust, 0xc8b28e, 8.2, 'dust', 0, { heat: 0.11, mass: 0.85, lifeSec: 8.2 });
               if (Math.random() < 0.22) fxSys.spawnDebris(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.85, (Math.random() - 0.5) * carW * 0.85, 'rubber', '#b8a484', carW * 0.36);
-            } else if ((ws === 'grass' || ws === 'dirt') && Math.random() < 0.30) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.38, (Math.random() - 0.5) * carW * 0.38, carW * 0.10, 0x7d6847, 0.38, 'smoke');
-            } else if (ws === 'asphalt' && (c.tireDirt?.[i] || 0) > 0.35 && c.v > 6 && Math.random() < 0.20) {
-              fxSys.emit(wx, wy, c.s, (Math.random() - 0.5) * carW * 0.28, (Math.random() - 0.5) * carW * 0.28, carW * 0.08, 0x9b8669, 0.30, 'smoke');
+            } else if (ws === 'grass') {
+              // Carving through grass: faint low earthy soil mist + shredded ballistic turf/clod shards
+              const wearG = c.wheelGrassWear?.[i] || 0;
+              const slipG = Math.min(1, slipAng * 3);
+              const kick = 0.34 + 0.5 * Math.min(1, wearG) + 0.4 * slipG + (c.wheelSpin?.[i] ? 0.35 : 0) + (lockedW ? 0.25 : 0);
+              const torn = wearG >= 0.45;
+              const backSpd = Math.min(18, c.v * 0.16 + slipG * 4);
+              const pVx = -cosA * backSpd + vWx * 0.06;
+              const pVy = -sinA * backSpd + vWy * 0.06;
+              const rDust = Math.max(0.08, carW * (torn ? 0.09 : 0.075));
+              const lifeG = 1.5 + slipG * 1.0;
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.42, rDust * 3.2), pVx, pVy, rDust, torn ? 0x4a3826 : 0x6b5a42, lifeG, 'dust', 0, { heat: 0.0, mass: 0.32, vyMps: 0.04, rCapMul: 3.5, lifeSec: lifeG });
+              if (Math.random() < Math.min(0.98, kick * 1.25)) {
+                const nTuft = kick > 0.75 ? 6 : kick > 0.45 ? 4 : 2;
+                const tAng = i < 2 ? ang + steerRad : ang;
+                const wheelR = R.carKind === 'kart'
+                  ? (i < 2 ? R.L * 0.088 : R.L * 0.098)
+                  : (i < 2 ? R.L * 0.072 : R.L * 0.076);
+                fxSys.spawnGrassRoost(wx, wy, c.s, tAng, wheelR, vWx, vWy, c.v, slipG, spinningW, torn, nTuft);
+              }
+            } else if (ws === 'dirt') {
+              const rDust = Math.max(0.10, carW * 0.10);
+              const bSpd = Math.min(18, c.v * 0.15);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.24, rDust * 1.9), -cosA * bSpd + vWx * 0.06, -sinA * bSpd + vWy * 0.06, rDust, 0x826c4c, 7.8, 'dust', 0, { heat: 0.11, mass: 0.82, lifeSec: 7.8 });
+            } else if (ws === 'asphalt' && td > 0.35 && c.v > 6) {
+              const dk = c.tireDirtKind?.[i];
+              const shedCol = dk === 'dark_mud' ? 0x4a3826 : dk === 'grass_clippings' ? 0x6b5a42 : dk === 'gravel' ? 0xb8a484 : 0x9b8669;
+              const rDust = Math.max(0.08, carW * 0.08);
+              const bSpd = Math.min(14, c.v * 0.10);
+              fxSys.emitTrail(p0x, p0y, wx, wy, c.s, Math.max(0.32, rDust * 2.6), -cosA * bSpd + vWx * 0.08, -sinA * bSpd + vWy * 0.08, rDust, shedCol, 6.0, 'dust', 0, { heat: 0.09, mass: 0.60, lifeSec: 6.0 });
             }
           }
         } else {
-          for (let i = 0; i < 4; i++) entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+          for (let i = 0; i < 4; i++) {
+            entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
+            entry.wheelSmokeAcc[i] = 0;
+            entry.prevWheelXY[i] = null;
+            entry.prevRutSD[i] = null;
+            fxSys.addWheelRibbon(c.id + '_' + i, null);
+          }
         }
         if (entry.wheels && c.cornerDmg) {
           let cosA = 0, sinA = 0, trigInit = false;
@@ -1014,20 +1314,43 @@ export function makeView(cv) {
             if (!entry.updateRig || c.cornerDmg[wi]?.tethered === false) {
               entry.wheels[wi].visible = !det;
             }
-            if (det && c.v > 3 && chance(45)) {
+            const cdW = c.cornerDmg[wi];
+            const scrapeW = (c.cornerScrape?.[wi] || 0) > 0.1 || cdW?.collapsed || det;
+            if (scrapeW && c.v > 2.5 && !c.out) {
+              // Continuous rooster tail: sparks thrown rearward from the scraping corner
               if (!trigInit) { cosA = Math.cos(ang); sinA = Math.sin(ang); trigInit = true; }
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
               const ly = (wi % 2 === 0 ? 1 : -1) * carW * 0.36;
               const sx = wq.x + cosA * lx - sinA * ly;
               const sy = wq.y + sinA * lx + cosA * ly;
-              fxSys.emit(sx, sy, c.s, (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8, carW * 0.08, 0xffe066, 0.24, 'spark');
+              const vm = Math.max(1, Math.hypot(c.vx || 0, c.vy || 0));
+              const nTail = 1 + Math.floor(Math.min(3, c.v / 25)) + (chance(60) ? 1 : 0);
+              for (let k = 0; k < nTail; k++) {
+                const back = (0.35 + Math.random() * 0.5) * Math.min(vm, 60);
+                fxSys.emit(sx, sy, c.s,
+                  -(c.vx || 0) / vm * back + (Math.random() - 0.5) * u * 1.4,
+                  -(c.vy || 0) / vm * back + (Math.random() - 0.5) * u * 1.4,
+                  carW * 0.07, Math.random() < 0.5 ? 0xfff3b0 : 0xff9e2c, 0.26, 'spark');
+              }
             }
           }
         }
+        const prevC = entry.prevCarXY;
+        const c0x = prevC ? prevC.x : wq.x, c0y = prevC ? prevC.y : wq.y;
         if (c.fire > 0) {
-          if (chance(38)) fxSys.emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.8, (Math.random() - 0.5) * u * 0.8, carW * (0.25 + c.fire * 0.35), 0x262930, 0.72, 'smoke');
-          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, (Math.random() - 0.5) * u * 0.7, (Math.random() - 0.5) * u * 0.7, carW * (0.22 + c.fire * 0.3), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire');
+          const cvx = (c.vx || 0) * 0.14, cvy = (c.vy || 0) * 0.14;
+          const rSm = carW * (0.16 + c.fire * 0.18);
+          const lifeSm = 10.0 + Math.min(4.0, c.fire * 3.5);
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.24, rSm * 1.4), cvx, cvy, rSm, 0x20232a, lifeSm, 'wreck', Math.min(1, c.fire * 2.2), { heat: 1.20, mass: 1.15, lifeSec: lifeSm });
+          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, (c.vx || 0) * 0.08, (c.vy || 0) * 0.08, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
+        } else if (!c.out && c.pitT <= 0 && (c.damage || 0) > 0.65 && c.v > 4) {
+          // Heavily damaged engine/radiator smoke trail
+          const cvx = (c.vx || 0) * 0.12, cvy = (c.vy || 0) * 0.12;
+          const rEng = carW * 0.12;
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 10.5, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 10.5 });
         }
+        if (!prevC) entry.prevCarXY = { x: wq.x, y: wq.y };
+        else { prevC.x = wq.x; prevC.y = wq.y; }
       }
 
       // Safety car (remains visible while physically driving back into pit lane)
@@ -1079,10 +1402,42 @@ export function makeView(cv) {
           for (const fw of scFrontWheels) fw.rotation.y = scSteer;
         }
         if (scBrakeLights) scBrakeLights.visible = !!(sc && sc.braking);
-        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (R.sc > 0 && !sc?.pitting && (Math.floor(fxT * 8) % 2)) ? 3.5 : 0.25;
+        if (scBeacon && scBeacon.material) scBeacon.material.emissiveIntensity = (R.sc > 0 && !sc?.pitting && !sc?.standby && (Math.floor(fxT * 8) % 2)) ? 3.5 : 0.25;
       } else {
         if (scMesh) scMesh.visible = false;
         if (scShadow) scShadow.visible = false;
+      }
+
+      // Kart series trackside marshal posts and marshals (flag waving, jogging out, pushing the kart clear)
+      const mPosts = R.marshalPosts || [];
+      if (mPosts.length) {
+        while (marshalPostMeshes.length < mPosts.length) {
+          const pb = buildMarshalPostMesh(scale);
+          scene.add(pb.group);
+          marshalPostMeshes.push(pb);
+        }
+        let mi = 0;
+        for (let pi = 0; pi < mPosts.length; pi++) {
+          const post = mPosts[pi], pm = marshalPostMeshes[pi];
+          const pw = toWorldInto(post.x, post.y, post.s, post.d, _wOut);
+          pm.group.position.set(pw.x, pw.y, pw.z);
+          pm.group.rotation.set(0, -post.a, 0);
+          pm.group.visible = !useDotAssist;
+          pm.update(post.flag);
+          for (const m of post.marshals) {
+            if (marshalMeshes.length <= mi) {
+              const mb = buildMarshalMesh(scale);
+              scene.add(mb.group);
+              marshalMeshes.push(mb);
+            }
+            const mm = marshalMeshes[mi++];
+            const mw = toWorldInto(m.x, m.y, m.s, m.d, _wOut);
+            mm.group.position.set(mw.x, mw.y, mw.z);
+            mm.group.rotation.set(0, -m.theta, 0);
+            mm.group.visible = !useDotAssist;
+            mm.update(m, fxT);
+          }
+        }
       }
 
       // Recovery trucks (physically simulated, with steered wheels, workers & dynamic catenary tow cable)
@@ -1124,12 +1479,12 @@ export function makeView(cv) {
           const eA = elevAt(tr.s + R.L * 0.5), eB = elevAt(tr.s - R.L * 0.5);
           const trPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (tr.pitch || 0);
           const trRoll = G.pitSide * bankAt(tr.s) - (tr.roll || 0);
-          if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) fxSys.emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'smoke');
+          if (tr.state === 'work' && (tr.crewProg || 0) < 0.5 && Math.random() < 0.35) fxSys.emit(tq.x, tq.y, tr.s, (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6, carW * 0.16, 0xf5faff, 0.32, 'tire');
           tm.mesh.position.set(tw.x, tw.y + 0.008, tw.z);
           tm.mesh.rotation.set(trRoll, -tq.a, trPitch);
           tm.mesh.visible = !useDotAssist;
           if (tm.updateTruck) tm.updateTruck(tr, fxT);
-          if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * 10) % 2) ? 3.5 : 0.4;
+          if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * (tr.counterFlow ? 14 : 10)) % 2) ? 3.5 : 0.4;
 
           // Dynamic world-space tow cable (sags when slack, pulls straight under tension)
           const showCable = !useDotAssist && !!(tr.hooked || tr.state === 'tow');
@@ -1208,13 +1563,14 @@ export function makeView(cv) {
       if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
     }
 
+    lastRaceRef = R || null;
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
-      trackObj.update(fxT, _trackUpd);
+      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null);
     }
-    syncVehicles(R, kind, carL, useDotAssist, dt);
     fxSys.update(R, dt);
 
     if (trackObj && trackObj.setOccluderView) {
@@ -1238,21 +1594,47 @@ export function makeView(cv) {
     setTrack,
     layout,
     draw,
-    resetFx: fxSys.reset,
+    resetFx(targetR = null, force = false) {
+      const r = targetR || lastRaceRef;
+      if (r) resetSurfaceDeform(r, force);
+      for (const entry of carMeshes.values()) {
+        if (entry.prevRutSD) entry.prevRutSD.fill(null);
+      }
+      fxSys.reset();
+    },
     onEvents: fxSys.onEvents,
     setFollow,
     setTarget,
     cutTo,
     setFocusGroup,
     zoomBy,
+    setPitch,
+    setPitchDeg,
+    resetPitch,
+    setYaw,
+    setYawDeg,
+    resetAngle,
     resetCam,
     setCamMode: mode => {
-      const next = mode === 'ground' ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      const next = (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
       if (next === camMode) return;
       camMode = next;
+      if (next === 'ground') orbitInit = false;
       layout();
     },
-    getCam: () => ({ ...cam, mode: camMode, maxZoom: maxZoom() }),
+    getCam: () => ({
+      ...cam,
+      mode: camMode,
+      maxZoom: maxZoom(),
+      pitch: camPitch,
+      targetPitch,
+      pitchDeg: (camPitch * 180) / Math.PI,
+      targetPitchDeg: (targetPitch * 180) / Math.PI,
+      yaw: camYaw,
+      targetYaw,
+      yawDeg: (camYaw * 180) / Math.PI,
+      targetYawDeg: (targetYaw * 180) / Math.PI,
+    }),
     getListener: () => listenerPose,
     setAcousticOverlay: on => { showAcousticOverlay = !!on; },
     setAudioDebug: dbg => { audioDbg = dbg; },

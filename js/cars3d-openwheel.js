@@ -34,12 +34,80 @@ export function attachCrumpledStub(partGroup, kind, slotName, L, W, mats) {
   partGroup.userData.crumpledStub = stub;
 }
 
+// Permanent low-poly denting: pushes vertices near each recorded impact inward along the impulse normal.
+// Applied once per new dent (dentVer); restored when the part is repaired.
+function forEachDentMesh(node, fn) {
+  if (!node) return;
+  const ud = node.userData || {};
+  if (ud.numDecal || ud.rainLight || (node.name && String(node.name).startsWith('stub:'))) return;
+  if (node.geometry?.attributes?.position) fn(node);
+  const kids = node.children || [];
+  for (let i = 0; i < kids.length; i++) forEachDentMesh(kids[i], fn);
+}
+
+export function applySlotMeshDents(anchor, dmg, L, W) {
+  if (!anchor) return;
+  const ud = anchor.userData || (anchor.userData = {});
+  const ver = dmg?.dentVer || 0;
+  const applied = ud.appliedDentVer || 0;
+  if (ver === applied) return;
+  if (ver === 0 || ver < applied) {
+    forEachDentMesh(anchor, mesh => {
+      const geo = mesh.geometry;
+      const orig = geo.userData?.origPos;
+      if (!orig) return;
+      geo.attributes.position.array.set(orig);
+      geo.attributes.position.needsUpdate = true;
+      geo.computeVertexNormals?.();
+      geo.userData.dentCount = 0;
+    });
+    ud.appliedDentVer = 0;
+    if (ver === 0) return;
+  }
+  const dents = dmg.dents || [];
+  forEachDentMesh(anchor, mesh => {
+    let geo = mesh.geometry;
+    if (geo.userData?.shared) {
+      geo = mesh.geometry = geo.clone();
+      geo.userData = { ...(geo.userData || {}), shared: false };
+    }
+    const pos = geo.attributes.position;
+    if (!geo.userData) geo.userData = {};
+    if (!geo.userData.origPos) geo.userData.origPos = new Float32Array(pos.array);
+    const arr = pos.array;
+    const startIdx = Math.min(geo.userData.dentCount || 0, dents.length);
+    for (let di = startIdx; di < dents.length; di++) {
+      const d = dents[di];
+      const hx = d.lxNorm * L * 0.5, hy = L * 0.07, hz = d.lyNorm * W * 0.5;
+      const r = Math.max(L * 0.14, d.radius * L * 0.5);
+      const depth = L * 0.048 * d.strength;
+      let ix = d.nlx, iy = -0.18, iz = d.nly;
+      const il = Math.hypot(ix, iy, iz) || 1;
+      ix /= il; iy /= il; iz /= il;
+      for (let v = 0; v < arr.length; v += 3) {
+        const vx = arr[v], vy = arr[v + 1], vz = arr[v + 2];
+        const dist = Math.hypot(vx - hx, vy - hy, vz - hz);
+        if (dist >= r) continue;
+        const f = (1 - dist / r) * (1 - dist / r);
+        const noise = 1 + 0.35 * Math.sin(vx * 73.1 + vy * 131.7 + vz * 97.3 + d.seed);
+        const k = depth * f * noise;
+        arr[v] = vx + ix * k; arr[v + 1] = vy + iy * k; arr[v + 2] = vz + iz * k;
+      }
+    }
+    geo.userData.dentCount = dents.length;
+    pos.needsUpdate = true;
+    geo.computeVertexNormals?.();
+  });
+  ud.appliedDentVer = ver;
+}
+
 export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
   if (!slots) return;
   for (const [slotName, anchor] of Object.entries(slots)) {
     if (slotName === 'wheels' || slotName === 'suspension') continue;
     const dmg = slotDmg?.[slotName];
     const partGroup = anchor.children[0];
+    applySlotMeshDents(partGroup, dmg, L, W);
     if (!dmg) {
       anchor.visible = true;
       anchor.position.set(0, 0, 0);
@@ -59,6 +127,8 @@ export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
     }
     anchor.visible = true;
     const D = Math.max(0, Math.min(1, dmg.D ?? 0));
+    // Stage 1 reads clearly crooked; Stage 2 is badly mangled
+    const Dv = D >= 0.6 ? Math.min(1, D * 1.35) : (D >= 0.18 ? Math.max(D, 0.32) : D);
     const sign = dmg.biasSign || 1;
     const spec = getPartSpec(kind, slotName);
     if (D <= 0) {
@@ -66,8 +136,8 @@ export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
       anchor.rotation.set(0, 0, 0);
     } else {
       const df = spec?.deform || { dx: -0.012, dy: -0.008, dz: 0.012, rx: 0.14, ry: 0.10, rz: -0.14 };
-      anchor.position.set(df.dx * D * L, df.dy * D * L, df.dz * D * W * sign);
-      anchor.rotation.set(df.rx * D * sign, df.ry * D * sign, df.rz * D);
+      anchor.position.set(df.dx * Dv * L, df.dy * Dv * L, df.dz * Dv * W * sign);
+      anchor.rotation.set(df.rx * Dv * sign, df.ry * Dv * sign, df.rz * Dv);
     }
     if (partGroup?.userData?.crumpledStub) {
       const heavy = D >= 0.5;
@@ -76,6 +146,31 @@ export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
         for (const ch of partGroup.userData.intactChildren) ch.visible = !heavy;
       }
     }
+  }
+}
+
+// Stage 1 (bent): crooked camber/toe. Stage 2 (broken): collapsed wheel, extreme camber.
+export function applyCornerStageVisual(wa, cd, i) {
+  const side = (i % 2 === 0) ? 1 : -1;
+  const g = wa.uprightGroup;
+  const ud = g.userData || (g.userData = {});
+  if (!cd || !((cd.stage || 0) >= 1 || (cd.D || 0) >= 0.18)) {
+    if (ud.stageBase) {
+      const b = ud.stageBase;
+      g.rotation.x = b.rx; g.rotation.y = b.ry; g.position.y = b.py; g.position.z = b.pz;
+      ud.stageBase = null;
+    }
+    return;
+  }
+  if (!ud.stageBase) ud.stageBase = { rx: g.rotation.x, ry: g.rotation.y, py: g.position.y, pz: g.position.z };
+  if ((cd.stage || 0) >= 2 || cd.collapsed) {
+    g.position.y = wa.r * 0.32;
+    g.position.z = -side * wa.r * 0.18;
+    g.rotation.x = side * (cd.camber || 0.44);
+    if (i >= 2) g.rotation.y = (cd.toe || 0.15) * 2.4;
+  } else {
+    g.rotation.x = side * Math.max(0.08, Math.min(0.25, cd.camber || (cd.D || 0) * 0.3));
+    if (i >= 2) g.rotation.y = cd.toe || 0;
   }
 }
 
@@ -931,10 +1026,16 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
         if (tether) tether.visible = false;
 
         if (!det) {
-          const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
-          let omega = v / rMeters;
-          if (wheelLock && wheelLock[i]) omega = 0;
-          else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+          const physOm = state?.wheelOmega && Number.isFinite(state.wheelOmega[i]) ? state.wheelOmega[i] : null;
+          let omega;
+          if (physOm !== null) {
+            omega = physOm;
+          } else {
+            const rMeters = Math.max(0.1, carLMeters * (wa.r / L));
+            omega = v / rMeters;
+            if (wheelLock && wheelLock[i]) omega = 0;
+            else if (wheelSpin && wheelSpin[i]) omega = omega * 1.45 + 8;
+          }
           wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
           wa.spinGroup.rotation.z = wa.spinAngle;
         }
@@ -943,11 +1044,29 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
         const rawComp = comp ? comp[i] || 0 : 0;
         const dy = Math.max(-wa.r * 0.22, Math.min(wa.r * 0.28, (rawComp - 0.012) * scale * 2.2));
         wa.uprightGroup.position.y = dy;
+        // Stage 1: crooked camber/toe. Stage 2: collapsed, locked wheel with snapped upper arms.
+        const cdI = cornerDmg ? cornerDmg[i] : null;
+        const sideI = (i % 2 === 0) ? 1 : -1;
+        if (cdI && !det && ((cdI.stage || 0) >= 1 || (cdI.D || 0) >= 0.18)) {
+          const collapsedI = (cdI.stage || 0) >= 2 || cdI.collapsed;
+          if (collapsedI) {
+            wa.uprightGroup.position.y = wa.r * 0.32;
+            wa.uprightGroup.position.z = -sideI * wa.r * 0.18;
+            wa.uprightGroup.rotation.x = sideI * (cdI.camber || 0.44);
+            if (i >= 2) wa.uprightGroup.rotation.y = (cdI.toe || 0.15) * 2.4;
+          } else {
+            wa.uprightGroup.rotation.x = sideI * Math.max(0.08, Math.min(0.25, cdI.camber || (cdI.D || 0) * 0.3));
+            if (i >= 2) wa.uprightGroup.rotation.y = cdI.toe || 0;
+          }
+        } else if (i >= 2) {
+          wa.uprightGroup.rotation.y = 0;
+        }
       }
 
       // Articulate wishbones, pushrod & steering tie-rod to upright
       if (links) {
         const hideLinks = det;
+        const stage2 = !!(cornerDmg && cornerDmg[i] && ((cornerDmg[i].stage || 0) >= 2 || cornerDmg[i].collapsed));
         const c = links.cfg;
         const uy = wa.baseY + wa.uprightGroup.position.y;
         const steerLocal = c.isFront ? steerRad : 0;
@@ -968,6 +1087,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
         } else {
           aimStrut(links.topF, c.inTopF, links.outTop);
           aimStrut(links.topR, c.inTopR, links.outTop);
+          if (stage2) { links.topF.visible = false; links.topR.visible = false; } else { links.topF.visible = true; links.topR.visible = true; }
           aimStrut(links.botF, c.inBotF, links.outBot);
           aimStrut(links.botR, c.inBotR, links.outBot);
           aimStrut(links.push, c.inPush, links.outBot);

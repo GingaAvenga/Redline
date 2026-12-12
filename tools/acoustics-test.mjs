@@ -13,7 +13,9 @@ import {
   solveCarAcoustics,
 } from '../js/acoustics.js';
 import { computeBankMix, createAudioEngine } from '../js/audio.js';
-import { createEventSfx } from '../js/audio-sfx.js';
+import { createSoftLimiterCurve, createCrunchCurve, computeTireMix, computeGearboxWhine } from '../js/audio-dsp.js';
+import { createEventSfx, classifyImpact } from '../js/audio-sfx.js';
+import { resolveCarWallCollision } from '../js/collisions.js';
 
 const worlds = {};
 const t0 = performance.now();
@@ -354,6 +356,7 @@ for (const tier of TIERS) {
     createPanner() { return node(); }
     createBuffer(_ch, len, sr) { return { length: len, duration: len / sr, getChannelData: () => new Float32Array(len) }; }
     createBufferSource() { return node(); }
+    createWaveShaper() { return { curve: null, oversample: 'none', connect() {}, disconnect() {} }; }
     async decodeAudioData() { decodedCount++; return { duration: 0.2 }; }
   }
   globalThis.window = { AudioContext: MockAudioContext, location: { hash: '' } };
@@ -390,6 +393,132 @@ for (const tier of TIERS) {
     globalThis.window = prevWin;
     globalThis.__REDLINE_ENGINE_BANKS__ = prevBanks;
   }
+}
+
+// Soft limiter & crunch waveshaper curves
+{
+  const lim = createSoftLimiterCurve(1024);
+  assert.equal(lim.length, 1024);
+  for (let i = 0; i < lim.length; i++) {
+    assert.ok(lim[i] >= -1.0 && lim[i] <= 1.0, 'soft limiter curve must stay within [-1, 1]');
+  }
+  assert.ok(Math.abs(lim[512]) < 0.01, 'soft limiter curve passes 0 near 0');
+  const cr = createCrunchCurve(512, 4.5);
+  assert.equal(cr.length, 512);
+  assert.ok(cr[511] > 0.9 && cr[0] < -0.9, 'crunch curve saturates near full scale');
+}
+
+// Tire mix balance: minor slip -> subtle scrub & zero squeal; heavy slide/lockup -> capped squeal <= 0.11
+{
+  const idle = computeTireMix(0.1, 0, 0, false, false);
+  assert.equal(idle.scrubGain, 0);
+  assert.equal(idle.squealGain, 0);
+
+  const minor = computeTireMix(0.55, 0, 35, false, false);
+  assert.ok(minor.scrubGain > 0 && minor.scrubGain <= 0.05, `minor slip scrub (${minor.scrubGain}) must be subtle`);
+  assert.equal(minor.squealGain, 0, 'minor slip must not trigger high-pitched squeal');
+
+  const heavy = computeTireMix(1.15, 1, 65, false, false);
+  assert.ok(heavy.squealGain > 0.04 && heavy.squealGain <= 0.11, `heavy slide/lockup squeal (${heavy.squealGain}) must be capped <= 0.11`);
+  assert.ok(heavy.scrubGain <= 0.11, 'scrub gain capped <= 0.11');
+}
+
+// Gearbox whine: speed-proportional frequency, accel vs decel modulation, shift-cut dip, and shiftCount tracking
+{
+  const dt = createDrivetrain('gt3', 75);
+  const restWhine = computeGearboxWhine(dt, 0);
+  assert.equal(restWhine.gain, 0, 'no gearbox whine at rest');
+
+  dt.running = 1;
+  dt.gear = 2;
+  dt.load = 0.95;
+  const lowSpeed = computeGearboxWhine(dt, 20);
+  const highSpeed = computeGearboxWhine(dt, 60);
+  assert.ok(highSpeed.freqHz > lowSpeed.freqHz * 1.5, 'gearbox whine frequency must rise with vehicle output speed');
+  assert.ok(highSpeed.gain > 0 && highSpeed.gain <= 0.16, 'gearbox whine gain in range');
+
+  dt.load = 0.02;
+  const coast = computeGearboxWhine(dt, 60);
+  assert.ok(coast.gain > 0 && coast.gain < highSpeed.gain, 'off-throttle coasting produces distinct, quieter whine');
+  assert.ok(coast.freqHz < highSpeed.freqHz, 'coast flank pitch slightly lower than full load');
+
+  dt.load = 0.95;
+  dt.shiftCutT = 0.04;
+  const cut = computeGearboxWhine(dt, 60);
+  assert.ok(cut.gain < highSpeed.gain * 0.4, 'shift-cut must dip gearbox whine');
+
+  const dtShift = createDrivetrain('f4', 60);
+  for (let i = 0; i < 120; i++) {
+    stepDrivetrain(dtShift, { vLon: (i / 80) * 60, in: { thr: 1, brk: 0 } }, 0.05);
+  }
+  assert.ok(dtShift.shiftCount > 0 && dtShift.lastShiftDir === 1, 'upshift must increment shiftCount');
+}
+
+// Impact classification, material differentiation, waveshaper crunch, cooldown & pileup voice cap
+{
+  const lowCar = classifyImpact({ type: 'rub', relV: 2.0 }, worlds.monza);
+  assert.equal(lowCar.tier, 'low');
+  assert.equal(lowCar.material, 'car');
+
+  const medArmco = classifyImpact({ type: 'wall', material: 'armco', relV: 7.5, scrapeV: 12 }, worlds.monza);
+  assert.equal(medArmco.tier, 'medium');
+  assert.equal(medArmco.material, 'barrier_hard');
+
+  const highTire = classifyImpact({ type: 'wall', material: 'tire', relV: 20, imp: 0.9 }, worlds.spa);
+  assert.equal(highTire.tier, 'high');
+  assert.equal(highTire.material, 'barrier_soft');
+
+  const highCrash = classifyImpact({ type: 'contact', relV: 18, sev: 0.95 }, worlds.monza);
+  assert.equal(highCrash.tier, 'high');
+  assert.equal(highCrash.material, 'car');
+
+  // Verify waveshaper + delayed debris bursts + voice cap on pileup
+  let shapers = 0, panners = 0, bufs = 0;
+  const param = () => ({ value: 0, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = () => ({ connect() {}, disconnect() {}, gain: param(), frequency: param(), Q: param(), start() {}, stop() {}, setPosition() {} });
+  const mockCtx = {
+    state: 'running',
+    currentTime: 2.0,
+    createPanner: () => { panners++; return node(); },
+    createGain: () => node(),
+    createBiquadFilter: () => node(),
+    createOscillator: () => node(),
+    createBufferSource: () => { bufs++; return node(); },
+    createWaveShaper: () => { shapers++; return { curve: null, oversample: 'none', connect() {}, disconnect() {} }; },
+  };
+  const sfx = createEventSfx(() => ({
+    enabled: true,
+    ctx: mockCtx,
+    masterGain: node(),
+    impactsBus: node(),
+    noiseBuf: {},
+    revBuses: null,
+    world: worlds.monza,
+    mic: { x: 0, y: 0, z: 5, fx: 1, fy: 0, fz: 0, rx: 0, ry: 1, rz: 0, ux: 0, uy: 0, uz: 1 },
+  }));
+  const cars = Array.from({ length: 12 }, (_, id) => ({ id, x: id * 2, y: 0, z: 0 }));
+  // Trigger a 12-car pileup in one tick; maxVoicesPerTick=3 caps per-tick burst, MAX_ACTIVE_VOICES=8 caps total
+  const evs = cars.map(c => ({ type: 'contact', c, relV: 22, sev: 1.0, material: 'car' }));
+  sfx.onEvents(evs, { cars });
+  assert.equal(panners, 3, 'pileup tick capped to maxVoicesPerTick (3)');
+  assert.ok(shapers >= 3, 'high-speed car crashes must use WaveShaperNode crunch');
+  assert.ok(bufs >= 9, 'high-speed car crashes must spawn crunch + delayed debris bursts');
+
+  // Per-car cooldown blocks immediate duplicate rub on same car
+  mockCtx.currentTime = 2.02;
+  sfx.onEvents([{ type: 'rub', c: cars[0], relV: 1.5, material: 'car' }], { cars });
+  assert.equal(panners, 3, 'per-car cooldown blocks duplicate hit within 65ms');
+}
+
+// resolveCarWallCollision metadata
+{
+  const G = geo(TRACKS.monza);
+  const c = { x: G.cx[0] + G.nx[0] * (G.wallPos[0] + 1.5), y: G.cy[0] + G.ny[0] * (G.wallPos[0] + 1.5), theta: 0, vx: G.nx[0] * 12, vy: G.ny[0] * 12, omega: 0, s: 0, d: G.wallPos[0] + 1.5 };
+  const wRes = resolveCarWallCollision(c, 2.2, 0.95, 800, 1200, G, G.wall, false, { carKind: 'gt' });
+  assert.ok(wRes.hit, 'wall collision detected');
+  assert.equal(wRes.bKind, 'tire', 'road course outer barrier is tire');
+  assert.ok(wRes.relVn > 5, `wall relVn (${wRes.relVn}) must be positive normal speed`);
+  assert.ok(Number.isFinite(wRes.relVt), 'wall relVt must be finite');
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

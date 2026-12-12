@@ -18,13 +18,17 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       t: race.t,
       sc: race.sc || 0,
       scPhase: race.scPhase || '',
-      scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, str: race.scCar.in?.str || 0 } : null,
+      scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, standby: !!race.scCar.standby, str: race.scCar.in?.str || 0 } : null,
       trucks: (race.trucks || []).map(tr => ({
         id: tr.id, s: tr.s, d: tr.d, x: tr.x, y: tr.y, theta: tr.theta, pitch: tr.pitch || 0, roll: tr.roll || 0,
-        state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked, targetCarId: tr.targetCarId,
+        state: tr.state, crewProg: tr.crewProg || 0, hooked: !!tr.hooked, targetCarId: tr.targetCarId, counterFlow: !!tr.counterFlow,
         boomX: tr.boomX, boomY: tr.boomY, attachX: tr.attachX, attachY: tr.attachY,
         cableLen: tr.cableLen || 0, cableDist: tr.cableDist || 0, cableTension: tr.cableTension || 0,
         v: tr.v || 0, towLoad: tr.towLoad || 0, in: { str: tr.in?.str || 0, thr: tr.in?.thr || 0, brk: tr.in?.brk || 0 },
+      })),
+      marshalPosts: (race.marshalPosts || []).map(p => ({
+        id: p.id, s: p.s, d: p.d, x: p.x, y: p.y, a: p.a, flag: p.flag,
+        marshals: p.marshals.map(m => ({ id: m.id, x: m.x, y: m.y, s: m.s, d: m.d, theta: m.theta, state: m.state, flag: m.flag, stride: m.stride || 0 })),
       })),
       cars: race.cars.map(c => ({
         id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
@@ -116,7 +120,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         in: { str: s0.str + (s1.str - s0.str) * k },
       };
     }
-    return { ...R, t: tc, sc: f0.sc, scPhase: f0.scPhase, scCar, trucks: f0.trucks, cars };
+    return { ...R, t: tc, sc: f0.sc, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {

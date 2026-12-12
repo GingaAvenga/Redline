@@ -5,6 +5,10 @@ import { trackPoints } from './tracks.js';
 
 const HALF_WIDTH_M = { road: 7.5, street: 6.0, kart: 4.5, oval: 11.0 }; // real-meter half-widths
 const CORNER_REF = { road: 14, street: 14, kart: 9, oval: 4 };          // radius (in half-widths) taken flat out
+export const SURFACE_DEFORM_EXTRA_D = 30;
+export function surfaceDeformDMax(G) {
+  return (G && Number.isFinite(G.hw) ? G.hw : 7.5) + SURFACE_DEFORM_EXTRA_D;
+}
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const cache = {};
 
@@ -182,6 +186,186 @@ export function solveRacingLine(cx, cy, nx, ny, ds, hw, limOrLo, isOval, hiOpt =
   }
   for (let i = 0; i < N; i++) d[i] = d[i] < loAt(i) ? loAt(i) : d[i] > hiAt(i) ? hiAt(i) : d[i];
   return d;
+}
+
+// Multi-scale Gaussian coordinate descent directly on lap time sum(ds_r / v) using kerb-inclusive bounds.
+function refineMinTimeLine(cx, cy, nx, ny, hw, R0, d, kerbL, kerbR, type) {
+  const N = cx.length;
+  const lo = new Float64Array(N), hi = new Float64Array(N);
+  const baseLim = type === 'street' ? hw * 0.86 : hw * 0.90;
+  const kerbLim = type === 'kart' ? hw + 0.40 : type === 'street' ? hw * 0.92 : hw + 0.25;
+  for (let i = 0; i < N; i++) {
+    lo[i] = kerbL[i] > 0 ? -kerbLim : -baseLim;
+    hi[i] = kerbR[i] > 0 ? kerbLim : baseLim;
+  }
+  const rx = new Float64Array(N), ry = new Float64Array(N), segL = new Float64Array(N);
+  const kap = new Float64Array(N), v0 = new Float64Array(N), v = new Float64Array(N);
+  const baseRx = new Float64Array(N), baseRy = new Float64Array(N), baseSegL = new Float64Array(N);
+  const baseKap = new Float64Array(N), baseV0 = new Float64Array(N);
+  const kw = [1, 4, 10, 14, 10, 4, 1];
+  const Bd = 0.06 / hw, Ad = Bd * 0.5;
+  const twoBd = 2 * Bd, twoAd = 2 * Ad;
+
+  const solveVAndTime = (segArr, v0Arr) => {
+    v.set(v0Arr);
+    // Back pass 1
+    {
+      let vn = v[0];
+      for (let i = N - 1; i >= 0; i--) {
+        const nv = Math.sqrt(vn * vn + twoBd * segArr[i]);
+        if (nv < v[i]) v[i] = nv;
+        vn = v[i];
+      }
+      // Back pass 2 (early exit once wrap-around stops lowering v)
+      vn = v[0];
+      for (let i = N - 1; i >= 0; i--) {
+        const nv = Math.sqrt(vn * vn + twoBd * segArr[i]);
+        if (nv < v[i]) { v[i] = nv; vn = nv; } else break;
+      }
+    }
+    // Forward pass 1
+    {
+      let vp = v[N - 1];
+      for (let i = 0; i < N; i++) {
+        const p = i === 0 ? N - 1 : i - 1;
+        const nv = Math.sqrt(vp * vp + twoAd * segArr[p]);
+        if (nv < v[i]) v[i] = nv;
+        vp = v[i];
+      }
+      // Forward pass 2 (early exit)
+      vp = v[N - 1];
+      for (let i = 0; i < N; i++) {
+        const p = i === 0 ? N - 1 : i - 1;
+        const nv = Math.sqrt(vp * vp + twoAd * segArr[p]);
+        if (nv < v[i]) { v[i] = nv; vp = nv; } else break;
+      }
+    }
+    // Final back pass 1 + 2
+    {
+      let vn = v[0];
+      for (let i = N - 1; i >= 0; i--) {
+        const nv = Math.sqrt(vn * vn + twoBd * segArr[i]);
+        if (nv < v[i]) v[i] = nv;
+        vn = v[i];
+      }
+      vn = v[0];
+      for (let i = N - 1; i >= 0; i--) {
+        const nv = Math.sqrt(vn * vn + twoBd * segArr[i]);
+        if (nv < v[i]) { v[i] = nv; vn = nv; } else break;
+      }
+    }
+    let T = 0;
+    for (let i = 0; i < N; i++) {
+      const vi = v[i];
+      T += segArr[i] / (vi > 0.05 ? vi : 0.05);
+    }
+    return T;
+  };
+
+  // Initial full evaluation into base arrays
+  for (let i = 0; i < N; i++) { baseRx[i] = cx[i] + d[i] * nx[i]; baseRy[i] = cy[i] + d[i] * ny[i]; }
+  pathCurvature(baseRx, baseRy, null, baseKap);
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    baseSegL[i] = Math.hypot(baseRx[j] - baseRx[i], baseRy[j] - baseRy[i]);
+    let k = 0;
+    for (let m = -3; m <= 3; m++) k += baseKap[(i + m + N) % N] * kw[m + 3];
+    const ks = k / 44;
+    baseV0[i] = Math.min(1, Math.sqrt(1 / (Math.max(1e-9, ks) * R0)));
+  }
+  rx.set(baseRx); ry.set(baseRy); segL.set(baseSegL); kap.set(baseKap); v0.set(baseV0);
+  let curT = solveVAndTime(baseSegL, baseV0);
+
+  // Incremental window evaluation: only recompute rx, ry, segL, kap, v0 in [c - rad - 4, c + rad + 4]
+  const updateWindow = (c, rad, arr, oRx, oRy, oSeg, oKap, oV0) => {
+    for (let j = -rad; j <= rad; j++) {
+      const i = (c + j + N) % N;
+      oRx[i] = cx[i] + arr[i] * nx[i];
+      oRy[i] = cy[i] + arr[i] * ny[i];
+    }
+    for (let j = -rad - 1; j <= rad; j++) {
+      const i = (c + j + N) % N;
+      const nxt = i + 1 === N ? 0 : i + 1;
+      oSeg[i] = Math.hypot(oRx[nxt] - oRx[i], oRy[nxt] - oRy[i]);
+    }
+    for (let j = -rad - 1; j <= rad + 1; j++) {
+      const i = (c + j + N) % N;
+      const im = i === 0 ? N - 1 : i - 1;
+      const ip = i + 1 === N ? 0 : i + 1;
+      const dxA = oRx[ip] - oRx[i], dyA = oRy[ip] - oRy[i];
+      const dxB = oRx[i] - oRx[im], dyB = oRy[i] - oRy[im];
+      const dsLoc = 0.5 * (Math.hypot(dxA, dyA) + Math.hypot(dxB, dyB));
+      oKap[i] = Math.abs(wrapA(Math.atan2(dyA, dxA) - Math.atan2(dyB, dxB)) / Math.max(0.5, dsLoc));
+    }
+    for (let j = -rad - 4; j <= rad + 4; j++) {
+      const i = (c + j + N) % N;
+      let k = 0;
+      for (let m = -3; m <= 3; m++) k += oKap[(i + m + N) % N] * kw[m + 3];
+      const ks = k / 44;
+      oV0[i] = Math.min(1, Math.sqrt(1 / (Math.max(1e-9, ks) * R0)));
+    }
+  };
+  const restoreWindow = (c, rad) => {
+    for (let j = -rad; j <= rad; j++) { const i = (c + j + N) % N; rx[i] = baseRx[i]; ry[i] = baseRy[i]; }
+    for (let j = -rad - 1; j <= rad; j++) { const i = (c + j + N) % N; segL[i] = baseSegL[i]; }
+    for (let j = -rad - 1; j <= rad + 1; j++) { const i = (c + j + N) % N; kap[i] = baseKap[i]; }
+    for (let j = -rad - 4; j <= rad + 4; j++) { const i = (c + j + N) % N; v0[i] = baseV0[i]; }
+  };
+
+  const cand = new Float64Array(N);
+  cand.set(d);
+  const scales = [
+    { rad: 14, step: 1.2, stride: 6, passes: 3 },
+    { rad: 9, step: 0.8, stride: 4, passes: 3 },
+    { rad: 6, step: 0.45, stride: 3, passes: 3 },
+    { rad: 4, step: 0.25, stride: 2, passes: 2 },
+  ];
+  for (const sc of scales) {
+    const sig = sc.rad * 0.5, kern = new Float64Array(2 * sc.rad + 1);
+    for (let j = -sc.rad; j <= sc.rad; j++) kern[j + sc.rad] = Math.exp(-0.5 * (j / sig) ** 2);
+    for (let pass = 0; pass < sc.passes; pass++) {
+      for (let c = 0; c < N; c += sc.stride) {
+        let bestDir = 0, bestT = curT;
+        for (let dir = -1; dir <= 1; dir += 2) {
+          let moved = false;
+          for (let j = -sc.rad; j <= sc.rad; j++) {
+            const k = (c + j + N) % N;
+            const nv = Math.max(lo[k], Math.min(hi[k], d[k] + dir * sc.step * kern[j + sc.rad]));
+            if (Math.abs(nv - d[k]) > 1e-4) moved = true;
+            cand[k] = nv;
+          }
+          if (!moved) {
+            for (let j = -sc.rad; j <= sc.rad; j++) { const k = (c + j + N) % N; cand[k] = d[k]; }
+            continue;
+          }
+          updateWindow(c, sc.rad, cand, rx, ry, segL, kap, v0);
+          const tCand = solveVAndTime(segL, v0);
+          if (tCand < bestT - 1e-4) { bestT = tCand; bestDir = dir; }
+          restoreWindow(c, sc.rad);
+          for (let j = -sc.rad; j <= sc.rad; j++) { const k = (c + j + N) % N; cand[k] = d[k]; }
+        }
+        if (bestDir !== 0) {
+          for (let j = -sc.rad; j <= sc.rad; j++) {
+            const k = (c + j + N) % N;
+            const nv = Math.max(lo[k], Math.min(hi[k], d[k] + bestDir * sc.step * kern[j + sc.rad]));
+            d[k] = nv;
+            cand[k] = nv;
+          }
+          updateWindow(c, sc.rad, d, baseRx, baseRy, baseSegL, baseKap, baseV0);
+          restoreWindow(c, sc.rad);
+          curT = bestT;
+        }
+      }
+    }
+  }
+  // Light smoothing passes to eliminate fine-scale straight-line ripples and sharp lateral steps
+  for (let p = 0; p < 2; p++) {
+    cand.set(d);
+    for (let i = 0; i < N; i++) {
+      const sm = 0.2 * cand[(i - 1 + N) % N] + 0.6 * cand[i] + 0.2 * cand[(i + 1) % N];
+      d[i] = Math.max(lo[i], Math.min(hi[i], sm));
+    }
+  }
 }
 
 export function geo(t) {
@@ -531,6 +715,27 @@ export function geo(t) {
   };
   computeEndTaper(kerbL, kerbEndL);
   computeEndTaper(kerbR, kerbEndR);
+
+  if (t.type !== 'oval') {
+    refineMinTimeLine(cx, cy, nx, ny, hw, R0, line, kerbL, kerbR, t.type);
+    for (let i = 0; i < N; i++) {
+      rx[i] = cx[i] + line[i] * nx[i];
+      ry[i] = cy[i] + line[i] * ny[i];
+      lineD1[i] = (line[(i + 1) % N] - line[(i - 1 + N) % N]) / (2 * ds);
+    }
+    pathCurvature(rx, ry, signedKap, kap);
+    for (let i = 0; i < N; i++) {
+      let k = 0, sk = 0;
+      for (let j = -3; j <= 3; j++) {
+        const idxJ = (i + j + N) % N, w = kw[j + 3];
+        k += kap[idxJ] * w;
+        sk += signedKap[idxJ] * w;
+      }
+      ks[i] = k / 44;
+      signedK[i] = sk / 44;
+    }
+    profile(R0);
+  }
 
   // cornerShare: the fraction of lap time weighted toward corner speed (the rest toward straight speed)
   return cache[t.id] = { id: t.id, type: t.type, N, ds, L, hw, cx, cy, ang, nx, ny, rx, ry, line, lineD1, v, cn, ks, signedK, bank, cosBank, sinBank, gravelSide, kerbL, kerbR, kerbEndL, kerbEndR, pit, wallPos, wallNeg, wallFromOsm, T, cornerShare: Tc / T, pitSide, bounds: [x0, y0, x1, y1] };
