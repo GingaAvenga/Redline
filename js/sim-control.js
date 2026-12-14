@@ -123,9 +123,24 @@ export function pitLane(R, c, h, rng, ev) {
       const psStall = pose(G, stallS, G.pit.boxD ?? G.pit.laneD);
       const distToStall = Math.min(stallS - sRel, Math.hypot(psStall.x - c.x, psStall.y - c.y));
       const stopV = distToStall > 0.15 ? Math.sqrt(2 * 3.8 * Math.max(0, distToStall - 0.15)) : 0;
-      const baseV = Math.min(lineV, stopV);
+      const entryLen = Math.max(1, G.pit.limitStartS - G.pit.entryStartS);
+      const latShift = Math.abs((G.pit.fastD ?? G.pit.laneD) - G.pit.side * G.hw * 0.72);
+      const blendEff = Math.max(10, entryLen * 0.84);
+      const kChute = 0.5 * latShift * (Math.PI / blendEff) * (Math.PI / blendEff);
+      const kArr = R.kCenter || G.signedK;
+      const k0 = kArr ? Math.abs(kArr[c.segIdx] || 0) : 0;
+      const k1 = kArr ? Math.abs(kArr[idx(G, c.s + Math.min(distToLine, 18))] || 0) : 0;
+      const kTot = Math.max(k0, k1) + kChute;
+      const muEntry = Math.max(0.35, (1 - Math.min(0.4, (c.wear || 0) * 0.25)) * (1 - (c.latGripPen || 0)) * (c.puncture > 0 ? 0.52 : 1) * (c.offTrack ? 0.58 : 1));
+      const vLatMax = Math.sqrt(0.45 * (R.veh.mu0 || 1.5) * muEntry * 9.81 / Math.max(1e-4, kTot));
+      const baseV = Math.min(lineV, stopV, vLatMax);
       const tgtV = pitTrafficCap(R, c, sRel, baseV);
-      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, 0.9) : 0;
+      const absStr = Math.abs(c.in.str || 0);
+      const absBeta = Math.abs(c.beta || 0);
+      const maxEntryThr = absStr > 0.35 || absBeta > 0.12 ? 0.35 : 0.9;
+      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, maxEntryThr) : 0;
+      if (c.inCmd.thr > 0 && absBeta > 0.12) c.inCmd.thr *= clamp(1 - (absBeta - 0.12) * 3.0, 0.15, 1);
+      if (c.inCmd.thr > 0 && (c.rearSat || 0) > 0.85) c.inCmd.thr *= 0.35;
       c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2.5, 0, 0.95) : 0;
       if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
     } else if (c.pitState === 'lane') {
