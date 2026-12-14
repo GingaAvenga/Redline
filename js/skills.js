@@ -99,9 +99,9 @@ export const RULES = {
 };
 
 export const ARCHETYPES = {
-  'Late Braker': { skill: .05, braking: -.12, aggression: .14, composure: -.04 },
+  'Late Braker': { skill: .05, braking: .12,  aggression: .14, composure: -.04 },
   Smooth:        { skill: .08, braking: .1,   aggression: -.1, composure: .1 },
-  Aggressive:    { skill: 0,   braking: -.08, aggression: .18, composure: -.08 },
+  Aggressive:    { skill: 0,   braking: -.06, aggression: .18, composure: -.08 },
   Rookie:        { skill: -.14, braking: -.1, aggression: .04, composure: -.14 },
   Balanced:      { skill: 0,   braking: 0,    aggression: 0,   composure: 0 },
 };

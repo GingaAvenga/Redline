@@ -103,8 +103,8 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   for (let i = 0; i < G.N; i++) {
     R.lockLim[i] = 0.85 + 0.15 * Math.min(1, Math.abs(R.inMax[i]) / G.hw); // near full lock: tyres scrub, go in slower
   }
-  // Vehicle- and kerb-aware global minimum-curvature corridor (strict tires-on-asphalt discipline)
-  const baseLim = G.hw - W * 0.5 - 0.35;
+  // Vehicle-, barrier-, and kerb-aware racing corridor preserving G.line min-time apex & exit usage
+  const baseLim = G.hw - W * 0.5 - (R.street ? 0.18 : 0.14);
   const corrLo = new Float64Array(G.N);
   const corrHi = new Float64Array(G.N);
   const narrowKerb = R.carKind === 'kart' || G.hw < 5.5;
@@ -112,18 +112,42 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     const sPos = i * G.ds;
     const sRel = ((((sPos + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
     const inPitSpan = !!(G.pit && sRel >= G.pit.entryStartS - 10 && sRel <= G.pit.exitEndS + 10);
-    const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
-    const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.58 : 0.72);
-    const kerbAllow = narrowKerb ? (G.hw - W * 0.5 - 0.20) : (G.hw - W * 0.5 + (R.street ? 0.12 : 0.04));
+    const wPos = (G.wallPos?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.46 : 0.62);
+    const wNeg = (G.wallNeg?.[i] ?? R.wall) - W * 0.5 - (R.street ? 0.46 : 0.62);
+    const kerbApexAllow = narrowKerb ? (G.hw - W * 0.5 + 0.08) : (G.hw - W * 0.5 + (R.street ? 0.16 : 0.34));
     const pitCap = G.hw - W * 0.78;
     const hiBase = Math.min(baseLim, wPos, (inPitSpan && G.pitSide > 0) ? pitCap : Infinity);
     const loBase = Math.min(baseLim, wNeg, (inPitSpan && G.pitSide < 0) ? pitCap : Infinity);
-    corrHi[i] = (!R.oval && G.kerbR?.[i] === 1 && !(inPitSpan && G.pitSide > 0)) ? Math.min(kerbAllow, wPos) : hiBase;
-    corrLo[i] = -((!R.oval && G.kerbL?.[i] === 1 && !(inPitSpan && G.pitSide < 0)) ? Math.min(kerbAllow, wNeg) : loBase);
+    corrHi[i] = (!R.oval && G.kerbR?.[i] === 1 && !(inPitSpan && G.pitSide > 0))
+      ? Math.min(kerbApexAllow, wPos)
+      : hiBase;
+    corrLo[i] = -((!R.oval && G.kerbL?.[i] === 1 && !(inPitSpan && G.pitSide < 0))
+      ? Math.min(kerbApexAllow, wNeg)
+      : loBase);
   }
   R.corridorLo = corrLo;
   R.corridorHi = corrHi;
-  R.corridorLine = R.oval ? new Float64Array(G.line) : solveRacingLine(G.cx, G.cy, G.nx, G.ny, G.ds, G.hw, corrLo, false, corrHi);
+  if (R.oval) {
+    R.corridorLine = new Float64Array(G.line);
+  } else {
+    const qpLine = solveRacingLine(G.cx, G.cy, G.nx, G.ny, G.ds, G.hw, corrLo, false, corrHi);
+    if (!R.openWheel) {
+      const tmpLine = new Float64Array(G.N);
+      for (let i = 0; i < G.N; i++) {
+        const wApex = 0.36 * clamp((G.cn[i] - 0.30) / 0.45, 0, 1);
+        const minTimeD = clamp(G.line[i], corrLo[i], corrHi[i]);
+        qpLine[i] = clamp(qpLine[i] + (minTimeD - qpLine[i]) * wApex, corrLo[i], corrHi[i]);
+      }
+      for (let pass = 0; pass < 4; pass++) {
+        tmpLine.set(qpLine);
+        for (let i = 0; i < G.N; i++) {
+          const sm = 0.22 * tmpLine[(i - 1 + G.N) % G.N] + 0.56 * tmpLine[i] + 0.22 * tmpLine[(i + 1) % G.N];
+          qpLine[i] = clamp(sm, corrLo[i], corrHi[i]);
+        }
+      }
+    }
+    R.corridorLine = qpLine;
+  }
   R.corridorD1 = new Float64Array(G.N);
   R.corridorSignedK = new Float64Array(G.N);
   for (let i = 0; i < G.N; i++) {
@@ -297,7 +321,7 @@ export function step(R, dt, rng) {
 
 
 function sub(R, h, rng, ev) {
-  const G = R.G, lim = Math.min(G.hw - R.W * 0.72, G.hw - R.W * 0.5 - 0.35);
+  const G = R.G, lim = G.hw - R.W * 0.5 - (R.street ? 0.20 : 0.14);
   R.t += h;
   const act = R._act || (R._act = []);
   act.length = 0;
