@@ -15,8 +15,8 @@ const MODES = {
   push:     { pace: 1.03, wear: 1.7, risk: 1.9 },
 };
 const DURABILITY = { kart: .78, formula: .72, gp: .70, indy: .74, gt: 1.05, proto: .95, hyper: .95, stock: 1.35, truck: 1.40 };
-const SLIPSTREAM_CLASS = { kart: .09, gt: .17, truck: .20, formula: .22, stock: .24, proto: .24, hyper: .25, indy: .26, gp: .28 };
-const tireLoss = w => .06 * w + .75 * Math.max(0, w - .65) ** 2;
+const SLIPSTREAM_CLASS = { kart: .15, gt: .17, truck: .20, formula: .22, stock: .24, proto: .24, hyper: .25, indy: .26, gp: .28 };
+const tireLoss = w => .04 * w + .35 * Math.max(0, w - .68) ** 2;
 export const lapTime = (tier, track) => geo(track).T / (tier.vmax / 3.6);
 export const raceLaps = (tier, track) => Math.min(40, Math.max(3, Math.round(tier.dur * 3 / lapTime(tier, track))));
 
@@ -216,8 +216,8 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
   for (const c of R.cars) {
     c.adaptV = new Float32Array(ADAPT_BINS).fill(1.0);
     c.adaptD = new Float32Array(ADAPT_BINS).fill(0.0);
-    c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (0.014 + c.st.noise * 0.4);
-    const day = rng(); if (day < .1) c.form *= .982; else if (day > .93) c.form *= 1.015; // off weekends and hero weekends
+    c.fuel = R.stint * c.st.fuel; c.energy = c.st.ers; c.p2p = feat.p2p && !R.oval ? c.st.p2p : 0; c.form = 1 + gauss(rng) * (0.004 + c.st.noise * 0.15);
+    const day = rng(); if (day < .1) c.form *= .994; else if (day > .93) c.form *= 1.006; // off weekends and hero weekends
     // Persistent caution habits: following distance, sightline side and weave amplitude/rhythm
     const agg = c.drv?.aggression ?? 0.55;
     c.scGapPref = clamp(0.92 + (1 - agg) * 0.28 + (rng() - 0.5) * 0.24, 0.85, 1.35);
@@ -544,20 +544,20 @@ function paceAndBoosts(R, c, act, h) {
     const o = scanCars[si];
     if (o === c || !onTrack(o)) continue;
     const g = gapOf(R, o, c);
-    if (g <= 0 || g > R.L + 22.5) continue;
+    if (g <= 0 || g > R.L + 38.5) continue;
     const latAbs = Math.abs(o.d - c.d);
     // dirty air: following closely through corners costs downforce and tire grip
     if (g < R.L * 4 && cn > 0.15 && latAbs < R.W * 1.5) {
-      const dfLoss = clamp(R.dirty * 4.5 * (1 - g / (R.L * 4)), 0, 0.30);
-      const muLoss = clamp(R.dirty * 0.65 * (1 - g / (R.L * 4)), 0, 0.06);
+      const dfLoss = clamp(R.dirty * 2.4 * (1 - g / (R.L * 4)), 0, 0.15);
+      const muLoss = clamp(R.dirty * 0.35 * (1 - g / (R.L * 4)), 0, 0.03);
       dirtyDf = Math.min(dirtyDf, 1 - dfLoss);
       dirtyMu = Math.min(dirtyMu, 1 - muLoss);
     }
-    // slipstream wake cone: 2m-22m bumper-to-bumper behind a lead car, within ~1.4 car widths laterally
+    // slipstream wake cone: 2m-38m bumper-to-bumper behind a lead car, within ~1.4 car widths laterally
     const distBehind = g - R.L;
-    if (distBehind > 0.2 && distBehind < 22.0 && latAbs < wakeLatMax) {
+    if (distBehind > 0.2 && distBehind < 38.0 && latAbs < wakeLatMax) {
       const lonW = distBehind >= 2.0
-        ? Math.pow(clamp((22.0 - distBehind) / 20.0, 0, 1), 1.15)
+        ? Math.pow(clamp((38.0 - distBehind) / 36.0, 0, 1), 1.15)
         : (0.75 + 0.25 * clamp(distBehind / 2.0, 0, 1));
       const latU = latAbs / wakeLatMax;
       const latW = (1 - latU * latU) * (1 - latU * latU);

@@ -375,7 +375,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   c.wanderD += (c.wanderTgt - c.wanderD) * 0.12;
   if ((c.paceT -= 0.05) <= 0) {
     c.paceT = 2.0 + rng() * 2.5;
-    c.paceBias = clamp(gauss(rng) * 0.025 * (0.35 + errScale), -0.06, 0.06);
+    c.paceBias = clamp(gauss(rng) * 0.010 * (0.35 + errScale), -0.025, 0.025);
     if (rng() < 0.35) c.peekSide = -c.peekSide;
   }
   if (rng() < 0.25) c.strNoiseTgt = (rng() - 0.5) * 0.025 * (1 - (c.drv?.skill ?? 0.6) * 0.65);
