@@ -13,6 +13,29 @@ export const onTrack = c => c.pitState === 'none' && !c.ghost && !c.out;
 export const wreckOnTrack = (R, c) => c.out && c.rec !== 'done' && c.rec !== 'towed' && Math.abs(c.d) < R.G.hw + R.W;
 export const sRelOf = (G, s) => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
 
+export function refLineAt(R, s) {
+  const G = R.G;
+  const arr = (R.sc <= 0 && !R.oval && R.corridorLine) ? R.corridorLine : G.line;
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N, f = u - Math.floor(u);
+  return arr[i] + (arr[j] - arr[i]) * f;
+}
+
+export function refLineD1At(R, s) {
+  const G = R.G;
+  const useCorr = R.sc <= 0 && !R.oval && R.corridorD1;
+  const arr = useCorr ? R.corridorD1 : G.lineD1;
+  const ss = ((s % G.L) + G.L) % G.L;
+  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N, f = u - Math.floor(u);
+  if (arr) return arr[i] + (arr[j] - arr[i]) * f;
+  const line = (R.sc <= 0 && !R.oval && R.corridorLine) ? R.corridorLine : G.line;
+  const im = (i - 1 + G.N) % G.N, jp = (j + 1) % G.N;
+  const inv2ds = 0.5 / G.ds;
+  const d1i = (line[j] - line[im]) * inv2ds;
+  const d1j = (line[jp] - line[i]) * inv2ds;
+  return d1i + (d1j - d1i) * f;
+}
+
 // How far toward the inside of each bend a car can run and still make the turn on full lock.
 // Tight hairpins (Long Beach, Monaco) would otherwise send cars hugging the kerb into a corner they
 // physically cannot turn, which reads as a spin. Positive d is the left of the direction of travel.
@@ -108,7 +131,7 @@ export function pitLane(R, c, h, rng, ev) {
       // Missed pit entry or knocked back onto track side of the solid pit wall: abort stop
       if (c.pitState === 'entry' || c.pitState === 'lane') c.stops = Math.max(0, c.stops - 1);
       c.pitState = 'none'; c.pitReq = false; c.pitT = 0; c.pitDur = 0; c.pitYieldT = 0;
-      c.laneOff = c.laneOffTgt = c.d - lineAt(G, c.s); c.laneSlope = 0; c.tgt = c.tgtSmooth = c._lastTgt = c.d; c._extTgt = false;
+      c.laneOff = c.laneOffTgt = c.d - refLineAt(R, c.s); c.laneSlope = 0; c.tgt = c.tgtSmooth = c._lastTgt = c.d; c._extTgt = false;
     }
   }
   if (c.pitState !== 'none' && (c.pitState === 'box' || (c.recState !== 'OUT_OF_CONTROL' && c.recState !== 'RECOVERING'))) {
@@ -214,7 +237,7 @@ export function pitLane(R, c, h, rng, ev) {
       c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
       if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
         c.pitState = 'none';
-        c.laneOff = c.laneOffTgt = c.d - lineAt(G, c.s); c.laneSlope = 0; c.tgt = c.tgtSmooth = c._lastTgt = c.d; c._extTgt = false;
+        c.laneOff = c.laneOffTgt = c.d - refLineAt(R, c.s); c.laneSlope = 0; c.tgt = c.tgtSmooth = c._lastTgt = c.d; c._extTgt = false;
         ev.push({ type: 'pitOut', c });
       }
     }

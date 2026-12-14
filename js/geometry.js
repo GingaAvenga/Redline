@@ -202,11 +202,21 @@ function refineMinTimeLine(cx, cy, nx, ny, hw, R0, d, kerbL, kerbR, type) {
   const kap = new Float64Array(N), v0 = new Float64Array(N), v = new Float64Array(N);
   const baseRx = new Float64Array(N), baseRy = new Float64Array(N), baseSegL = new Float64Array(N);
   const baseKap = new Float64Array(N), baseV0 = new Float64Array(N);
+  // Anchor low-curvature straights to the min-curvature QP line so braking zones stay pinned to the outside edge
+  const d0 = new Float64Array(d);
+  const cKap = new Float64Array(N);
+  pathCurvature(cx, cy, null, cKap);
+  const kStraight = 0.0006;
+  const straightW = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const u = Math.max(0, 1 - cKap[i] / kStraight);
+    straightW[i] = 0.55 * u * u;
+  }
   const kw = [1, 4, 10, 14, 10, 4, 1];
   const Bd = 0.06 / hw, Ad = Bd * 0.5;
   const twoBd = 2 * Bd, twoAd = 2 * Ad;
 
-  const solveVAndTime = (segArr, v0Arr) => {
+  const solveVAndTime = (segArr, v0Arr, dArr) => {
     v.set(v0Arr);
     // Back pass 1
     {
@@ -258,6 +268,11 @@ function refineMinTimeLine(cx, cy, nx, ny, hw, R0, d, kerbL, kerbR, type) {
     for (let i = 0; i < N; i++) {
       const vi = v[i];
       T += segArr[i] / (vi > 0.05 ? vi : 0.05);
+      const sw = straightW[i];
+      if (sw > 0) {
+        const dd = dArr[i] - d0[i];
+        T += sw * dd * dd;
+      }
     }
     return T;
   };
@@ -274,7 +289,7 @@ function refineMinTimeLine(cx, cy, nx, ny, hw, R0, d, kerbL, kerbR, type) {
     baseV0[i] = Math.min(1, Math.sqrt(1 / (Math.max(1e-9, ks) * R0)));
   }
   rx.set(baseRx); ry.set(baseRy); segL.set(baseSegL); kap.set(baseKap); v0.set(baseV0);
-  let curT = solveVAndTime(baseSegL, baseV0);
+  let curT = solveVAndTime(baseSegL, baseV0, d);
 
   // Incremental window evaluation: only recompute rx, ry, segL, kap, v0 in [c - rad - 4, c + rad + 4]
   const updateWindow = (c, rad, arr, oRx, oRy, oSeg, oKap, oV0) => {
@@ -339,7 +354,7 @@ function refineMinTimeLine(cx, cy, nx, ny, hw, R0, d, kerbL, kerbR, type) {
             continue;
           }
           updateWindow(c, sc.rad, cand, rx, ry, segL, kap, v0);
-          const tCand = solveVAndTime(segL, v0);
+          const tCand = solveVAndTime(segL, v0, cand);
           if (tCand < bestT - 1e-4) { bestT = tCand; bestDir = dir; }
           restoreWindow(c, sc.rad);
           for (let j = -sc.rad; j <= sc.rad; j++) { const k = (c + j + N) % N; cand[k] = d[k]; }
@@ -880,11 +895,11 @@ export function kerbHeightAt(G, s, d, segIdx) {
 export function surfaceAt(G, s, d, segIdx, inPit = false) {
   const { L, hw, pit, gravelSide } = G;
   const sRel = ((((s + L / 2) % L) + L) % L) - L / 2;
-  if (inPit || (sRel >= pit.limitStartS && sRel <= pit.limitEndS && Math.abs(d - pit.laneD) <= pit.halfW + 1.4) || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)) {
+  const absD = Math.abs(d);
+  if (inPit || (absD > hw && ((sRel >= pit.limitStartS && sRel <= pit.limitEndS && Math.abs(d - pit.laneD) <= pit.halfW + 1.4) || (sRel >= pit.entryStartS && sRel <= pit.exitEndS && Math.abs(d - pitOffsetAt(G, sRel)) <= pit.halfW + 1.4)))) {
     return 'pit';
   }
-  if (G.type === 'oval' && Math.sign(d) === G.pitSide && Math.abs(d) <= hw * 1.45) return 'pit';
-  const absD = Math.abs(d);
+  if (G.type === 'oval' && Math.sign(d) === G.pitSide && absD <= hw * 1.45) return 'pit';
   if (absD <= hw - 0.15) return 'asphalt';
   if (absD <= hw + 1.35) {
     const hasKerb = G.type !== 'oval' && (d < 0 ? G.kerbL?.[segIdx] : G.kerbR?.[segIdx]);

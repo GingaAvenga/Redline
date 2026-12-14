@@ -3,7 +3,7 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, refLineAt, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 import { hydrateDriverStyle } from './skills.js';
 
@@ -240,7 +240,8 @@ export function grid(R, rng) {
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
     c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
     c._inCorner = false; c._projEdgeDist = 10; c._vdHard = 0; c._backLift = false;
-    c.passSide = 0; c.passSideT = 0; c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
+    c.shallowEntry = 0; c.sbPhase = 0; c.sbInside = 0; c._hazTight = false; c._trailPress = 0; c._isBeside = false;
+    c.passSide = 0; c.passSideT = 0; c.laneOff = c.d - refLineAt(R, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     const ps = pose(R.G, c.s, c.d);
     c.x = ps.x; c.y = ps.y; c.theta = ps.a; c.vx = 0; c.vy = 0; c.omega = 0; c.segIdx = idx(R.G, c.s);
     c._syncP = c.p; c._syncD = c.d; c._syncV = c.v;
@@ -250,8 +251,8 @@ export function grid(R, rng) {
 const inFrac = (f, a, b) => a <= b ? (f >= a && f <= b) : (f >= a || f <= b);
 const crossedFrac = (prevF, curF, target) => prevF <= curF ? (prevF < target && target <= curF) : (prevF < target || target <= curF);
 
-function syncExtTgt(G, c) {
-  c.laneOff = c.laneOffTgt = c.tgt - lineAt(G, c.s);
+function syncExtTgt(R, c) {
+  c.laneOff = c.laneOffTgt = c.tgt - refLineAt(R, c.s);
   c.laneSlope = 0;
   c.tgtSmooth = c.tgt;
   c._lastTgt = c.tgt;
@@ -269,7 +270,7 @@ function syncIfTeleported(R, c) {
     c.aiT = 0;
     c.think = 0;
     c.passSide = 0; c.passSideT = 0;
-    c.laneOff = c.d - lineAt(R.G, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
+    c.laneOff = c.d - refLineAt(R, c.s); c.laneOffTgt = c.laneOff; c.laneSlope = 0; c._lastTgt = c.tgt; c._extTgt = false;
     c.tgtSmooth = c.d;
     c.vdSmooth = 0;
     c.vdPrev = 0;
@@ -277,6 +278,7 @@ function syncIfTeleported(R, c) {
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
     c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
     c._inCorner = false; c._projEdgeDist = 10; c._vdHard = 0; c._backLift = false;
+    c.shallowEntry = 0; c.sbPhase = 0; c.sbInside = 0; c._hazTight = false; c._trailPress = 0; c._isBeside = false;
     c.inCmd.thr = c.in.thr; c.inCmd.brk = c.in.brk; c.inCmd.str = c.in.str; c.inCmd.rev = c.in.rev;
   }
 }
@@ -310,7 +312,7 @@ function sub(R, h, rng, ev) {
     if (c.spinT > 0) c.spinT -= h;
     if (c.intentT > 0) c.intentT = Math.max(0, c.intentT - h);
     if (c.reactT > 0) c.reactT = Math.max(0, c.reactT - h);
-    if (c.tgt !== c._lastTgt) syncExtTgt(G, c);
+    if (c.tgt !== c._lastTgt) syncExtTgt(R, c);
     if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
 
     if (c.me && c.policy && !c.done && c.pitState === 'none') c.mode = evalPolicyMode(R, c);
@@ -335,7 +337,7 @@ function sub(R, h, rng, ev) {
       pitLane(R, c, h, rng, ev);
     }
     if (c.tgt !== c._lastTgt) {
-      syncExtTgt(G, c);
+      syncExtTgt(R, c);
     } else {
       const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
       const activeMove = c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'PEEKING' || c.intent === 'DEFENDING' || c.intent === 'SWITCHBACK';
@@ -356,7 +358,7 @@ function sub(R, h, rng, ev) {
       } else {
         c.laneOff += stepOff;
       }
-      const lineNow = lineAt(G, c.s);
+      const lineNow = refLineAt(R, c.s);
       const loLim = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
       const hiLim = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
       const rawTgt = lineNow + c.laneOff;
@@ -1610,7 +1612,7 @@ function resolve(R, act, rng, ev) {
           car.pitT = 0;
           car.pitDur = 0;
           car.pitYieldT = 0;
-          car.laneOff = car.laneOffTgt = car.d - lineAt(G, car.s);
+          car.laneOff = car.laneOffTgt = car.d - refLineAt(R, car.s);
           car.laneSlope = 0;
           car.tgt = car.tgtSmooth = car._lastTgt = car.d;
           car._extTgt = false;

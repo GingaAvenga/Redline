@@ -1,7 +1,7 @@
 // AI driver: tactical racing line, overtaking/defence, speed planning, steering, pedals, and spin recovery.
 import { lineAt, idx, pose, project, pitOffsetAt } from './geometry.js';
 import { maxCornerSpeedTrig } from './physics.js';
-import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, clampInside, querySpill, retire } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, refLineAt, refLineD1At, clampInside, querySpill, retire } from './sim-control.js';
 
 export const ADAPT_BINS = 48;
 const modeAgg = c => Math.max(.1, Math.min(1, (c.drv?.aggression ?? .55) + (c.mode === 'push' ? .22 : c.mode === 'conserve' ? -.28 : 0)));
@@ -15,16 +15,6 @@ function corridorAt(R, s, kerbWeight) {
   const base = G.line[i] + (G.line[j] - G.line[i]) * f;
   if (!R.corridorLine) return base;
   const corr = R.corridorLine[i] + (R.corridorLine[j] - R.corridorLine[i]) * f;
-  return base + (corr - base) * kerbWeight;
-}
-
-function corridorD1At(R, s, kerbWeight) {
-  const G = R.G;
-  const ss = ((s % G.L) + G.L) % G.L;
-  const u = ss / G.ds, i = Math.floor(u) % G.N, j = (i + 1) % G.N, f = u - Math.floor(u);
-  const base = G.lineD1 ? (G.lineD1[i] + (G.lineD1[j] - G.lineD1[i]) * f) : 0;
-  if (!R.corridorD1) return base;
-  const corr = R.corridorD1[i] + (R.corridorD1[j] - R.corridorD1[i]) * f;
   return base + (corr - base) * kerbWeight;
 }
 
@@ -289,7 +279,7 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
       const clearTgtMin = isPassing ? R.W * 1.02 : dynSideClear;
       const clearTtcPad = isPassing ? 0.10 : 0.22;
       const tToClear = Math.max(0, clearTgtMin - latSepNow) / latRate;
-      const blkPlanTgt = clamp(lineAt(G, blk.s) + (blk.laneOffTgt || 0), -lim, lim);
+      const blkPlanTgt = clamp(refLineAt(R, blk.s) + (blk.laneOffTgt || 0), -lim, lim);
       const clearing = R.sc <= 0 && c.recState === 'NORMAL' && !isHaz
         && (
           (latSepNow >= R.W * 1.04 && latSepTgt >= clearTgtMin)
@@ -400,7 +390,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const drvSkillScale = 1 + ((c.drv?.skill ?? 0.6) - 0.6) * 0.025;
   const insideAtkPlan = c.intent === 'ATTACK_INSIDE';
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
-  const planTgt = clamp(lineAt(G, c.s) + (c.laneOffTgt || 0), -lim, lim);
+  const planTgt = clamp(refLineAt(R, c.s) + (c.laneOffTgt || 0), -lim, lim);
   const uCar = c.s / G.ds, i0 = Math.floor(uCar) % G.N, frac = uCar - Math.floor(uCar);
   const nLook = Math.min(70, Math.floor(G.N * 0.4));
   const refLine = R.corridorLine || G.line;
@@ -770,19 +760,10 @@ export function steer(R, c) {
   }
   const s0 = ((c.s % G.L) + G.L) % G.L;
   const u0 = s0 / G.ds, i0 = Math.floor(u0) % G.N, j0 = (i0 + 1) % G.N, f0 = u0 - Math.floor(u0);
-  const lineNow = G.line[i0] + (G.line[j0] - G.line[i0]) * f0;
+  const lineNow = refLineAt(R, c.s);
   const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
   const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? (0.72 + 0.28 * modeAgg(c)) : 0;
-  let lineD1AtS = kerbWeight > 0
-    ? corridorD1At(R, c.s, kerbWeight)
-    : (G.lineD1 ? (G.lineD1[i0] + (G.lineD1[j0] - G.lineD1[i0]) * f0) : 0);
-  if (!G.lineD1 && kerbWeight === 0) {
-    const im = (i0 - 1 + G.N) % G.N, jp = (j0 + 1) % G.N;
-    const inv2ds = 0.5 / G.ds;
-    const d1i = (G.line[j0] - G.line[im]) * inv2ds;
-    const d1j = (G.line[jp] - G.line[i0]) * inv2ds;
-    lineD1AtS = d1i + (d1j - d1i) * f0;
-  }
+  const lineD1AtS = refLineD1At(R, c.s);
   let dPrime;
   if (c.recState === 'REJOINING' || c._extTgt || c.pitState !== 'none') {
     dPrime = 0;
@@ -1274,7 +1255,7 @@ function perceive(R, c, act, lim) {
 export function think(R, c, act, rng, lim) {
   const G = R.G;
   const sense = perceive(R, c, act, lim);
-  const baseLine = lineAt(G, c.s);
+  const baseLine = refLineAt(R, c.s);
   const cnNow = G.cn[c.segIdx];
   const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
   const cornerShapeBase = c.drv?.cornerShape ?? 0;
@@ -1302,7 +1283,7 @@ export function think(R, c, act, rng, lim) {
     wantD = clamp(wantD, -exitLim, exitLim);
   }
   if (R.sc <= 0 && cnNow < 0.15) {
-    wantD = clamp(wantD, -lim * 0.90, lim * 0.90);
+    wantD = clamp(wantD, segLo, segHi);
     const spAhead = querySpill(R, c.s + R.L * 3, wantD);
     if (spAhead && spAhead.density > 0.25) {
       wantD += (baseLine - wantD) * 0.5;
