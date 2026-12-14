@@ -132,8 +132,13 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   const scale = 160 / Math.max(1, x1 - x0, y1 - y0);
   const profile = makeTrackProfile(G, tr, scale);
   if (id === 'suzuka') {
-    assert.ok(profile.overIdx >= 0, 'suzuka must detect figure-8 overpass');
+    assert.ok(profile.overIdx >= 0 && profile.underIdx >= 0, 'suzuka must detect figure-8 overpass and underpass');
+    const overFrac = profile.overIdx / G.N;
+    const underFrac = profile.underIdx / G.N;
+    assert.ok(overFrac > 0.78 && overFrac < 0.83, `suzuka overpass must be on Spoon->130R (got s/L=${overFrac.toFixed(4)})`);
+    assert.ok(underFrac > 0.37 && underFrac < 0.42, `suzuka underpass must be on Degner 2->Hairpin (got s/L=${underFrac.toFixed(4)})`);
     assert.ok(profile.elevAt(profile.overIdx * G.ds) >= 0.55, 'suzuka bridge peak must elevate >= 0.55');
+    assert.equal(profile.elevAt(profile.underIdx * G.ds), 0, 'suzuka underpass must stay at ground level');
     assert.equal(profile.elevAt(((profile.overIdx + Math.floor(G.N / 2)) % G.N) * G.ds), 0, 'suzuka far from bridge must be flat');
   } else {
     assert.equal(profile.elevAt(0), 0, `${id} non-suzuka track must have 0 bridge elevation`);

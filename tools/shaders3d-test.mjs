@@ -570,6 +570,21 @@ for (const id of TEST_IDS) {
     assert.ok(kShader.fragmentShader.includes('float apexBand ='), 'kerb must blend tire-scuff wear along inner apex edge');
   }
 
+  // 5b. Suzuka solid bridge deck, abutments, parapets, embankments, and depthWrite occlusion
+  if (id === 'suzuka') {
+    assert.equal(asphaltMesh.material.depthWrite, true, 'suzuka asphalt must enable depthWrite for underpass occlusion');
+    const deckMesh = meshes.find(m => m.userData.suzukaBridge === 'deck');
+    const abutMeshes = meshes.filter(m => m.userData.suzukaBridge === 'abutments');
+    const embMesh = meshes.find(m => m.userData.suzukaBridge === 'embankments');
+    const parapetMeshes = meshes.filter(m => m.userData.suzukaBridge === 'parapet');
+    assert.ok(deckMesh, 'suzuka must build solid bridge deck mesh');
+    assert.equal(deckMesh.material.depthWrite, true, 'suzuka bridge deck must enable depthWrite');
+    assert.ok(abutMeshes.length >= 1, 'suzuka must build bridge abutment meshes');
+    assert.ok(embMesh, 'suzuka must build sloped approach embankment mesh');
+    assert.equal(embMesh.material.depthWrite, true, 'suzuka approach embankments must enable depthWrite');
+    assert.equal(parapetMeshes.length, 2, 'suzuka must build left and right bridge parapet walls');
+  }
+
   // 6. Distant background hills: single solid mesh, NO grass shells, flatShading + world-space matte variation
   assert.equal(hillMeshes.length, 1, `${id}: distant background hills must remain a single solid mesh`);
   const hm = hillMeshes[0];

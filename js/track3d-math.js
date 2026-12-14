@@ -32,7 +32,8 @@ export function makeTrackProfile(G, T, scale) {
         if (N - (j - i) < minGap) continue;
         const dx = G.cx[i] - G.cx[j], dy = G.cy[i] - G.cy[j];
         const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) { bestD2 = d2; overIdx = i; underIdx = j; }
+        // Real Suzuka: Degner 2 -> Hairpin (earlier i) passes underneath Spoon -> 130R (later j)
+        if (d2 < bestD2) { bestD2 = d2; underIdx = i; overIdx = j; }
       }
     }
   }
@@ -885,6 +886,7 @@ export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, i
       if (Math.hypot(tx, ty) < panelStepM * 0.5) return null;
       if (Math.max(p.cn, G.cn[p.i] || 0) >= 0.30) return null;
       if (profile.inPitCorridor(p.s, side, pitPad)) return null;
+      if (profile.elevAt(p.s) > 0.04) return null;
       if (!isStreet && G.wallFromOsm && (G.wallFromOsm[p.i] & (side > 0 ? 1 : 2))) return null;
       if (clearance.pitClearance(p.wx, p.wy) <= 1.4 || clearance.asphaltClearance(p.wx, p.wy) <= 0.25) return null;
       if (

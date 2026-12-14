@@ -160,37 +160,256 @@ function buildRoadSurface(ctx) {
   }
 
   if (T.id === 'suzuka' && profile.overIdx >= 0) {
-    const bridgePtsL = [], bridgePtsR = [], bridgeY = [];
-    const spanSteps = Math.ceil(profile.bridgeHalfSpan * VN);
-    const overVi = profile.overIdx * vTrack.sub;
-    for (let k = -spanSteps; k <= spanSteps; k++) {
-      const idx = ((overVi + k) % VN + VN) % VN;
-      const el = profile.elevAt(vTrack.s[idx]);
-      if (el <= 0.04) continue;
-      bridgePtsL.push(toWorld(vTrack.cx[idx] - vTrack.nx[idx] * (G.hw + 0.6), vTrack.cy[idx] - vTrack.ny[idx] * (G.hw + 0.6)));
-      bridgePtsR.push(toWorld(vTrack.cx[idx] + vTrack.nx[idx] * (G.hw + 0.6), vTrack.cy[idx] + vTrack.ny[idx] * (G.hw + 0.6)));
-      bridgeY.push(TRACK_Y + el);
+    buildSuzukaBridge(ctx);
+  }
+}
+
+function buildSuzukaBridge(ctx) {
+  const { G, toWorld, scale, group, theme, vTrack, profile, clearance, grassBump } = ctx;
+  const VN = vTrack.N;
+  const overVi = profile.overIdx * vTrack.sub;
+  const spanSteps = Math.ceil(profile.bridgeHalfSpan * VN);
+
+  // Underpass axis for computing clean abutment openings outside underpass road & barriers
+  const ux0 = G.cx[profile.underIdx], uy0 = G.cy[profile.underIdx];
+  const unx = G.nx[profile.underIdx], uny = G.ny[profile.underIdx];
+  const underClearPos = Math.max(G.hw + 5.5, (G.wallPos?.[profile.underIdx] ?? G.hw * 2.4) + 1.8);
+  const underClearNeg = Math.max(G.hw + 5.5, (G.wallNeg?.[profile.underIdx] ?? G.hw * 2.4) + 1.8);
+  const inUnderpassCorridor = (mx, my, pad = 0) => {
+    const du = (mx - ux0) * unx + (my - uy0) * uny;
+    return du > -(underClearNeg - pad) && du < (underClearPos - pad);
+  };
+
+  const samples = [];
+  for (let k = -spanSteps; k <= spanSteps; k++) {
+    const vi = ((overVi + k) % VN + VN) % VN;
+    const el = profile.elevAt(vTrack.s[vi]);
+    if (el <= 0.004) continue;
+    const cx = vTrack.cx[vi], cy = vTrack.cy[vi], nx = vTrack.nx[vi], ny = vTrack.ny[vi];
+    const du = (cx - ux0) * unx + (cy - uy0) * uny;
+    samples.push({
+      vi,
+      nodeI: Math.floor(vi / vTrack.sub) % G.N,
+      cx, cy, nx, ny, el,
+      isFreeSpan: du > -underClearNeg && du < underClearPos,
+    });
+  }
+  if (samples.length < 4) return;
+
+  const deckHalfW = G.hw + 0.85;
+  const deckThick = Math.max(0.08, 1.05 * scale);
+  const parapetH = Math.max(0.11, 1.10 * scale);
+
+  // 1. Solid concrete bridge deck: underside soffit, left/right side fascia, and shoulder ledges
+  const n = samples.length;
+  const segs = n - 1;
+  const deckPos = new Float32Array(segs * 5 * 4 * 3);
+  const deckNorm = new Float32Array(segs * 5 * 4 * 3);
+  const deckCol = new Float32Array(segs * 5 * 4 * 3);
+  const deckIdx = new Uint32Array(segs * 5 * 6);
+  let dvi = 0, dii = 0;
+  const pushDeckQuad = (p0, p1, p2, p3, nx, ny, nz, c0, c1, c2, c3) => {
+    const base = dvi;
+    const pts = [p0, p1, p2, p3];
+    const cols = [c0, c1, c2, c3];
+    for (let k = 0; k < 4; k++) {
+      deckPos[dvi * 3] = pts[k][0]; deckPos[dvi * 3 + 1] = pts[k][1]; deckPos[dvi * 3 + 2] = pts[k][2];
+      deckNorm[dvi * 3] = nx; deckNorm[dvi * 3 + 1] = ny; deckNorm[dvi * 3 + 2] = nz;
+      deckCol[dvi * 3] = cols[k][0]; deckCol[dvi * 3 + 1] = cols[k][1]; deckCol[dvi * 3 + 2] = cols[k][2];
+      dvi++;
     }
-    const bridgeWallCol = new THREE.Color(0xcbd5e1);
-    const bridgeDeckH = Math.max(0.14, 1.3 * scale), bridgeParapetH = Math.max(0.12, 1.15 * scale);
-    const parapetMat = enhanceBarrierMaterial(makeStdMat(0xdce2e8, 0.90, 0.02, { vertexColors: true }), scale, 1.15);
-    for (const sidePts of [bridgePtsL, bridgePtsR]) {
-      const wg = buildWallRibbonGeo(sidePts, k => bridgeY[k] - bridgeDeckH * 0.65, bridgeDeckH * 0.65 + bridgeParapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false, scale);
-      if (wg) group.add(setShadow(new THREE.Mesh(wg, parapetMat)));
+    deckIdx[dii++] = base; deckIdx[dii++] = base + 1; deckIdx[dii++] = base + 2;
+    deckIdx[dii++] = base; deckIdx[dii++] = base + 2; deckIdx[dii++] = base + 3;
+  };
+
+  const cTop = [0.76, 0.79, 0.83];
+  const cMid = [0.64, 0.68, 0.73];
+  const cBot = [0.46, 0.50, 0.55];
+  const wL = new Array(n), wR = new Array(n), wInL = new Array(n), wInR = new Array(n);
+  const yTop = new Float32Array(n), yBot = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    wL[i] = toWorld(s.cx - s.nx * deckHalfW, s.cy - s.ny * deckHalfW);
+    wR[i] = toWorld(s.cx + s.nx * deckHalfW, s.cy + s.ny * deckHalfW);
+    wInL[i] = toWorld(s.cx - s.nx * (G.hw - 0.1), s.cy - s.ny * (G.hw - 0.1));
+    wInR[i] = toWorld(s.cx + s.nx * (G.hw - 0.1), s.cy + s.ny * (G.hw - 0.1));
+    yTop[i] = TRACK_Y + s.el - 0.008;
+    yBot[i] = Math.max(-0.04, yTop[i] - deckThick);
+  }
+  for (let i = 0; i < segs; i++) {
+    const j = i + 1;
+    const s = samples[i];
+    // Underside soffit (-Y)
+    pushDeckQuad(
+      [wL[i].x, yBot[i], wL[i].z], [wL[j].x, yBot[j], wL[j].z],
+      [wR[j].x, yBot[j], wR[j].z], [wR[i].x, yBot[i], wR[i].z],
+      0, -1, 0, cBot, cBot, cBot, cBot
+    );
+    // Right fascia (+normal)
+    pushDeckQuad(
+      [wR[i].x, yBot[i], wR[i].z], [wR[j].x, yBot[j], wR[j].z],
+      [wR[j].x, yTop[j], wR[j].z], [wR[i].x, yTop[i], wR[i].z],
+      s.nx, 0, s.ny, cMid, cMid, cTop, cTop
+    );
+    // Left fascia (-normal)
+    pushDeckQuad(
+      [wL[j].x, yBot[j], wL[j].z], [wL[i].x, yBot[i], wL[i].z],
+      [wL[i].x, yTop[i], wL[i].z], [wL[j].x, yTop[j], wL[j].z],
+      -s.nx, 0, -s.ny, cMid, cMid, cTop, cTop
+    );
+    // Left & right top concrete shoulder ledges (+Y)
+    pushDeckQuad(
+      [wL[i].x, yTop[i], wL[i].z], [wInL[i].x, yTop[i], wInL[i].z],
+      [wInL[j].x, yTop[j], wInL[j].z], [wL[j].x, yTop[j], wL[j].z],
+      0, 1, 0, cTop, cTop, cTop, cTop
+    );
+    pushDeckQuad(
+      [wInR[i].x, yTop[i], wInR[i].z], [wR[i].x, yTop[i], wR[i].z],
+      [wR[j].x, yTop[j], wR[j].z], [wInR[j].x, yTop[j], wInR[j].z],
+      0, 1, 0, cTop, cTop, cTop, cTop
+    );
+  }
+  const deckGeo = new THREE.BufferGeometry();
+  deckGeo.setAttribute('position', new THREE.BufferAttribute(deckPos, 3));
+  deckGeo.setAttribute('normal', new THREE.BufferAttribute(deckNorm, 3));
+  deckGeo.setAttribute('color', new THREE.BufferAttribute(deckCol, 3));
+  deckGeo.setIndex(new THREE.BufferAttribute(deckIdx, 1));
+  const deckMat = makeStdMat(0xffffff, 0.88, 0.04, { vertexColors: true, depthWrite: true });
+  const deckMesh = setShadow(new THREE.Mesh(deckGeo, deckMat), true, true);
+  deckMesh.renderOrder = 9;
+  deckMesh.userData.suzukaBridge = 'deck';
+  group.add(deckMesh);
+
+  // 2. Bridge parapet walls following the elevated deck cleanly
+  const parapetPtsL = [], parapetPtsR = [], parapetY = [];
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    if (s.el <= 0.03) continue;
+    parapetPtsL.push(toWorld(s.cx - s.nx * (G.hw + 0.62), s.cy - s.ny * (G.hw + 0.62)));
+    parapetPtsR.push(toWorld(s.cx + s.nx * (G.hw + 0.62), s.cy + s.ny * (G.hw + 0.62)));
+    parapetY.push(TRACK_Y + s.el);
+  }
+  const bridgeWallCol = new THREE.Color(0xcbd5e1);
+  const parapetMat = enhanceBarrierMaterial(makeStdMat(0xdce2e8, 0.90, 0.02, { vertexColors: true }), scale, 1.15);
+  for (const sidePts of [parapetPtsL, parapetPtsR]) {
+    const wg = buildWallRibbonGeo(sidePts, k => parapetY[k] - deckThick * 0.35, deckThick * 0.35 + parapetH, Math.max(0.05, 0.45 * scale), bridgeWallCol, null, 0, false, scale);
+    if (wg) {
+      const pm = setShadow(new THREE.Mesh(wg, parapetMat), true, true);
+      pm.userData.suzukaBridge = 'parapet';
+      group.add(pm);
     }
-    const pierMat = makeStdMat(0x94a3b8, 0.78, 0.08);
-    const underCenter = { x: G.cx[profile.underIdx], y: G.cy[profile.underIdx] };
-    for (const off of [-Math.round(N * 0.036), Math.round(N * 0.036)]) {
-      const idx = ((profile.overIdx + off) % N + N) % N;
-      const el = profile.elevAt(idx * G.ds);
-      if (el < 0.2 || Math.hypot(G.cx[idx] - underCenter.x, G.cy[idx] - underCenter.y) < G.hw * 1.9) continue;
-      for (const sgn of [-0.65, 0.65]) {
-        const pp = toWorld(G.cx[idx] + sgn * G.nx[idx] * G.hw, G.cy[idx] + sgn * G.ny[idx] * G.hw);
-        const pier = setShadow(new THREE.Mesh(new THREE.BoxGeometry(hw * 0.35, el, hw * 0.35), pierMat));
-        pier.position.set(pp.x, el * 0.5, pp.z);
-        group.add(pier);
+  }
+
+  // 3. Locate free-span opening over the underpass and build concrete abutments flanking both sides
+  let spanStart = -1, spanEnd = -1;
+  for (let i = 0; i < n; i++) {
+    if (samples[i].isFreeSpan) {
+      if (spanStart < 0) spanStart = i;
+      spanEnd = i;
+    }
+  }
+  const abutGroup = new THREE.Group();
+  const abutMat = makeStdMat(0x98a3b0, 0.86, 0.05);
+  const abutTrimMat = makeStdMat(0xb4beca, 0.82, 0.04);
+  if (spanStart > 0 && spanEnd < n - 1) {
+    const abutDepth = Math.max(0.24, 3.2 * scale);
+    const abutW = deckHalfW * 2.12 * scale;
+    const pilW = Math.max(0.12, 1.6 * scale);
+    for (const [aIdx, dir] of [[spanStart - 1, -1], [spanEnd + 1, 1]]) {
+      const s = samples[aIdx];
+      const sNext = samples[Math.min(n - 1, aIdx + 1)];
+      const sPrev = samples[Math.max(0, aIdx - 1)];
+      const yaw = -Math.atan2(sNext.cy - sPrev.cy, sNext.cx - sPrev.cx);
+      const h = (TRACK_Y + s.el - 0.008) + 0.05;
+      const w = toWorld(s.cx, s.cy);
+      const ag = new THREE.Group();
+      addBox(ag, abutDepth, h, abutW, abutMat, 0, h * 0.5 - 0.05, 0);
+      addBox(ag, abutDepth * 1.15, Math.max(0.04, 0.45 * scale), abutW * 1.04, abutTrimMat, 0, h - 0.05 - Math.max(0.02, 0.22 * scale), 0);
+      // Flanking wing-wall buttresses anchoring the embankment toe into the abutment
+      for (const sgn of [-1, 1]) {
+        addBox(ag, abutDepth * 1.6, h * 0.86, pilW, abutMat, dir * abutDepth * 0.65, h * 0.43 - 0.05, sgn * (abutW * 0.5 + pilW * 0.35));
       }
+      ag.position.set(w.x, 0, w.z);
+      ag.rotation.y = yaw;
+      abutGroup.add(ag);
     }
+    mergeStaticMeshes(abutGroup);
+    abutGroup.traverse(o => { if (o.geometry && o.material) o.userData.suzukaBridge = 'abutments'; });
+    group.add(abutGroup);
+  }
+
+  // 4. Sloped approach embankments supporting ramp-up and ramp-down down to ground level
+  const embRuns = [];
+  if (spanStart > 1) embRuns.push([0, spanStart - 1]);
+  if (spanEnd >= 0 && spanEnd < n - 2) embRuns.push([spanEnd + 1, n - 1]);
+  const embGeos = [];
+  const grassCol = new THREE.Color(theme.grass || '#3f6b32');
+  const crestCol = grassCol.clone().multiplyScalar(1.06);
+  const toeCol = grassCol.clone().multiplyScalar(0.82);
+
+  for (const [rStart, rEnd] of embRuns) {
+    const m = rEnd - rStart + 1;
+    if (m < 2) continue;
+    for (const side of [-1, 1]) {
+      const inPts = new Array(m), outPts = new Array(m);
+      const inY = new Float32Array(m);
+      for (let k = 0; k < m; k++) {
+        const s = samples[rStart + k];
+        const dIn = G.hw + 0.78;
+        let runM = Math.max(1.0, (s.el / scale) * 1.85);
+        // Keep embankment toe cleanly clear of the underpass corridor and any adjacent track loop
+        for (let shrink = 0; shrink < 5; shrink++) {
+          const tx = s.cx + s.nx * side * (dIn + runM);
+          const ty = s.cy + s.ny * side * (dIn + runM);
+          if (!inUnderpassCorridor(tx, ty, 0.8) && clearance.otherTrackClearance(tx, ty, s.nodeI) > 2.2) break;
+          runM = Math.max(0.8, runM * 0.62);
+        }
+        inPts[k] = toWorld(s.cx + s.nx * side * dIn, s.cy + s.ny * side * dIn);
+        outPts[k] = toWorld(s.cx + s.nx * side * (dIn + runM), s.cy + s.ny * side * (dIn + runM));
+        inY[k] = TRACK_Y + s.el - 0.025;
+      }
+      const pos = new Float32Array(m * 2 * 3);
+      const uv = new Float32Array(m * 2 * 2);
+      const col = new Float32Array(m * 2 * 3);
+      const idx = new Uint32Array((m - 1) * 6);
+      const invTile = 1 / Math.max(1e-4, 24 * scale);
+      for (let k = 0; k < m; k++) {
+        const vi0 = k * 2, vi1 = vi0 + 1;
+        pos[vi0 * 3] = inPts[k].x; pos[vi0 * 3 + 1] = inY[k]; pos[vi0 * 3 + 2] = inPts[k].z;
+        pos[vi1 * 3] = outPts[k].x; pos[vi1 * 3 + 1] = -0.04; pos[vi1 * 3 + 2] = outPts[k].z;
+        uv[vi0 * 2] = inPts[k].x * invTile; uv[vi0 * 2 + 1] = inPts[k].z * invTile;
+        uv[vi1 * 2] = outPts[k].x * invTile; uv[vi1 * 2 + 1] = outPts[k].z * invTile;
+        col[vi0 * 3] = crestCol.r; col[vi0 * 3 + 1] = crestCol.g; col[vi0 * 3 + 2] = crestCol.b;
+        col[vi1 * 3] = toeCol.r; col[vi1 * 3 + 1] = toeCol.g; col[vi1 * 3 + 2] = toeCol.b;
+      }
+      for (let k = 0; k < m - 1; k++) {
+        const a = k * 2, b = a + 1, c = (k + 1) * 2, d = c + 1;
+        if (side > 0) {
+          idx[k * 6] = a; idx[k * 6 + 1] = b; idx[k * 6 + 2] = c;
+          idx[k * 6 + 3] = b; idx[k * 6 + 4] = d; idx[k * 6 + 5] = c;
+        } else {
+          idx[k * 6] = b; idx[k * 6 + 1] = a; idx[k * 6 + 2] = d;
+          idx[k * 6 + 3] = a; idx[k * 6 + 4] = c; idx[k * 6 + 5] = d;
+        }
+      }
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      eg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      eg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      eg.setIndex(new THREE.BufferAttribute(idx, 1));
+      eg.computeVertexNormals();
+      embGeos.push(eg);
+    }
+  }
+  if (embGeos.length) {
+    const embMat = new THREE.MeshStandardMaterial({
+      map: createOsmGrassTexture(theme), bumpMap: grassBump, bumpScale: 0.035,
+      vertexColors: true, roughness: 0.94, metalness: 0.0, depthWrite: true,
+    });
+    const embMesh = setShadow(new THREE.Mesh(mergeGeos(embGeos), embMat), true, true);
+    embMesh.renderOrder = 8;
+    embMesh.userData.suzukaBridge = 'embankments';
+    group.add(embMesh);
   }
 }
 
@@ -1119,6 +1338,7 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   } else {
     for (const side of [-1, 1]) {
       addTrackSideWalls(side, i => {
+        if (profile.elevAt(i * G.ds) > 0.04) return false;
         if (G.wallFromOsm && (G.wallFromOsm[i] & (side > 0 ? 1 : 2))) return false;
         return !profile.inPitCorridor(i * G.ds, side, 10);
       }, false);
