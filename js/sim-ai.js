@@ -180,7 +180,7 @@ const _blockers = [];
 const _truckProxies = [];
 function nextBlocker(n) {
   let b = _blockers[n];
-  if (!b) _blockers[n] = b = { o: null, g: 0, latW: 0, oHalfW: 0, isHaz: false, dynSideClear: 0 };
+  if (!b) _blockers[n] = b = { o: null, g: 0, latW: 0, oHalfW: 0, isHaz: false, dynSideClear: 0, latEff: 0 };
   return b;
 }
 function nextTruckProxy(n) {
@@ -195,7 +195,8 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
   const noseTailGap = followBuf(R, c);
   const minClear = R.L * (c.p < 0.30 ? 0.70 : (R.openWheel ? 0.65 : 0.35));
   const sideClear = R.carKind === 'kart' ? R.W * 1.14 : R.W * 1.18;
-  const cornerExtraLat = (!R.oval && cn > 0.35) ? R.W * 0.35 : 0;
+  const cornerExtraBase = (!R.oval && cn > 0.35) ? R.W * 0.14 : 0;
+  const cornerExtraHaz = (!R.oval && cn > 0.35) ? R.W * 0.35 : 0;
   const trafficScan = Math.max(25, R.L * 7 + c.v * 2.2);
   // Build candidate traffic/hazard list: evaluate ALL overlapping cars ahead (not just the single nearest)
   // so trailing cars react to slow/stopped queues 2-3 positions ahead in hairpins and sideways wrecks.
@@ -208,7 +209,7 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
     if (g <= 0 || g >= trafficScan) continue;
     const oHalfW = carLatHalfW(R, o);
     const isHazO = isWreck || isEarlySpinHazard(R, o, c);
-    const dynSideClear = Math.max(sideClear, oHalfW + R.W * 0.5 + (isHazO ? R.W * 0.35 : R.W * 0.18)) + cornerExtraLat;
+    const dynSideClear = Math.max(sideClear, oHalfW + R.W * 0.5 + (isHazO ? R.W * 0.35 : R.W * 0.18)) + (isHazO ? cornerExtraHaz : cornerExtraBase);
     const latNow = Math.abs(o.d - c.d);
     // Side-by-side overlap: never panic-brake for a straight car overlapped beside us
     if (!isHazO && g < R.L * 1.15 && latNow > R.W * 0.95) continue;
@@ -217,13 +218,14 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
     const dStep = clamp(planTgt - c.d, -3.5 * tProj, 3.5 * tProj);
     const dProj = c.d + dStep * 0.7 + clamp(vLatTrack * tProj, -1.8, 1.8) * 0.3;
     const latProj = Math.abs(o.d - dProj);
+    if (!isHazO && latNow >= R.W * 1.05 && latProj >= latNow - 0.05) continue;
     const closeW = clamp(1 - (g - R.L * 1.1) / Math.max(R.L * 1.8, 6), 0, 1);
     const latEff = latProj + (latNow - latProj) * closeW;
     if (latEff < dynSideClear) {
       const coreClr = Math.max(R.W * 0.85, oHalfW + R.W * 0.35);
       const latW = clamp(1 - (latEff - coreClr) / Math.max(0.05, dynSideClear - coreClr), 0, 1);
       const b = nextBlocker(blockerCount++);
-      b.o = o; b.g = g; b.latW = latW; b.oHalfW = oHalfW; b.isHaz = isHazO; b.dynSideClear = dynSideClear;
+      b.o = o; b.g = g; b.latW = latW; b.oHalfW = oHalfW; b.isHaz = isHazO; b.dynSideClear = dynSideClear; b.latEff = latEff;
     }
   }
   // Include active on-track tow trucks in predictive traffic braking (accounting for counter-flow closing speed)
@@ -251,7 +253,7 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
         const tp = nextTruckProxy(truckProxyCount++);
         tp.v = Math.max(0, vTrSigned); tp.d = tr.d; tp.s = tr.s;
         const b = nextBlocker(blockerCount++);
-        b.o = tp; b.g = g; b.latW = latW; b.oHalfW = R.W * 0.65; b.isHaz = true; b.dynSideClear = truckSideClr;
+        b.o = tp; b.g = g; b.latW = latW; b.oHalfW = R.W * 0.65; b.isHaz = true; b.dynSideClear = truckSideClr; b.latEff = latEff;
       }
     }
   }
@@ -283,17 +285,20 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
       const latSepNow = Math.abs(c.d - blk.d);
       const latSepTgt = Math.abs(planTgt - blk.d);
       const latRate = Math.min(3.5, Math.max(1.8, c.v * 0.08));
-      const tToClear = Math.max(0, dynSideClear - latSepNow) / latRate;
+      const isPassing = c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK';
+      const clearTgtMin = isPassing ? R.W * 1.02 : dynSideClear;
+      const clearTtcPad = isPassing ? 0.10 : 0.22;
+      const tToClear = Math.max(0, clearTgtMin - latSepNow) / latRate;
       const blkPlanTgt = clamp(lineAt(G, blk.s) + (blk.laneOffTgt || 0), -lim, lim);
       const clearing = R.sc <= 0 && c.recState === 'NORMAL' && !isHaz
         && (
-          (latSepNow >= R.W * 1.04 && latSepTgt >= dynSideClear)
+          (latSepNow >= R.W * 1.04 && latSepTgt >= clearTgtMin)
           || (bg > R.L * 1.05
-            && latSepTgt >= dynSideClear
+            && latSepTgt >= clearTgtMin
             && (latSepTgt > latSepNow + 0.08 || latSepNow >= R.W * 1.0)
             && Math.abs(planTgt - blkPlanTgt) >= R.W * 1.12
             && laneClear(R, c, act, planTgt, -R.L * 1.0, bg + R.L * 1.5, blk)
-            && (tToClear + 0.22 < ttcRaw))
+            && (tToClear + clearTtcPad < ttcRaw))
         );
       if (!clearing) {
         const clearGap = Math.max(0, bg - R.L);
@@ -316,12 +321,13 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
         const coastCantSave = (dv > 0.35 || (blkBrakeExtra > 4.0 && dv > -0.2)) && (coastCloseCrit >= clearGap - minClear * 0.5);
         const stopDistHit = dv > 0.35 && clearGap <= relStopDist + minClear * 0.5;
         const hazTightHit = isHaz && (c.intent === 'AVOIDING' || c._hazTight) && clearGap < Math.max(R.L * 5, c.v * 1.0);
-        const critical = coastCantSave || stopDistHit || hazTightHit;
+        const multiOutsideCore = !isHaz && blk !== c.ahead && b.latEff >= R.W * 1.05;
+        const critical = !multiOutsideCore && (coastCantSave || stopDistHit || hazTightHit);
         if (critical) {
           const availBrakeDist = Math.max(0, clearGap - minClear * 0.5 - dvEff * tReact);
           const aBrkTarget = aMaxBrk * (isHaz ? 0.65 : 0.72);
           const vBlk = Math.max(0, blk.v + Math.sqrt(2 * aBrkTarget * availBrakeDist) - blkBrakeExtra * tReact);
-          const wLat = isHaz ? Math.max(blkLatW, 0.75) : blkLatW;
+          const wLat = isHaz ? (latSepNow >= oHalfW + R.W * 0.75 ? blkLatW * 0.5 : Math.max(blkLatW, 0.75)) : blkLatW;
           const vTgt = vBlk + (vd - vBlk) * (1 - wLat);
           if (vTgt < vd) {
             vd = vTgt;
@@ -418,7 +424,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   if (R.sc <= 0 && turnSign !== 0 && c.pitState === 'none' && c.recState === 'NORMAL') {
     const refHereSigned = refLine[i0] * turnSign;
     let refEntrySigned = refHereSigned;
-    const useTgt = insideAtkPlan || c.intent === 'DEFENDING' || c.intent === 'SIDE_BY_SIDE' || c.intent === 'PEEKING' || c.intent === 'SWITCHBACK';
+    const useTgt = insideAtkPlan || c.intent === 'DEFENDING' || c.intent === 'SIDE_BY_SIDE' || c.intent === 'PEEKING' || (c.intent === 'SWITCHBACK' && c.sbPhase !== 2);
     if (useTgt && Math.abs(planTgt - refLine[i0]) > 0.25 * R.W) {
       for (let k = 1; k <= peakIdx; k++) {
         const rs = refLine[(i0 + k) % G.N] * turnSign;
@@ -437,6 +443,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     c.shallowEntry = rawShallow;
   } else if (c.brkActive || (peakCn > 0.24 && (insideAtkPlan || c.intent === 'DEFENDING' || c.intent === 'SIDE_BY_SIDE'))) {
     c.shallowEntry = c.shallowEntry || 0;
+  } else if (R.kSlope && R.kSlope[i0] < -0.005) {
+    c.shallowEntry = Math.max(0, (c.shallowEntry || 0) - 0.05);
   } else if (cn > 0.16 && c.intent !== 'CLEAN_AIR') {
     c.shallowEntry = c.shallowEntry || 0;
   } else if (cn > 0.16) {
@@ -677,18 +685,19 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   c._trafficCoast = false;
   c._vdHard = vd;
   if (R.sc <= 0 && c._backLift) {
-    // Proportional vd reduction so aborted dives and tuck-ins slow to slot behind A (coast-only on ovals)
+    // Proportional vd reduction so aborted dives and tuck-ins slow to slot behind A; coast-first unless closely overlapping ahead
     const backFrac = clamp(c.back / 0.45, 0, 1);
-    const backScale = 1 - backFrac * (R.oval ? 0.06 : 0.16);
-    const vBack = Math.min(Math.max(c.v * backScale, 6), (c.ahead && c.aheadGap < R.L * 3.5) ? Math.max(6, c.ahead.v * (1 - backFrac * 0.10)) : Infinity);
+    const closeOverlap = !R.oval && c.ahead && c.aheadGap < R.L * 2.5
+      && Math.abs(c.d - c.ahead.d) < R.W * 0.98 && c.v > c.ahead.v + 4.0;
+    const backScale = 1 - backFrac * (R.oval ? 0.06 : (closeOverlap ? 0.14 : 0.08));
+    const vBack = Math.min(Math.max(c.v * backScale, 6), (closeOverlap && c.ahead) ? Math.max(6, c.ahead.v * (1 - backFrac * 0.10)) : Infinity);
     if (vBack < vd) {
       vd = vBack;
-      if (R.oval) c._trafficCoast = true;
-      else {
+      if (!closeOverlap) {
+        c._trafficCoast = true;
+      } else {
         c._vdHard = Math.min(c._vdHard, vd);
-        if (c.back >= 0.35 && c.ahead && c.aheadGap < R.L * 4.5 && c.v > c.ahead.v + 3.0) {
-          c._trafficBrakeReq = true;
-        }
+        if (c.back >= 0.35) c._trafficBrakeReq = true;
       }
     }
   }

@@ -146,7 +146,8 @@ function wrapA(a) {
     assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `Pit-entry towed car must be inside pit wall span, got sRel=${carS.toFixed(1)}`);
     assert.ok(deliveredEntry.tr.d * pit.side > wallAbs + 0.5 && deliveredEntry.tr.d * pit.side >= laneAbs, `Pit-entry truck must be behind pit wall and off fast lane, got d=${deliveredEntry.tr.d.toFixed(2)}`);
     assert.ok(deliveredEntry.car.d * pit.side > wallAbs + 0.5 && deliveredEntry.car.d * pit.side >= laneAbs, `Pit-entry towed car must be behind pit wall and off fast lane, got d=${deliveredEntry.car.d.toFixed(2)}`);
-    assert.ok(deliveredEntry.tr.v < 0.8 && deliveredEntry.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredEntry.tr.v.toFixed(2)} car.v=${deliveredEntry.car.v.toFixed(2)}`);
+    // lastTowTruck is sampled one 0.05s outer step before delivery (which requires tr.v < 0.3); allow one tick of full braking
+    assert.ok(deliveredEntry.tr.v < 1.1 && deliveredEntry.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredEntry.tr.v.toFixed(2)} car.v=${deliveredEntry.car.v.toFixed(2)}`);
   }
   assert.equal(scInWhileTruckOut, false, 'SC must stay out until all recovery trucks are back in pits');
   const brakeFrac = pacingSamples > 0 ? pacingBrakes / pacingSamples : 0;
