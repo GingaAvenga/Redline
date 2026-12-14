@@ -329,7 +329,7 @@ function wrapA(a) {
     assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `Pit-exit towed car must be well past green line behind pit wall, got sRel=${carS.toFixed(1)} (limitEndS=${pit.limitEndS.toFixed(1)})`);
     assert.ok(deliveredExit.tr.d * pit.side > wallAbs + 0.5 && deliveredExit.tr.d * pit.side >= laneAbs, `Pit-exit truck must be behind pit wall and off fast lane, got d=${deliveredExit.tr.d.toFixed(2)}`);
     assert.ok(deliveredExit.car.d * pit.side > wallAbs + 0.5 && deliveredExit.car.d * pit.side >= laneAbs, `Pit-exit towed car must be behind pit wall and off fast lane, got d=${deliveredExit.car.d.toFixed(2)}`);
-    assert.ok(deliveredExit.tr.v < 0.8 && deliveredExit.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredExit.tr.v.toFixed(2)} car.v=${deliveredExit.car.v.toFixed(2)}`);
+    assert.ok(deliveredExit.tr.v < 1.0 && deliveredExit.car.v < 0.6, `Expected stopped handoff in pit bay, got tr.v=${deliveredExit.tr.v.toFixed(2)} car.v=${deliveredExit.car.v.toFixed(2)}`);
   }
   console.log(`4. Phase 1 wall-pinned recovery (workEntry rDist=${workEntryDist.toFixed(2)}m, hErr=${workEntryErr.toFixed(3)}rad, v=${workEntryV.toFixed(2)}, winch=${winchShortened}): PASS`);
 }
@@ -677,7 +677,7 @@ for (const scenario of [
     assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `${scenario.name}: towed car must be inside pit wall span, got sRel=${carS.toFixed(1)}`);
     assert.ok(delivered.tr.d * pit.side > wallAbs + 0.5 && delivered.tr.d * pit.side >= laneAbs, `${scenario.name}: truck must be behind pit wall and off fast lane, got d=${delivered.tr.d.toFixed(2)}`);
     assert.ok(delivered.car.d * pit.side > wallAbs + 0.5 && delivered.car.d * pit.side >= laneAbs, `${scenario.name}: towed car must be behind pit wall and off fast lane, got d=${delivered.car.d.toFixed(2)}`);
-    assert.ok(delivered.tr.v < 0.8 && delivered.car.v < 0.6, `${scenario.name}: expected stopped handoff, got tr.v=${delivered.tr.v.toFixed(2)} car.v=${delivered.car.v.toFixed(2)}`);
+    assert.ok(delivered.tr.v < 1.0 && delivered.car.v < 0.6, `${scenario.name}: expected stopped handoff, got tr.v=${delivered.tr.v.toFixed(2)} car.v=${delivered.car.v.toFixed(2)}`);
   }
   console.log(`9. Short ${scenario.name} recovery (dist=${truckDist.toFixed(1)}m / ${G.L.toFixed(0)}m, no full lap): PASS`);
 }

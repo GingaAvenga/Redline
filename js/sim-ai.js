@@ -1436,7 +1436,11 @@ export function think(R, c, act, rng, lim) {
   const stopDist = dv > 0 ? (dv * dv) / (2 * maxFollowDecel(R)) + dv * 0.20 : 0;
   const owPullPad = R.openWheel ? clamp((c.v - 45) / 40, 0, 1) * (R.L * 1.4 + dv * 0.35) : 0;
   const pullOutGap = Math.max(R.L * 2.8, stopDist + buf + dv * 1.6 + R.L * 1.5 + owPullPad);
-  const closing = !!A && (c.v > A.v + 0.30 || c.vFree > A.v * 1.003);
+  const existingOverlap = !!A && ag <= R.L * 1.05;
+  const tToTurnIn = best > 0.22 ? Math.max(0.15, (apexDist - R.L * 1.5) / Math.max(c.v, 10)) : 0;
+  const canCloseBeforeTurnIn = best <= 0.22 || (ag - dv * tToTurnIn <= R.L * 1.25);
+  const realRun = !!A && dv >= 1.5 && canCloseBeforeTurnIn && (ag <= pullOutGap || ttcA <= 2.2);
+  const closing = realRun || existingOverlap;
   const laneBlocked = !A && (passing || c.intent === 'DRAFTING');
   const prevCn = G.cn[(c.segIdx - 2 + G.N) % G.N] || 0;
   const inCornerOrExit = cnNow > 0.14 || prevCn > 0.18 || best > 0.22;
@@ -1624,7 +1628,13 @@ export function think(R, c, act, rng, lim) {
       }
     }
   };
-  const canDefendNow = c.threat && best > 0.22 && (!A || ag > R.L * 3.5);
+  const trailDv = trailCar ? (trailCar.v - c.v) : 0;
+  const realDefThreat = !!(trailCar && trailGap < R.L * 3.5 && (
+    trailDv > 1.5
+    || trailCar.intent === 'ATTACK_INSIDE'
+    || trailCar.intent === 'ATTACK_OUTSIDE'
+  ));
+  const canDefendNow = c.threat && realDefThreat && best > 0.22 && (!A || ag > R.L * 3.5);
   const wakeForDefense = canDefendNow && threatPeekInside && !c.defMoved && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING');
   const wakeForSwitchback = c.intent === 'PEEKING' && A && (A.intent === 'DEFENDING' || A.defT > 0) && best > 0.22 && ag < R.L * 3.2;
   // Detect jammed inside arc in tight corners/hairpins (2+ slow cars bunched on the inside half)
@@ -1748,10 +1758,10 @@ export function think(R, c, act, rng, lim) {
       c.back = Math.max(c.back, 0.30);
       wantD = clamp(A.d + clamp(c.wanderD * 0.4, -R.W * 0.4, R.W * 0.4), -tarmacLim, tarmacLim);
     }
-  } else if (c.intent === 'SWITCHBACK' && A && (c.sbPhase > 0) && ag < R.L * 4.5 && (best > 0.16 || cnNow > 0.12)) {
+  } else if (c.intent === 'SWITCHBACK' && A && (c.sbPhase > 0) && ag < R.L * 4.5 && (best > 0.16 || cnNow > 0.12) && !(ag > R.L * 3.5 && c.v < A.v - 0.5)) {
     // Active two-phase switchback: stay committed through Phase 1 (wide setup) -> Phase 2 (inside cutback)
     stepSwitchback();
-  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && closing && (ag <= pullOutGap || ttcA <= 2.2)))) {
+  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && realRun))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (canDefendNow && (c.defT > 0 || !c.defMoved)) {
       const peekInsideBoost = threatPeekInside ? 0.35 : 0;
@@ -1768,14 +1778,16 @@ export function think(R, c, act, rng, lim) {
         c.intent = 'CLEAN_AIR';
       }
     } else if (A && ag < passScan) {
-      const defWide = A.intent === 'DEFENDING' || A.defT > 0 || (best > .25 && Math.abs(A.d - apex) > R.W * 0.9);
-      const fasterInBend = inCornerOrExit && ag < R.L * 4.2 && (c.vFree > A.v * 1.012 || c.v > A.v + 0.35);
-      if ((defWide && best > .22 && ag < R.L * 3.0) || fasterInBend) {
+      const leadDefendingInside = A.intent === 'DEFENDING' || A.defT > 0
+        || (best > 0.25 && cnNow < best * 0.85 && A.d * insideSign > R.W * 0.45 && Math.abs(A.d - baseLine) > R.W * 0.65);
+      const leadSlowInBend = inCornerOrExit && ag < R.L * 3.0
+        && (dv >= 2.2 || (A.v < c.v * 0.93 && c.v > 10) || A.lockT > 0 || A.errT > 0);
+      if ((leadDefendingInside && best > .22 && ag < R.L * 3.0 && (dv >= 1.0 || A.intent === 'DEFENDING' || A.defT > 0)) || leadSlowInBend) {
         if (!startSwitchback(false)) {
           c.intent = 'DRAFTING';
           wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
         }
-      } else if ((c.p >= 0.35 && closing && (ag <= pullOutGap || ttcA <= 2.2)) || ag < R.L * 2.0 || (hairpinJammed && ag < R.L * 5.0)) {
+      } else if ((c.p >= 0.35 && (realRun || existingOverlap)) || (hairpinJammed && ag < R.L * 5.0)) {
         // Evaluate open passing lanes BEFORE clamping speed; hold committed lane with hysteresis timer
         const pass = pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
         if (pass) {
@@ -1821,14 +1833,17 @@ export function think(R, c, act, rng, lim) {
             if (cleanInside || borderlineInside) {
               c.intent = 'ATTACK_INSIDE';
               wantD = clamp(wantD, -tarmacLim, tarmacLim);
-            } else if (best > 0.22 && startSwitchback(true)) {
-              // Deferred lunge into wide-entry switchback setup
+            } else if (best > 0.22 && (leadDefendingInside || leadSlowInBend) && startSwitchback(true)) {
+              // Deferred lunge into wide-entry switchback setup against a defending/slow car
             } else {
               c.passSide = 0; c.passSideT = 0;
-              c.intent = (best <= 0.28 || deferForExit) ? 'PEEKING' : 'DRAFTING';
-              wantD = c.intent === 'PEEKING'
-                ? clamp(A.d + insideSign * R.W * 0.65, tac.lo, tac.hi)
-                : clamp(A.d + clamp(c.wanderD * 0.4, -R.W * 0.4, R.W * 0.4), tac.lo, tac.hi);
+              if (best <= 0.22 && dv >= 1.5) {
+                c.intent = 'PEEKING';
+                wantD = clamp(A.d + insideSign * R.W * 0.65, tac.lo, tac.hi);
+              } else {
+                c.intent = best > 0.22 ? 'CLEAN_AIR' : 'DRAFTING';
+                if (c.intent === 'DRAFTING') wantD = clamp(A.d + clamp(c.wanderD * 0.4, -R.W * 0.4, R.W * 0.4), tac.lo, tac.hi);
+              }
             }
           } else if (!straightBraking || hairpinJammed || nextIntent === 'PEEKING') {
             c.intent = nextIntent;
@@ -1855,7 +1870,7 @@ export function think(R, c, act, rng, lim) {
       c.intent = 'CLEAN_AIR';
     }
   } else if (c.intent === 'DEFENDING' && c.defT > 0) {
-    if (!c.threat && (!trailCar || trailGap > R.L * 3.5)) {
+    if (!c.threat || !trailCar || trailGap > R.L * 3.5 || (trailDv < 0.5 && trailCar.intent !== 'ATTACK_INSIDE' && trailCar.intent !== 'ATTACK_OUTSIDE' && trailCar.intent !== 'SWITCHBACK')) {
       c.defT = 0;
       c.intent = 'CLEAN_AIR';
     } else {
@@ -1872,21 +1887,22 @@ export function think(R, c, act, rng, lim) {
       } else if (cnNow > 0.16) {
         c.intent = 'CLEAN_AIR';
       }
-    } else if (cnNow > 0.16) {
-      // Follow the racing line through corners instead of tracking a lead car's lateral offset off-line
+    } else if (cnNow > 0.16 || best > 0.22) {
+      // Follow the optimal racing line into and through corners instead of peeking off-line
       c.intent = 'CLEAN_AIR';
     } else {
-      wantD = best > 0.22 && ag < R.L * 3.5
-        ? clamp(A.d + c.peekSide * R.W * 0.65, -lim, lim)
-        : clamp(A.d + clamp(c.wanderD * 0.30, -R.W * 0.3, R.W * 0.3), -lim, lim);
+      wantD = clamp(A.d + clamp(c.wanderD * 0.30, -R.W * 0.3, R.W * 0.3), -lim, lim);
     }
   } else if (c.intent === 'SWITCHBACK' && A) {
     stepSwitchback();
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE') && A) {
-    const peekTurnIn = c.intent === 'PEEKING' && best > 0.22
-      && ((c.in.brk || 0) > 0.12 || c._brakeCurveReq || apexDist < R.L * 4.5 || cnNow > 0.14);
-    if (peekTurnIn) {
-      c.intent = cnNow > 0.14 ? 'CLEAN_AIR' : 'DRAFTING';
+    const peekTurnIn = c.intent === 'PEEKING' && (
+      (dv < 1.2 && ag > R.L * 1.15)
+      || (best > 0.22 && (!canCloseBeforeTurnIn || (c.in.brk || 0) > 0.10 || c._brakeCurveReq || apexDist < R.L * 5.0 || cnNow > 0.12))
+    );
+    const stalledOutside = c.intent === 'ATTACK_OUTSIDE' && !hairpinJammed && dv < 0.8 && ag > R.L * 1.25 && best <= 0.22;
+    if (peekTurnIn || stalledOutside) {
+      c.intent = (cnNow > 0.12 || best > 0.22) ? 'CLEAN_AIR' : 'DRAFTING';
       c.intentT = 0;
       c.passSide = 0; c.passSideT = 0;
     } else {
