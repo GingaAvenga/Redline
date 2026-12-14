@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { newRace, grid, step, deploySafetyCar, retire } from '../js/sim.js';
-import { pose } from '../js/geometry.js';
+import { pose, pitOffsetAt } from '../js/geometry.js';
 
 function mulberry32(a) {
   return function () {
@@ -609,6 +609,76 @@ function wrapA(a) {
   assert.ok(minScBumperGap > 0.8, `Expected safe positive leader-to-SC bumper gap, got ${minScBumperGap.toFixed(2)}m`);
   assert.ok(minCarBumperGap > 0.4, `Expected safe positive car-to-car bumper gap in SC queue, got ${minCarBumperGap.toFixed(2)}m`);
   console.log(`8. SC queue spacing & zero rear-ends (minScGap=${minScBumperGap.toFixed(2)}m, minCarGap=${minCarBumperGap.toFixed(2)}m, samples=${queuedSamples}): PASS`);
+}
+
+// 9. Pit-entry & pit-lane stranded car: short forward recovery along pit lane (no full lap) and clean bay handoff
+for (const scenario of [
+  { name: 'pit-entry', sRelFn: pit => (pit.entryStartS + pit.limitStartS) * 0.5, dFn: (G, sr) => pitOffsetAt(G, sr), seed: 6061 },
+  { name: 'pit-lane-start', sRelFn: pit => pit.limitStartS + 15, dFn: G => G.pit.fastD, seed: 6062 },
+]) {
+  const { R, rng } = makeField('f4', 'monza', scenario.seed, 5);
+  const G = R.G, pit = G.pit;
+  const sRelOf = s => ((((s + G.L * 0.5) % G.L) + G.L) % G.L) - G.L * 0.5;
+  const modL = x => ((x % G.L) + G.L) % G.L;
+  for (let i = 0; i < 80; i++) step(R, 0.05, rng);
+
+  const wreck = R.cars[3];
+  const wreckSRel = scenario.sRelFn(pit);
+  const wreckS = modL(wreckSRel);
+  const wreckD = scenario.dFn(G, wreckSRel);
+  const psW = pose(G, wreckS, wreckD);
+  wreck.p = Math.floor(wreck.p) + wreckS / G.L;
+  wreck.s = wreckS; wreck.d = wreckD;
+  wreck.x = psW.x; wreck.y = psW.y; wreck.theta = psW.a;
+  wreck.v = 0; wreck.vx = 0; wreck.vy = 0;
+  step(R, 0.01, rng);
+  retire(R, wreck, 'Crash', rng, []);
+  if (R.sc <= 0) deploySafetyCar(R, []);
+
+  let sawDispatch = false, sawCounterFlow = false, leftPitCorridor = false;
+  let sawHooked = false, sawTow = false, delivered = null;
+  let truckDist = 0, prevX = null, prevY = null, lastTowTr = null;
+  for (let i = 0; i < 4000; i++) {
+    step(R, 0.05, rng);
+    const tr = R.trucks.find(t => t.targetCarId === wreck.id);
+    if (tr) {
+      if (!sawDispatch) {
+        sawDispatch = true;
+        assert.equal(tr.dir, 1, `Expected forward dispatch (dir=+1) for ${scenario.name}, got ${tr.dir}`);
+        assert.equal(tr.retDir, 1, `Expected forward return (retDir=+1) for ${scenario.name}, got ${tr.retDir}`);
+      }
+      if (tr.counterFlow || tr.dir < 0) sawCounterFlow = true;
+      const trSRel = sRelOf(tr.s);
+      if (trSRel < pit.entryStartS - 45 || trSRel > pit.exitEndS + 10) leftPitCorridor = true;
+      if (prevX !== null) truckDist += Math.hypot(tr.x - prevX, tr.y - prevY);
+      prevX = tr.x; prevY = tr.y;
+      if (tr.hooked) sawHooked = true;
+      if (tr.state === 'tow') {
+        sawTow = true;
+        lastTowTr = { s: tr.s, d: tr.d, v: tr.v };
+      }
+    } else if (sawTow && wreck.rec === 'done') {
+      delivered = { tr: lastTowTr, car: { s: wreck.s, d: wreck.d, v: wreck.v } };
+      break;
+    }
+  }
+
+  assert.ok(sawDispatch && sawHooked && sawTow, `Expected full tow recovery for ${scenario.name}`);
+  assert.equal(sawCounterFlow, false, `Expected no counter-flow driving for ${scenario.name}`);
+  assert.equal(leftPitCorridor, false, `Expected tow truck to stay in pit corridor (no full-lap detour) for ${scenario.name}`);
+  assert.ok(truckDist > 20 && truckDist < G.L * 0.12, `Expected short recovery distance (<12% of lap) for ${scenario.name}, got ${truckDist.toFixed(1)}m / ${G.L.toFixed(1)}m`);
+  assert.ok(delivered?.tr, `Expected pit-bay handoff to complete for ${scenario.name}`);
+  {
+    const wallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+    const laneAbs = Math.abs(pit.laneD);
+    const trS = sRelOf(delivered.tr.s), carS = sRelOf(delivered.car.s);
+    assert.ok(trS >= pit.limitStartS + 2 && trS <= pit.limitEndS - 2, `${scenario.name}: truck must be inside pit wall span, got sRel=${trS.toFixed(1)}`);
+    assert.ok(carS >= pit.limitStartS + 2 && carS <= pit.limitEndS - 2, `${scenario.name}: towed car must be inside pit wall span, got sRel=${carS.toFixed(1)}`);
+    assert.ok(delivered.tr.d * pit.side > wallAbs + 0.5 && delivered.tr.d * pit.side >= laneAbs, `${scenario.name}: truck must be behind pit wall and off fast lane, got d=${delivered.tr.d.toFixed(2)}`);
+    assert.ok(delivered.car.d * pit.side > wallAbs + 0.5 && delivered.car.d * pit.side >= laneAbs, `${scenario.name}: towed car must be behind pit wall and off fast lane, got d=${delivered.car.d.toFixed(2)}`);
+    assert.ok(delivered.tr.v < 0.8 && delivered.car.v < 0.6, `${scenario.name}: expected stopped handoff, got tr.v=${delivered.tr.v.toFixed(2)} car.v=${delivered.car.v.toFixed(2)}`);
+  }
+  console.log(`9. Short ${scenario.name} recovery (dist=${truckDist.toFixed(1)}m / ${G.L.toFixed(0)}m, no full lap): PASS`);
 }
 
 console.log('race-control-test: all assertions passed');
