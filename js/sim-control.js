@@ -2,11 +2,10 @@
 import { lineAt, idx, pose, project, surfaceAt, pathCurvature, pitOffsetAt, surfaceDeformDMax } from './geometry.js';
 import { maxCornerSpeedTrig, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, solveTowCableConstraint } from './collisions.js';
-import { getPartSpec } from './data.js';
+import { getPartSpec, clamp, wrapA } from './data.js';
 import { getSurfaceProfile, isDeformableRoadSurface } from './tracks.js';
 
-export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-export const wrapA = a => { a = (a + Math.PI) % (2 * Math.PI); return a < 0 ? a + Math.PI : a - Math.PI; };
+export { clamp, wrapA };
 export const gauss = rng => { let u = 0; for (let i = 0; i < 6; i++) u += rng(); return (u - 3) / Math.sqrt(.5); };
 export const gapOf = (R, a, b) => { let dp = a.p - b.p; dp -= Math.round(dp); return dp * R.G.L; };
 export const sGapOf = (G, a, b) => { let ds = a.s - b.s; if (ds < -G.L * 0.5) ds += G.L; else if (ds > G.L * 0.5) ds -= G.L; return ds; };
@@ -231,10 +230,9 @@ function wrapDs(ds, L) {
 
 const SPILL_BINS = 8;
 const TRACK_CLEAN_COLS = 6;
-export const SURFACE_DEFORM_WIDTH = 4096;
-export const SURFACE_DEFORM_HEIGHT = 256;
-export const SURFACE_DEFORM_MIN_WIDTH = 2048;
-export const SURFACE_DEFORM_MAX_WIDTH = 8192;
+const SURFACE_DEFORM_HEIGHT = 256;
+const SURFACE_DEFORM_MIN_WIDTH = 2048;
+const SURFACE_DEFORM_MAX_WIDTH = 8192;
 
 function nextPow2(n) {
   let p = 1;
@@ -242,7 +240,7 @@ function nextPow2(n) {
   return p;
 }
 
-export function surfaceDeformWidthForLength(L) {
+function surfaceDeformWidthForLength(L) {
   const target = Math.ceil(Math.max(1, L) / 0.45);
   return clamp(nextPow2(target), SURFACE_DEFORM_MIN_WIDTH, SURFACE_DEFORM_MAX_WIDTH);
 }
@@ -964,6 +962,146 @@ export function clearWreck(R, c) {
   c.fire = Math.min(c.fire, 0.12); c.rec = 'done';
 }
 
+function dispatchRecoveryTruck(R, G, pit, pitD, truckHalfL, modL, shortDir, headingFor, isIncomingInPitThroat, ev) {
+  if (!(R.sc > 0 && R.trucks.length < 2)) return;
+  const wait = R.cars.find(c => c.rec === 'wait');
+  if (!wait) return;
+  wait.rec = 'work';
+  const incomingPitBusy = R.trucks.some(isIncomingInPitThroat);
+  let retDir = shortDir(wait.s), dir = -retDir; // drive out the short way, tow back the same short way
+  let spawnS = pit ? (dir > 0 ? modL(pit.limitEndS - 8) : modL(pit.limitStartS + 8)) : 0;
+  let spawnD = (pit && incomingPitBusy) ? (pit.boxD ?? pitD) : pitD;
+  if (pit) {
+    const sRelW = sRelOf(G, wait.s);
+    const pitWallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+    const behindPitWall = wait.d * pit.side >= pitWallAbs;
+    const inPitEntry = sRelW >= pit.entryStartS && sRelW < pit.limitStartS && (behindPitWall || sRelW <= pit.limitStartS - 18 || wait.d * pit.side >= G.hw * 0.5);
+    const inPitLane = sRelW >= pit.limitStartS && sRelW <= pit.limitEndS && behindPitWall;
+    const inPitExit = sRelW > pit.limitEndS && sRelW <= pit.exitEndS;
+    if (inPitEntry || (inPitLane && sRelW <= 0)) {
+      // Direct forward approach from pit entry along the pit lane, then continue forward to pit bay
+      dir = 1; retDir = 1;
+      const spawnSRel = Math.min(pit.limitStartS - 18, sRelW - 22);
+      spawnS = modL(spawnSRel);
+      spawnD = pitOffsetAt(G, spawnSRel);
+    } else if (inPitLane && sRelW > 0) {
+      dir = -1; retDir = -1;
+      const spawnSRel = sRelW <= pit.limitEndS - 30 ? pit.limitEndS - 8 : Math.max(pit.limitEndS + 18, sRelW + 22);
+      spawnS = modL(spawnSRel);
+      spawnD = spawnSRel <= pit.limitEndS ? (incomingPitBusy ? (pit.boxD ?? pitD) : pitD) : pitOffsetAt(G, spawnSRel);
+    } else if (inPitExit) {
+      retDir = -1;
+      if (sRelW >= pit.limitEndS + 26) {
+        dir = 1;
+        spawnS = modL(pit.limitEndS - 8);
+        spawnD = incomingPitBusy ? (pit.boxD ?? pitD) : pitD;
+      } else {
+        dir = -1;
+        const spawnSRel = sRelW + 22;
+        spawnS = modL(spawnSRel);
+        spawnD = pitOffsetAt(G, spawnSRel);
+      }
+    }
+  }
+  const ps0 = pose(G, spawnS, spawnD);
+  const th0 = headingFor(spawnS, dir);
+  R.truckSeq = (R.truckSeq || 0) + 1;
+  R.trucks.push({
+    id: R.truckSeq,
+    p: spawnS / G.L, s: spawnS, d: spawnD, segIdx: idx(G, spawnS),
+    x: ps0.x, y: ps0.y, theta: th0, vx: 0, vy: 0, omega: 0,
+    v: 0, vLon: 0, vLat: 0, beta: 0, axLon: 0, yaw: 0,
+    z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0,
+    isAirborne: false, landImp: 0, rollImp: 0, braking: false,
+    steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0, interlockT: 0,
+    in: { thr: 0, brk: 0, str: 0, rev: false },
+    state: 'enroute', targetCarId: wait.id, workT: 0, workDur: 4.2, crewProg: 0, hooked: false,
+    dir, retDir, counterFlow: dir < 0, afterTurn: 'stage', turnT: 0, turnLegT: 0, turnLeg: 0, creepT: 0,
+    stageT: 0, alignT: 0, alignResets: 0, alignStuckT: 0, alignParked: false,
+    boomLocalX: -truckHalfL * 1.15, carAttachLocalX: R.L * 0.44,
+    cableLen: Math.max(1.2, R.L * 0.55), cableLenNom: Math.max(1.2, R.L * 0.55), cableTension: 0, cableDist: 0, towLoad: 0,
+    boomX: ps0.x, boomY: ps0.y, attachX: ps0.x, attachY: ps0.y,
+    _syncS: spawnS, stuckT: 0, stuckCycles: 0,
+  });
+  ev.push({ type: 'truckDispatch', c: wait });
+}
+
+// Choose accessible hitch end of tgt and compute two-point staging poses in (s, d).
+function computeTruckStaging(R, G, pit, truckHalfL, truckHalfW, modL, headingFor, tr, tgt) {
+  const boundsAt = (sVal, dRef) => {
+    const seg = idx(G, sVal);
+    let lo = -(G.wallNeg?.[seg] ?? R.wall);
+    let hi = (G.wallPos?.[seg] ?? R.wall);
+    if (pit) {
+      const sr = sRelOf(G, sVal);
+      const pitOuter = Math.abs(pit.laneD) + pit.halfW + 0.8;
+      const pitWallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
+      if (sr >= pit.entryStartS && sr <= pit.exitEndS) {
+        if (pit.side > 0) hi = Math.max(hi, pitOuter);
+        else lo = Math.min(lo, -pitOuter);
+      }
+      if (sr >= pit.limitStartS && sr <= pit.limitEndS) {
+        if (dRef * pit.side >= pitWallAbs) {
+          if (pit.side > 0) lo = Math.max(lo, pitWallAbs + 0.35);
+          else hi = Math.min(hi, -(pitWallAbs + 0.35));
+        } else {
+          if (pit.side > 0) hi = Math.min(hi, pitWallAbs - 0.35);
+          else lo = Math.max(lo, -(pitWallAbs - 0.35));
+        }
+      }
+    }
+    return { lo, hi };
+  };
+  const fX = tgt.x + Math.cos(tgt.theta) * (R.L * 0.44);
+  const fY = tgt.y + Math.sin(tgt.theta) * (R.L * 0.44);
+  const rX = tgt.x - Math.cos(tgt.theta) * (R.L * 0.44);
+  const rY = tgt.y - Math.sin(tgt.theta) * (R.L * 0.44);
+  const seg = tgt.segIdx ?? idx(G, tgt.s);
+  const tgtB = boundsAt(tgt.s, tgt.d);
+  const fProj = project(G, fX, fY, seg);
+  const rProj = project(G, rX, rY, seg);
+  const fWallClr = Math.min(tgtB.hi - fProj.d, fProj.d - tgtB.lo);
+  const rWallClr = Math.min(tgtB.hi - rProj.d, rProj.d - tgtB.lo);
+  const retAng = headingFor(tgt.s, tr.retDir);
+  const fAlign = Math.cos(retAng) * (fX - tgt.x) + Math.sin(retAng) * (fY - tgt.y);
+  const rAlign = Math.cos(retAng) * (rX - tgt.x) + Math.sin(retAng) * (rY - tgt.y);
+  // Prefer an end with barrier clearance (> 1.1 m), then the end facing stagePose (+retDir)
+  const fScore = (fWallClr < 1.1 ? -10 : 0) + fAlign;
+  const rScore = (rWallClr < 1.1 ? -10 : 0) + rAlign;
+  const useFront = fScore >= rScore;
+  const ax = useFront ? fX : rX, ay = useFront ? fY : rY;
+  // stagePose sits ~1.3 truck lengths ahead of tgt's bumper along retDir so the reverse leg is short and straight
+  const dStage = truckHalfL * 2.6 + R.L * 0.55;
+  const stageS = modL(tgt.s + tr.retDir * dStage);
+  const stSRel = sRelOf(G, stageS);
+  const stInPit = !!(pit && stSRel >= pit.entryStartS && stSRel <= pit.exitEndS);
+  const stB = boundsAt(stageS, tgt.d);
+  const stPad = stInPit ? 0.35 : 0.8;
+  const stLo = stB.lo + truckHalfW + stPad;
+  const stHi = stB.hi - truckHalfW - stPad;
+  const stageD = stLo <= stHi ? clamp(tgt.d, stLo, stHi) : (stB.lo + stB.hi) * 0.5;
+  // Shift turnPose inward and give extra longitudinal room when tgt is near a wall
+  const nearWall = Math.min(tgtB.hi - tgt.d, tgt.d - tgtB.lo) < 3.2;
+  const dTurn = nearWall ? Math.max(14.0, dStage + 5.5) : Math.max(11.0, dStage + 3.0);
+  const turnS = modL(tgt.s + tr.retDir * dTurn);
+  const tSRel = sRelOf(G, turnS);
+  const tInPit = !!(pit && tSRel >= pit.entryStartS && tSRel <= pit.exitEndS);
+  const tB = boundsAt(turnS, tgt.d);
+  const tPad = tInPit ? 0.4 : 1.2;
+  const tLo = tB.lo + truckHalfW + tPad;
+  const tHi = tB.hi - truckHalfW - tPad;
+  let turnD;
+  if (tInPit) {
+    turnD = tLo <= tHi ? clamp(tgt.d, tLo, tHi) : (tB.lo + tB.hi) * 0.5;
+  } else {
+    const turnMargin = nearWall ? Math.min(G.hw * 0.55, 4.2) : 0;
+    const maxTurnDPos = nearWall ? Math.min(G.hw * 0.85, Math.max(0, tHi - turnMargin)) : Math.max(0, tHi);
+    const maxTurnDNeg = nearWall ? Math.min(G.hw * 0.85, Math.max(0, -tLo - turnMargin)) : Math.max(0, -tLo);
+    turnD = clamp(tgt.d, -maxTurnDNeg, maxTurnDPos);
+  }
+  return { useFront, ax, ay, stageS, stageD, turnS, turnD, axisAng: headingFor(stageS, tr.retDir), inPit: stInPit, lo: stLo, hi: stHi };
+}
+
 export function trucksTick(R, h, rng, ev) {
   const G = R.G, pit = G.pit, pitD = pit?.fastD ?? pit?.laneD ?? (G.pitSide * G.hw * 1.6), maxSpd = Math.min(18, Math.max(12, R.k * 0.28));
   const truckSpec = R.truckSpec;
@@ -989,145 +1127,8 @@ export function trucksTick(R, h, rng, ev) {
     return ot.dir > 0 ? (os >= pit.entryStartS - 50 && os <= pit.exitEndS) : (os <= pit.exitEndS + 50 && os >= pit.entryStartS);
   };
 
-  if (R.sc > 0 && R.trucks.length < 2) {
-    const wait = R.cars.find(c => c.rec === 'wait');
-    if (wait) {
-      wait.rec = 'work';
-      const incomingPitBusy = R.trucks.some(isIncomingInPitThroat);
-      let retDir = shortDir(wait.s), dir = -retDir; // drive out the short way, tow back the same short way
-      let spawnS = pit ? (dir > 0 ? modL(pit.limitEndS - 8) : modL(pit.limitStartS + 8)) : 0;
-      let spawnD = (pit && incomingPitBusy) ? (pit.boxD ?? pitD) : pitD;
-      if (pit) {
-        const sRelW = sRelOf(G, wait.s);
-        const pitWallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
-        const behindPitWall = wait.d * pit.side >= pitWallAbs;
-        const inPitEntry = sRelW >= pit.entryStartS && sRelW < pit.limitStartS && (behindPitWall || sRelW <= pit.limitStartS - 18 || wait.d * pit.side >= G.hw * 0.5);
-        const inPitLane = sRelW >= pit.limitStartS && sRelW <= pit.limitEndS && behindPitWall;
-        const inPitExit = sRelW > pit.limitEndS && sRelW <= pit.exitEndS;
-        if (inPitEntry || (inPitLane && sRelW <= 0)) {
-          // Direct forward approach from pit entry along the pit lane, then continue forward to pit bay
-          dir = 1; retDir = 1;
-          const spawnSRel = Math.min(pit.limitStartS - 18, sRelW - 22);
-          spawnS = modL(spawnSRel);
-          spawnD = pitOffsetAt(G, spawnSRel);
-        } else if (inPitLane && sRelW > 0) {
-          dir = -1; retDir = -1;
-          const spawnSRel = sRelW <= pit.limitEndS - 30 ? pit.limitEndS - 8 : Math.max(pit.limitEndS + 18, sRelW + 22);
-          spawnS = modL(spawnSRel);
-          spawnD = spawnSRel <= pit.limitEndS ? (incomingPitBusy ? (pit.boxD ?? pitD) : pitD) : pitOffsetAt(G, spawnSRel);
-        } else if (inPitExit) {
-          retDir = -1;
-          if (sRelW >= pit.limitEndS + 26) {
-            dir = 1;
-            spawnS = modL(pit.limitEndS - 8);
-            spawnD = incomingPitBusy ? (pit.boxD ?? pitD) : pitD;
-          } else {
-            dir = -1;
-            const spawnSRel = sRelW + 22;
-            spawnS = modL(spawnSRel);
-            spawnD = pitOffsetAt(G, spawnSRel);
-          }
-        }
-      }
-      const ps0 = pose(G, spawnS, spawnD);
-      const th0 = headingFor(spawnS, dir);
-      R.truckSeq = (R.truckSeq || 0) + 1;
-      R.trucks.push({
-        id: R.truckSeq,
-        p: spawnS / G.L, s: spawnS, d: spawnD, segIdx: idx(G, spawnS),
-        x: ps0.x, y: ps0.y, theta: th0, vx: 0, vy: 0, omega: 0,
-        v: 0, vLon: 0, vLat: 0, beta: 0, axLon: 0, yaw: 0,
-        z: 0, vz: 0, pitch: 0, roll: 0, pitchRate: 0, rollRate: 0,
-        isAirborne: false, landImp: 0, rollImp: 0, braking: false,
-        steerBias: 0, latGripPen: 0, frontAeroLoss: 0, rearAeroLoss: 0, puncture: 0, interlockT: 0,
-        in: { thr: 0, brk: 0, str: 0, rev: false },
-        state: 'enroute', targetCarId: wait.id, workT: 0, workDur: 4.2, crewProg: 0, hooked: false,
-        dir, retDir, counterFlow: dir < 0, afterTurn: 'stage', turnT: 0, turnLegT: 0, turnLeg: 0, creepT: 0,
-        stageT: 0, alignT: 0, alignResets: 0, alignStuckT: 0, alignParked: false,
-        boomLocalX: -truckHalfL * 1.15, carAttachLocalX: R.L * 0.44,
-        cableLen: Math.max(1.2, R.L * 0.55), cableLenNom: Math.max(1.2, R.L * 0.55), cableTension: 0, cableDist: 0, towLoad: 0,
-        boomX: ps0.x, boomY: ps0.y, attachX: ps0.x, attachY: ps0.y,
-        _syncS: spawnS, stuckT: 0, stuckCycles: 0,
-      });
-      ev.push({ type: 'truckDispatch', c: wait });
-    }
-  }
-
-  // Choose accessible hitch end of tgt and compute two-point staging poses in (s, d).
-  const computeStaging = (tr, tgt) => {
-    const boundsAt = (sVal, dRef) => {
-      const seg = idx(G, sVal);
-      let lo = -(G.wallNeg?.[seg] ?? R.wall);
-      let hi = (G.wallPos?.[seg] ?? R.wall);
-      if (pit) {
-        const sr = sRelOf(G, sVal);
-        const pitOuter = Math.abs(pit.laneD) + pit.halfW + 0.8;
-        const pitWallAbs = G.hw + (Math.abs(pit.laneD) - pit.halfW - G.hw) * 0.5;
-        if (sr >= pit.entryStartS && sr <= pit.exitEndS) {
-          if (pit.side > 0) hi = Math.max(hi, pitOuter);
-          else lo = Math.min(lo, -pitOuter);
-        }
-        if (sr >= pit.limitStartS && sr <= pit.limitEndS) {
-          if (dRef * pit.side >= pitWallAbs) {
-            if (pit.side > 0) lo = Math.max(lo, pitWallAbs + 0.35);
-            else hi = Math.min(hi, -(pitWallAbs + 0.35));
-          } else {
-            if (pit.side > 0) hi = Math.min(hi, pitWallAbs - 0.35);
-            else lo = Math.max(lo, -(pitWallAbs - 0.35));
-          }
-        }
-      }
-      return { lo, hi };
-    };
-    const fX = tgt.x + Math.cos(tgt.theta) * (R.L * 0.44);
-    const fY = tgt.y + Math.sin(tgt.theta) * (R.L * 0.44);
-    const rX = tgt.x - Math.cos(tgt.theta) * (R.L * 0.44);
-    const rY = tgt.y - Math.sin(tgt.theta) * (R.L * 0.44);
-    const seg = tgt.segIdx ?? idx(G, tgt.s);
-    const tgtB = boundsAt(tgt.s, tgt.d);
-    const fProj = project(G, fX, fY, seg);
-    const rProj = project(G, rX, rY, seg);
-    const fWallClr = Math.min(tgtB.hi - fProj.d, fProj.d - tgtB.lo);
-    const rWallClr = Math.min(tgtB.hi - rProj.d, rProj.d - tgtB.lo);
-    const retAng = headingFor(tgt.s, tr.retDir);
-    const fAlign = Math.cos(retAng) * (fX - tgt.x) + Math.sin(retAng) * (fY - tgt.y);
-    const rAlign = Math.cos(retAng) * (rX - tgt.x) + Math.sin(retAng) * (rY - tgt.y);
-    // Prefer an end with barrier clearance (> 1.1 m), then the end facing stagePose (+retDir)
-    const fScore = (fWallClr < 1.1 ? -10 : 0) + fAlign;
-    const rScore = (rWallClr < 1.1 ? -10 : 0) + rAlign;
-    const useFront = fScore >= rScore;
-    const ax = useFront ? fX : rX, ay = useFront ? fY : rY;
-    // stagePose sits ~1.3 truck lengths ahead of tgt's bumper along retDir so the reverse leg is short and straight
-    const dStage = truckHalfL * 2.6 + R.L * 0.55;
-    const stageS = modL(tgt.s + tr.retDir * dStage);
-    const stSRel = sRelOf(G, stageS);
-    const stInPit = !!(pit && stSRel >= pit.entryStartS && stSRel <= pit.exitEndS);
-    const stB = boundsAt(stageS, tgt.d);
-    const stPad = stInPit ? 0.35 : 0.8;
-    const stLo = stB.lo + truckHalfW + stPad;
-    const stHi = stB.hi - truckHalfW - stPad;
-    const stageD = stLo <= stHi ? clamp(tgt.d, stLo, stHi) : (stB.lo + stB.hi) * 0.5;
-    // Shift turnPose inward and give extra longitudinal room when tgt is near a wall
-    const nearWall = Math.min(tgtB.hi - tgt.d, tgt.d - tgtB.lo) < 3.2;
-    const dTurn = nearWall ? Math.max(14.0, dStage + 5.5) : Math.max(11.0, dStage + 3.0);
-    const turnS = modL(tgt.s + tr.retDir * dTurn);
-    const tSRel = sRelOf(G, turnS);
-    const tInPit = !!(pit && tSRel >= pit.entryStartS && tSRel <= pit.exitEndS);
-    const tB = boundsAt(turnS, tgt.d);
-    const tPad = tInPit ? 0.4 : 1.2;
-    const tLo = tB.lo + truckHalfW + tPad;
-    const tHi = tB.hi - truckHalfW - tPad;
-    let turnD;
-    if (tInPit) {
-      turnD = tLo <= tHi ? clamp(tgt.d, tLo, tHi) : (tB.lo + tB.hi) * 0.5;
-    } else {
-      const turnMargin = nearWall ? Math.min(G.hw * 0.55, 4.2) : 0;
-      const maxTurnDPos = nearWall ? Math.min(G.hw * 0.85, Math.max(0, tHi - turnMargin)) : Math.max(0, tHi);
-      const maxTurnDNeg = nearWall ? Math.min(G.hw * 0.85, Math.max(0, -tLo - turnMargin)) : Math.max(0, -tLo);
-      turnD = clamp(tgt.d, -maxTurnDNeg, maxTurnDPos);
-    }
-    return { useFront, ax, ay, stageS, stageD, turnS, turnD, axisAng: headingFor(stageS, tr.retDir), inPit: stInPit, lo: stLo, hi: stHi };
-  };
+  dispatchRecoveryTruck(R, G, pit, pitD, truckHalfL, modL, shortDir, headingFor, isIncomingInPitThroat, ev);
+  const computeStaging = (tr, tgt) => computeTruckStaging(R, G, pit, truckHalfL, truckHalfW, modL, headingFor, tr, tgt);
 
   const syncTruckIfTeleported = tr => {
     if (Math.abs(wrapDs(tr.s - (tr._syncS ?? tr.s), G.L)) > 1.5) {

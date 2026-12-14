@@ -1,6 +1,6 @@
 // Post-race replay recorder, frame interpolator, incident jumper, and playback bar UI.
 
-const REPLAY_DT = 0.10, REPLAY_MAX_FRAMES = 4000;
+const REPLAY_DT = 0.10, REPLAY_MAX_FRAMES = 12000;
 const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
 const fmtClock = s => { const m = Math.floor(Math.max(0, s) / 60), r = Math.floor(Math.max(0, s) % 60); return `${m}:${String(r).padStart(2, '0')}`; };
 
@@ -13,7 +13,14 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
   }
 
   function captureReplayFrame(race) {
-    if (!race || replay.frames.length >= REPLAY_MAX_FRAMES) return;
+    if (!race) return;
+    if (replay.frames.length >= REPLAY_MAX_FRAMES) {
+      replay.frames.shift();
+      const tMin = replay.frames[0]?.t ?? 0;
+      if (replay.incidents.length && replay.incidents[0].t < tMin) {
+        replay.incidents = replay.incidents.filter(inc => inc.t >= tMin);
+      }
+    }
     replay.frames.push({
       t: race.t,
       sc: race.sc || 0,
@@ -126,9 +133,11 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
   function updateReplayUI() {
     const frames = replay.frames;
     if (!frames.length) return;
-    const tEnd = Math.max(0.01, frames[frames.length - 1].t);
+    const tStart = frames[0].t;
+    const tEnd = frames[frames.length - 1].t;
+    const span = Math.max(0.01, tEnd - tStart);
     const rngEl = $('rep-range');
-    if (rngEl) rngEl.value = String(Math.round((replay.t / tEnd) * 1000));
+    if (rngEl) rngEl.value = String(Math.round(((replay.t - tStart) / span) * 1000));
     const tmEl = $('rep-time');
     if (tmEl) tmEl.textContent = `${fmtClock(replay.t)} / ${fmtClock(tEnd)}`;
     const plEl = $('rep-play');
@@ -142,7 +151,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const n = replay.incidents.length;
     replay.incIdx = ((idx % n) + n) % n;
     const inc = replay.incidents[replay.incIdx];
-    replay.t = Math.max(0, inc.t - 2.5);
+    const tStart = replay.frames[0]?.t ?? 0;
+    replay.t = Math.max(tStart, inc.t - 2.5);
     replay.playing = true;
     if (Number.isFinite(inc.carId)) { view.cutTo(inc.carId); view.setFollow(true); }
     const lbl = $('rep-label'); if (lbl) lbl.textContent = inc.label;
@@ -155,15 +165,18 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     showOv(null);
     const bar = $('replaybar'); if (bar) bar.hidden = false;
     const pins = $('rep-pins');
-    const tEnd = Math.max(0.01, replay.frames[replay.frames.length - 1].t);
+    const tStart = replay.frames[0].t;
+    const tEnd = replay.frames[replay.frames.length - 1].t;
+    const span = Math.max(0.01, tEnd - tStart);
+    replay.incidents = replay.incidents.filter(inc => inc.t >= tStart && inc.t <= tEnd);
     if (pins) {
       pins.innerHTML = replay.incidents.map((inc, i) =>
-        `<button class="rep-pin ${inc.type}" data-inc="${i}" style="left:${Math.min(100, Math.max(0, (inc.t / tEnd) * 100)).toFixed(1)}%" title="${esc(inc.label)} (${fmtClock(inc.t)})"></button>`
+        `<button class="rep-pin ${inc.type}" data-inc="${i}" style="left:${Math.min(100, Math.max(0, ((inc.t - tStart) / span) * 100)).toFixed(1)}%" title="${esc(inc.label)} (${fmtClock(inc.t)})"></button>`
       ).join('');
     }
     const lbl = $('rep-label');
     if (replay.incidents.length) jumpToIncident(0);
-    else { replay.t = 0; replay.playing = true; if (lbl) lbl.textContent = 'Full race replay'; updateReplayUI(); }
+    else { replay.t = tStart; replay.playing = true; if (lbl) lbl.textContent = 'Full race replay'; updateReplayUI(); }
   }
 
   function exitReplay() {
@@ -188,8 +201,9 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
   function cycleSpeed() { const spds = [0.5, 1, 2, 4]; replay.spd = spds[(spds.indexOf(replay.spd) + 1) % spds.length]; updateReplayUI(); }
   function scrub(norm) {
     if (!replay.frames.length) return;
+    const tStart = replay.frames[0].t;
     const tEnd = replay.frames[replay.frames.length - 1].t;
-    replay.t = norm * tEnd;
+    replay.t = tStart + norm * (tEnd - tStart);
     replay.playing = false;
     updateReplayUI();
   }

@@ -5,7 +5,7 @@ import { newRace, grid, step, standings, raceLaps, lapTime, isExciting, deploySa
 import { makeView } from './render.js';
 import { drawCar } from './render-art.js';
 import { geo } from './geometry.js';
-import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
+import { treeFor, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
 import { nodeCost, lapMoney, finishMoney, sectorMoney, fastestLapMoney } from './economy.js';
 import { DEFAULT_POLICY, createSeason, seasonStandings, seasonRival, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
@@ -34,7 +34,7 @@ const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unloc
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
   mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', audioVol: 0.7, acousticRays: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
-let S = fresh(), migrated = false;
+let S = fresh(), migrated = false, loadFailed = false, saveWarned = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
   if (d && d.v === 3) {
@@ -58,14 +58,20 @@ try {
     }
   }
   if (!TIER[S.tier]) S.tier = 'kart';
-} catch (e) { }
+} catch (e) { loadFailed = true; S = fresh(); }
 if (DEV) {
   const qTier = new URLSearchParams(location.search).get('tier');
   if (qTier && TIER[qTier]) { if (!S.unlocked.includes(qTier)) S.unlocked.push(qTier); S.tier = qTier; }
 }
 S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
 let debugSession = false;
-const save = () => { if (debugSession) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
+const save = () => {
+  if (debugSession || loadFailed) return;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) {
+    if (!saveWarned) { saveWarned = true; toast('Could not save progress to browser storage.'); }
+  }
+};
 
 /* ---------- derived ---------- */
 const tier = () => TIER[S.tier];
@@ -130,7 +136,7 @@ function setTv(on) {
 }
 if (S.tvCam) tv = createDirector();
 const SPEEDS = [1, 2, 5, 10];
-let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
+let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, pendingAwaySec = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
 const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv });
 function aiField() {
   return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
@@ -244,13 +250,14 @@ function endRace() {
   phase = 'done'; doneT = 6;
   renderResults(order, out ? 0 : pos, cash, fm, bopNote, sp.bonus, seasonNote, story); showOv('res');
   checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); renderJournal(); save();
+  if (pendingAwaySec >= 30) { const sec = pendingAwaySec; pendingAwaySec = 0; away(sec); }
 }
 function checkUnlocks() {
   for (const t of TIERS) if (!S.unlocked.includes(t.id) && isUnlocked(t.id)) { S.unlocked.push(t.id); toast(`${t.n} unlocked! Find it in the career tree.`); }
 }
 // Offline: keep racing the current series and circuit at half rate.
 function away(sec) {
-  if (!(sec >= 30)) return;
+  if (debugSession || !(sec >= 30)) return;
   sec = Math.min(sec, 8 * 3600);
   const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
   const pos = 1 + seasonOf(t.id).rivals.filter(r => comp(r.st) > eff).length; // typical finish against this season's field
@@ -261,7 +268,7 @@ function away(sec) {
     cash += off.bonusCash; fm += off.bonusFame;
   }
   S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += whole;
-  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor();
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); save();
   toast(`While you were away (${dur(sec)}): about ${whole} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
 }
 
@@ -344,16 +351,15 @@ function updateGarage() {
   const t = tier(), lv = lvOf(t.id), nodes = treeFor(t.id);
   for (const n of nodes) {
     const btn = document.querySelector(`[data-buy="${n.key}"]`); if (!btn) continue;
-    const l = lv[n.key] || 0, mx = l >= n.max, ok = reqMet(n, lv), c = nodeCost(t, n, l);
-    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv ${n.reqLv}` : usd(c);
-    btn.disabled = mx || !ok || S.money < c;
-    btn.classList.toggle('lock', !ok && !mx);
+    const l = lv[n.key] || 0, mx = l >= n.max, c = nodeCost(t, n, l);
+    btn.textContent = mx ? 'Maxed' : usd(c);
+    btn.disabled = mx || S.money < c;
   }
 }
 $('garage').addEventListener('click', e => {
   const b = e.target.closest('[data-buy]'); if (!b) return;
   const t = tier(), lv = lvOf(t.id), n = treeFor(t.id).find(x => x.key === b.dataset.buy), l = lv[n.key] || 0, c = nodeCost(t, n, l);
-  if (l >= n.max || !reqMet(n, lv) || S.money < c) return;
+  if (l >= n.max || S.money < c) return;
   S.money -= c; lv[n.key] = l + 1;
   S.journal.unshift({ s: t.n, n: n.n, l: l + 1, x: flavor(t.id, n.type, l + 1) }); S.journal.length = Math.min(S.journal.length, 80);
   renderJournal();
@@ -509,7 +515,7 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
+  S = fresh(); loadFailed = false; saveWarned = false; speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
 function updateStratSummary() {
   const t = tier(), pol = policyOf(S.tier), parts = [];
@@ -746,6 +752,7 @@ function loop(now) {
 syncControls(); syncTeamForm();
 setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); checkUnlocks();
 if (migrated) toast('Welcome back! Your team, bank and fame carried over to the new version. Every series now has its own garage.');
+if (loadFailed) toast('Saved progress could not be read. Autosave is paused until you reset progress.');
 away((Date.now() - S.last) / 1000); S.last = Date.now();
 drawPreview(); hud(); save();
 const ro = new ResizeObserver(() => { view.layout(); drawPreview(); }); ro.observe($('fig'));
@@ -754,7 +761,13 @@ requestAnimationFrame(loop);
 setInterval(save, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { save(); audio.setSuspended(true); }
-  else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); audio.setSuspended(false); }
+  else {
+    const awaySec = (Date.now() - S.last) / 1000;
+    S.last = Date.now(); lt = performance.now(); audio.setSuspended(false);
+    if (debugSession) return;
+    if (phase === 'racing' || phase === 'lights') pendingAwaySec += awaySec;
+    else away(awaySec);
+  }
 });
 $('audio-btn')?.addEventListener('click', () => setAudioOn(!audioOn));
 $('audio-vol')?.addEventListener('input', e => { S.audioVol = (+e.target.value) / 100; audio.setVolume(S.audioVol); save(); });

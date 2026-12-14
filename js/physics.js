@@ -1,4 +1,5 @@
 // 2D Rigid-Body + Pacejka Tire Physics
+import { clamp } from './data.js';
 
 export const RHO = 1.225;
 export const GRAV = 9.81;
@@ -24,8 +25,6 @@ export const VEH = {
   proto:   { openWheel: false, Ix: 340, Iy: 1080, trackW: 1.62, rideH: 0.055, kSusp: 90000,  cSusp: 5500, kArb: 34000, bumpGap: 0.022, bumpK: 300000, mass: 930,  Iz: 1220, wb: 2.95, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.72, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.63, driveBias: 0,    maxDriveG: 1.40, maxBrakeG: 3.30, CdA: 0.86, ClA: 2.40, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
   hyper:   { openWheel: false, Ix: 380, Iy: 1250, trackW: 1.64, rideH: 0.060, kSusp: 88000,  cSusp: 5400, kArb: 32000, bumpGap: 0.024, bumpK: 290000, mass: 1060, Iz: 1450, wb: 3.15, wf: 0.46, hcg: 0.34, maxSteer: 0.42, mu0: 1.75, loadSens: 0.045, B: 11.5, C: 1.48, E: -0.35, rearGripBias: 1.08, brakeBias: 0.62, driveBias: 0.20, maxDriveG: 1.45, maxBrakeG: 3.40, CdA: 0.86, ClA: 2.60, aeroBal: 0.42, Crr: 0.015, relaxLen: 0.26 },
 };
-
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 export function buildSpec(tier) {
   const base = VEH[tier.spec || tier.car] || VEH.gt;

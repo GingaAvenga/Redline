@@ -3,7 +3,7 @@ import { TIER } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { geo } from '../js/geometry.js';
 import { DNF_SHARE, finishMoney, lapMoney, nodeCost } from '../js/economy.js';
-import { reqMet, treeFor, treeProgress, playerStats, aiStats, driverTraits, ARCHETYPES } from '../js/skills.js';
+import { treeFor, treeProgress, playerStats, aiStats, driverTraits, ARCHETYPES } from '../js/skills.js';
 const ARCHS = Object.keys(ARCHETYPES);
 import { createSeason, seasonStandings, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from '../js/season.js';
 import { newRace, grid, step, evalPolicyMode } from '../js/sim.js';
@@ -25,9 +25,6 @@ for (let l = 0; l < root.max; l++) {
 assert.equal(finishMoney(tier, 1, false, 1), tier.purse);
 assert.equal(finishMoney(tier, 1, true, 1), tier.purse * DNF_SHARE);
 assert.ok(lapMoney(tier, 10, 1) > 0);
-
-// reqMet: every upgrade in every series is open from the start
-for (const t of Object.values(TIER)) for (const n of treeFor(t.id)) assert.equal(reqMet(n, {}), true, `${t.id} ${n.key} should be open`);
 
 // treeProgress
 assert.equal(treeProgress(tier.id, {}).done, false);

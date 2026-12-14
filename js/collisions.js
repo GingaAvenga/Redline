@@ -1,7 +1,5 @@
 // 2D OBB Collision Detection, Sequential Impulse Solver & Barrier Impacts
-import { CAR_SHAPES, getPartSpec } from './data.js';
-
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+import { CAR_SHAPES, getPartSpec, clamp } from './data.js';
 
 // Reusable zero-allocation scratch buffers for OBB narrowphase
 const _cAx = new Float64Array(4);
@@ -223,7 +221,7 @@ export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel 
 
 // 3D crash response: converts a planar impact impulse at a world contact point into pitch/roll rate
 // (nose-dive, inside wheels hiking, slap-back) plus a vertical wedge pop on hard hits.
-export function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg, skipVz = false) {
+function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg, skipVz = false) {
   const jMag = Math.hypot(jx, jy);
   if (!(jMag >= mass * 0.25)) return 0;
   const cosT = Math.cos(car.theta), sinT = Math.sin(car.theta);

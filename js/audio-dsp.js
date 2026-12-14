@@ -1,6 +1,7 @@
 // Audio DSP primitives: firing-order combustion AudioWorklet source, procedural noise/venue IR, and bank mixing.
+import { clamp } from './data.js';
 
-export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+export { clamp };
 
 export function safeSet(param, value, now, tau = 0.03) {
   if (!param || !Number.isFinite(value)) return;

@@ -45,7 +45,7 @@ function forEachDentMesh(node, fn) {
   for (let i = 0; i < kids.length; i++) forEachDentMesh(kids[i], fn);
 }
 
-export function applySlotMeshDents(anchor, dmg, L, W) {
+function applySlotMeshDents(anchor, dmg, L, W) {
   if (!anchor) return;
   const ud = anchor.userData || (anchor.userData = {});
   const ver = dmg?.dentVer || 0;

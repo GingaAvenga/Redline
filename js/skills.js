@@ -59,14 +59,13 @@ const TREES = {
 const TREE_OF = { kart: 'kart', f4: 'f4', f2: 'f2', gp: 'gp', nxt: 'nxt', indy: 'indy', late: 'stock', truck: 'stock', cup: 'stock', gt4: 'gt', gt3: 'gt', lmp2: 'proto', hyper: 'hyper' };
 export const BRANCH_NAMES = { car: 'Car', driver: 'Driver', ops: 'Team operations' };
 
-// Flat list of nodes for a series, with branch and index. Every upgrade is open from the start, so players
-// can build toward the circuits they race (req/reqLv stay in the data shape for any future gated node).
+// Flat list of nodes for a series, with branch and index. Every upgrade is open from the start,
+// so players can build toward the circuits they race.
 export function treeFor(tierId) {
   const t = TREES[TREE_OF[tierId]], out = [];
-  for (const b of ['car', 'driver', 'ops']) t[b].forEach(([type, n, d], i) => out.push({ key: b + ':' + type, type, n, d, b, i, req: null, reqLv: 0, ...NODE[type] }));
+  for (const b of ['car', 'driver', 'ops']) t[b].forEach(([type, n, d], i) => out.push({ key: b + ':' + type, type, n, d, b, i, ...NODE[type] }));
   return out;
 }
-export const reqMet = (node, lv) => !node.req || (lv[node.req] || 0) >= node.reqLv;
 
 const BASE = () => ({ pace: 1, grip: 1, top: 1, wear: 1, safe: 1, craft: .5, launch: 1, noise: .012, rel: .06, stop: 3, prize: 1, drs: .035, om: .035, ers: 1, p2p: 10, hybrid: .015, draft: 1, fuel: 1, twoTire: false });
 

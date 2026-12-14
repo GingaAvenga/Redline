@@ -634,11 +634,11 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-export const ISO_DEFAULT_YAW_DEG = 28;
+const ISO_DEFAULT_YAW_DEG = 28;
 export const ISO_DEFAULT_YAW = (ISO_DEFAULT_YAW_DEG * Math.PI) / 180;
-export const ISO_DEFAULT_PITCH_DEG = 52;
-export const ISO_MIN_PITCH_DEG = 7;
-export const ISO_MAX_PITCH_DEG = 80;
+const ISO_DEFAULT_PITCH_DEG = 52;
+const ISO_MIN_PITCH_DEG = 7;
+const ISO_MAX_PITCH_DEG = 80;
 export const ISO_DEFAULT_PITCH = (ISO_DEFAULT_PITCH_DEG * Math.PI) / 180;
 export const ISO_MIN_PITCH = (ISO_MIN_PITCH_DEG * Math.PI) / 180;
 export const ISO_MAX_PITCH = (ISO_MAX_PITCH_DEG * Math.PI) / 180;

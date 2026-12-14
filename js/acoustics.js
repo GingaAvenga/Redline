@@ -3,6 +3,7 @@
 // Zero DOM / zero Web Audio dependencies so it runs in Node tests and the standalone bundler.
 import { pose } from './geometry.js';
 import { inPoly as inPolyRings } from './render-env.js';
+import { clamp } from './data.js';
 
 export const SPEED_OF_SOUND = 343;
 
@@ -22,8 +23,6 @@ export const ENGINE_PROFILES = {
   hyper: { cyl: 6, stroke: 4, idleRpm: 2800,  redlineRpm: 9800,  gears: [0.27, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 1.0], lope: 0.04, rasp: 0.52, turbo: 0.50, ers: 0.70, exhaustHz: 245, vol: 0.88, gearWhine: 0.88 },
   tow_diesel: { cyl: 6, stroke: 4, idleRpm: 720, redlineRpm: 2800, gears: [0.22, 0.38, 0.56, 0.77, 1.0], lope: 0.24, rasp: 0.74, turbo: 0.44, ers: 0.00, exhaustHz: 110, vol: 0.94, diesel: true, gearWhine: 0.08 },
 };
-
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 export function createDrivetrain(tierId, vmaxMps = 65) {
   const prof = ENGINE_PROFILES[tierId] || ENGINE_PROFILES.gt3;
