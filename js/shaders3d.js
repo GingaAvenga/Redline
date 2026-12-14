@@ -240,11 +240,11 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale, sur
   if (camInfo.mode === 'ground') {
     uniforms.uGrassCam.value.set(0, 0, 0, 0);
   } else {
-    // Orthographic camera: map visible viewport half-height to effective viewing distance in meters
-    // so full-circuit overview and 2D top-down view collapse upper shells cleanly while close zoom shows fuzzy turf.
+    // Orthographic camera: keep upper shells active across all iso zoom levels and tilt angles;
+    // hide stacked shells only in flat 2D top-down mode.
     const effDistM = (camInfo.halfH || 0) * 1.15 * invScale;
     uniforms.uGrassCam.value.set(camInfo.targetX || 0, camInfo.targetZ || 0, 1, effDistM);
-    shellsVisible = camInfo.mode !== 'top' && effDistM < 95;
+    shellsVisible = camInfo.mode !== 'top';
   }
   const shells = uniforms._shellMeshes;
   if (shells) {
@@ -358,10 +358,8 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
       .replace(
         '#include <clipping_planes_fragment>',
         `vec2 gMeter = vGrassWorldPos.xz * uInvScale;
-        float gDistM = uGrassCam.z > 0.5
-          ? max(uGrassCam.w, length(vGrassWorldPos.xz - uGrassCam.xy) * uInvScale)
-          : distance(cameraPosition, vGrassWorldPos) * uInvScale;
-        float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
+        float gDistW = uGrassCam.z > 0.5 ? 0.0 : distance(cameraPosition, vGrassWorldPos);
+        float gDistFade = 1.0 - smoothstep(1000.0, 1800.0, gDistW);
         ${useTrackSD ? 'vec4 gSurf = rlSampleSurface(vTrackSD);' : 'vec4 gSurf = vec4(0.0);'}
         float gTearDrive = max(gSurf.r, gSurf.b);
         float gMaskF = ${useGrassMask ? 'rlSampleGrassMask(gMeter)' : '1.0'};
@@ -377,6 +375,9 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         float gAa = length(fwidth(gMeter));
         float gWFine = 1.0 - smoothstep(0.03, 0.14, gAa);
         float gWMid = 1.0 - smoothstep(0.08, 0.32, gAa);
+        float gWCoarse = 1.0 - smoothstep(0.22, 0.75, gAa);
+        float gWClump = 1.0 - smoothstep(0.50, 1.80, gAa);
+        gClump = mix(0.5, gClump, gWClump);
         vec2 gWarp = vec2(
           rlNoise2(gMeter * 1.15 + vec2(3.1, 7.4)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(11.2, 5.8)),
           rlNoise2(gMeter * 1.15 + vec2(19.7, 11.2)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(27.4, 15.3))
@@ -385,7 +386,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec2 gO1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos * 4.3);
         vec2 gO2 = mat2(0.0523, -0.9986, 0.9986, 0.0523) * (gPos * 9.1) + vec2(13.7, 29.3);
         vec2 gO3 = mat2(-0.8572, -0.5150, 0.5150, -0.8572) * (gPos * 17.7) + vec2(41.2, 17.9);
-        float gN1 = rlNoise2(gO1);
+        float gN1 = mix(0.55, rlNoise2(gO1), gWCoarse);
         float gN2 = mix(0.55, rlNoise2(gO2), gWMid);
         float gN3 = mix(0.55, rlNoise2(gO3), gWFine);
         float gTuft = smoothstep(0.10, 0.88, gN1 * 0.45 + gN2 * 0.35 + gN3 * 0.20);
@@ -405,7 +406,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
           ? (useEdgeAttr ? 'mix(mix(0.92, 0.44, gDistFade * vGrassEdgeTaper), 1.0, smoothstep(0.14, 0.48, max(gTearDrive, gSurf.g)))' : '0.92')
-          : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
+          : 'mix(0.92, mix(0.40, 1.12, pow(uShellHeight, 0.82)), gDistFade)'};
         diffuseColor.rgb *= gAo;
         ${isBase && useTrackSD ? `
         // Rich damp brown earth modulated by isotropic world-space fBm (deep wet trough -> subtle disturbed soil lip)
@@ -425,8 +426,8 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           diffuseColor.rgb = mix(diffuseColor.rgb, gMudCol, gMudMix);
         }
         ` : !isBase ? `
-        vec3 gTipTint = mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25));
-        diffuseColor.rgb *= gTipTint * mix(0.92, 1.08, gClump);
+        vec3 gTipTint = mix(vec3(1.0), mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25)), gDistFade);
+        diffuseColor.rgb *= gTipTint * mix(1.0, mix(0.92, 1.08, gClump), gDistFade);
         ` : ''}`
       )
       .replace(

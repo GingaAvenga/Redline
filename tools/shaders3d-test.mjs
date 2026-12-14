@@ -426,7 +426,9 @@ for (const id of TEST_IDS) {
     assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
     assert.ok(sampleShellShader.fragmentShader.includes('fwidth(gMeter)'), 'upper shell must anti-alias high-freq octaves with fwidth');
     assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
-    assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
+    assert.ok(!sampleShellShader.fragmentShader.includes('length(vGrassWorldPos.xz - uGrassCam.xy)'), 'upper shell must not cut off in a circle around ortho camera center');
+    assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(1000.0, 1800.0, gDistW)'), 'upper shell far fade must sit past the visible ground horizon');
+    assert.ok(sampleShellShader.fragmentShader.includes('gWCoarse'), 'upper shell must anti-alias coarse blade octave with fwidth');
     assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
     const globalShellShader = compileMaterialHook(globalShells[0].material, `${id}:grass-global-shell`);
     assert.ok(globalShellShader.fragmentShader.includes('rlSampleGrassMask'), 'global shell must sample static grass-exclusion mask');
@@ -452,7 +454,9 @@ for (const id of TEST_IDS) {
     sceneObj.update(6.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 40 * scale });
     assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must be visible at close zoom`);
     sceneObj.update(6.1, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 100 * scale });
-    assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in ortho when effDistM >= 95`);
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must stay visible in iso at wide zoom`);
+    sceneObj.update(6.12, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 400 * scale });
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must stay visible in iso at full-circuit zoom`);
     sceneObj.update(6.15, { mode: 'top', targetX: 0, targetZ: 0, halfH: 40 * scale });
     assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in 2D top-down mode`);
     sceneObj.update(6.2, { mode: 'ground', targetX: 0, targetZ: 0, halfH: 100 * scale });
