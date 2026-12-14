@@ -104,4 +104,82 @@ import { createDirector, directShot } from '../js/director.js';
   assert.equal(R.cars[pick2].out, false);
 }
 
+// 3. Smarter TV director: dwell hysteresis, +30% margin, player bias, SC restart, pit-exit merge, final lap
+{
+  const mkCar = (id, p, extra = {}) => ({
+    id, num: id + 1, name: `Car${id}`, me: id === 0, p, out: false, done: false,
+    pitState: 'none', spinT: 0, recState: 'NORMAL', intent: 'CRUISE', ...extra,
+  });
+
+  // 3a. Anti-ping-pong dwell time (6s) and +30% margin
+  const d = createDirector();
+  const R = {
+    laps: 10, base: 60, sc: 0, scPhase: '', order: [],
+    cars: [
+      mkCar(0, 3.50, { me: false }),
+      mkCar(1, 3.495, { me: false, intent: 'SIDE_BY_SIDE' }), // P2 battling P1 (gap 0.3s)
+      mkCar(2, 3.10, { me: false }),
+      mkCar(3, 3.095, { me: false, intent: 'ATTACK_INSIDE' }), // P4 battling P3
+    ],
+  };
+  assert.equal(directShot(d, R, 0.25), 1, 'should pick lead SIDE_BY_SIDE battle');
+  // Make P4 slightly stronger, but within MIN_SHOT (6s) -> must stay on car 1
+  R.cars[1].intent = 'CRUISE';
+  R.cars[3].intent = 'SIDE_BY_SIDE';
+  R.cars[3].me = true;
+  for (let k = 0; k < 10; k++) {
+    assert.equal(directShot(d, R, 0.3), 1, 'must respect MIN_SHOT dwell time while current battle is active');
+  }
+  // After MIN_SHOT passes (total > 6s), a clearly better (+30%) player battle takes over
+  let switched = false;
+  for (let k = 0; k < 15; k++) {
+    if (directShot(d, R, 0.3) === 3) { switched = true; break; }
+  }
+  assert.equal(switched, true, 'should switch after MIN_SHOT when challenger exceeds +30% margin');
+
+  // 3b. Safety Car restart focuses on lead pack
+  const dSc = createDirector();
+  const Rsc = {
+    laps: 10, base: 60, sc: 1, scPhase: 'PACING', order: [],
+    cars: [
+      mkCar(0, 4.50, { me: false }),
+      mkCar(1, 4.49, { me: false }),
+      mkCar(2, 4.20, { me: true }),
+    ],
+  };
+  directShot(dSc, Rsc, 0.5);
+  Rsc.sc = 0; Rsc.scPhase = 'STANDBY_IN_PITS';
+  // Advance past INCIDENT_MIN_SHOT (1.5s) -> urgent restart cut to lead pack
+  let scPick = directShot(dSc, Rsc, 1.6);
+  assert.ok(scPick === 0 || scPick === 1, `Safety Car green-flag restart should prioritize the lead pack, got ${scPick}`);
+  assert.ok(dSc.label.includes('Safety Car restart'), `expected restart label, got "${dSc.label}"`);
+
+  // 3c. Pit-exit merge into traffic beats quiet cruising
+  const dPit = createDirector();
+  const Rpit = {
+    laps: 10, base: 60, sc: 0, scPhase: '', order: [],
+    cars: [
+      mkCar(0, 5.80, { me: false }),
+      mkCar(1, 5.20, { me: false, pitState: 'exit' }),
+      mkCar(2, 5.21, { me: false }), // on-track car within 0.6s of pit exit
+    ],
+  };
+  assert.equal(directShot(dPit, Rpit, 0.25), 1, 'pit-exit merge into traffic should be prioritized');
+  assert.ok(dPit.label.includes('Pit exit merge'), `expected pit merge label, got "${dPit.label}"`);
+
+  // 3d. Final lap lead battle beats midfield battle
+  const dFin = createDirector();
+  const Rfin = {
+    laps: 10, base: 60, sc: 0, scPhase: '', order: [],
+    cars: [
+      mkCar(0, 9.50, { me: false }),
+      mkCar(1, 9.48, { me: false, intent: 'PEEKING' }),       // P2 1.2s behind P1 on final lap
+      mkCar(2, 9.10, { me: false }),
+      mkCar(3, 9.092, { me: false, intent: 'ATTACK_INSIDE' }), // P4 0.48s behind P3
+    ],
+  };
+  assert.equal(directShot(dFin, Rfin, 0.25), 1, 'final lap lead battle should win priority');
+  assert.ok(dFin.label.includes('Final lap lead battle'), `expected final lap label, got "${dFin.label}"`);
+}
+
 console.log('replay-director-test: all assertions passed');

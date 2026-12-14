@@ -23,6 +23,9 @@ import {
   findFallbackGrandstand,
   evalWheelFx,
   planBarrierBoards,
+  expAlpha,
+  dampSpring,
+  shouldCutCamera,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
 import { createHudOverlay } from '../js/render-hud.js';
@@ -551,6 +554,27 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(renderJs.includes("kind: 'orbit'") && renderJs.includes("addEventListener('contextmenu'"), 'render.js must wire right/middle orbit+tilt drag and block contextmenu');
   assert.ok(mainJs.includes("a === 'reset-angle'") && mainJs.includes('view.resetAngle()') && mainJs.includes("$('cam-tilt')"), 'main.js must wire tilt slider and reset-angle button');
   assert.ok(indexHtml.includes('id="cam-tilt"') && indexHtml.includes('min="20"') && indexHtml.includes('max="80"') && indexHtml.includes('data-cam="reset-angle"'), 'index.html must include tilt slider (20-80) and Reset Angle button');
+}
+
+// 10. Camera smoothing math (expAlpha, dampSpring) and smart pan vs. clean cut
+{
+  // Frame-rate independence of expAlpha: two 16ms steps equal one 32ms step
+  const a1 = expAlpha(0.016, 0.25);
+  const a2 = expAlpha(0.032, 0.25);
+  const twoStep = 1 - (1 - a1) * (1 - a1);
+  assert.ok(Math.abs(twoStep - a2) < 1e-12, 'expAlpha must be frame-rate independent');
+
+  // Critically damped spring: converges monotonically without overshoot and matches sub-steps
+  let sA = { v: 0, dv: 0 };
+  for (let i = 0; i < 60; i++) sA = dampSpring(sA.v, sA.dv, 10, 0.24, 1 / 60);
+  assert.ok(sA.v > 9.95 && sA.v <= 10 + 1e-9, `dampSpring must converge without overshoot, got ${sA.v}`);
+  let sB = { v: 0, dv: 0 };
+  for (let i = 0; i < 120; i++) sB = dampSpring(sB.v, sB.dv, 10, 0.24, 1 / 120);
+  assert.ok(Math.abs(sA.v - sB.v) < 1e-6, 'dampSpring must be frame-rate independent between 60Hz and 120Hz');
+
+  // Smart pan vs. clean cut decision
+  assert.equal(shouldCutCamera(12, 24, 160), false, 'nearby target should smoothly pan');
+  assert.equal(shouldCutCamera(70, 24, 160), true, 'across-circuit target should clean-cut');
 }
 
 console.log('render-env-test: all assertions passed');

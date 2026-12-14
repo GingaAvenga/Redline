@@ -16,6 +16,9 @@ import {
   shortestAngleDelta,
   computeIsoCamOffset,
   screenToGroundIso,
+  expAlpha,
+  dampSpring,
+  shouldCutCamera,
 } from './track3d-math.js';
 import { createFxSystem } from './render-fx.js';
 import { createHudOverlay } from './render-hud.js';
@@ -257,8 +260,11 @@ export function makeView(cv) {
   let lastShExtent = 0, lastShNear = 0, lastShFar = 0, lastCamHalfW = 0, lastCamHalfH = 0;
   let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
   let focusGroupIds = [];
-  let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusInit = false;
+  let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusVx = 0, focusVz = 0, focusInit = false;
   let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
+  let pendingSwitch = false, panTransT = 0;
+  let gFocusX = 0, gFocusY = 0, gFocusZ = 0, gFocusVx = 0, gFocusVy = 0, gFocusVz = 0, gFocusInit = false;
+  let gCamX = 0, gCamY = 0, gCamZ = 0, gCamInit = false;
   let drag = null;
   let calm = false;
   try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
@@ -464,7 +470,10 @@ export function makeView(cv) {
 
   function resetCam() {
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
-    cam.follow = false; cam.targetId = 0; manualZoom = false; focusInit = false; lookDirInit = false;
+    cam.follow = false; cam.targetId = 0; manualZoom = false;
+    focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
+    pendingSwitch = false; panTransT = 0;
+    gFocusInit = false; gCamInit = false; gFocusVx = 0; gFocusVy = 0; gFocusVz = 0;
     resetAngle();
   }
 
@@ -474,19 +483,43 @@ export function makeView(cv) {
     if (cam.follow && !wasFollow) {
       focusX = cam.panX;
       focusZ = cam.panY;
+      focusVx = 0;
+      focusVz = 0;
       focusInit = true;
+      pendingSwitch = true;
     }
     if (cam.follow && !manualZoom) {
       targetZoom = Math.max(targetZoom, wantFollowZoom());
       if (calm) cam.zoom = targetZoom;
     }
-    if (!cam.follow) { focusInit = false; lookDirInit = false; }
+    if (!cam.follow) {
+      focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
+      pendingSwitch = false; panTransT = 0;
+      gFocusInit = false; gCamInit = false;
+    }
   }
 
-  function setTarget(id) { cam.targetId = id || 0; }
+  function setTarget(id) {
+    const next = id || 0;
+    if (cam.targetId !== next) {
+      cam.targetId = next;
+      pendingSwitch = true;
+    }
+  }
   function setFocusGroup(ids) { focusGroupIds = Array.isArray(ids) ? ids.slice(0, 4) : []; }
-  function cutTo(id) {
-    if (cam.targetId !== id) { cam.targetId = id || 0; focusInit = false; lookDirInit = false; }
+  function clearManualZoom() { manualZoom = false; }
+  function cutTo(id, opts) {
+    const next = id || 0;
+    if (cam.targetId !== next) {
+      cam.targetId = next;
+      if (opts?.hard || !cam.follow || !focusInit) {
+        focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
+        pendingSwitch = false; panTransT = 0;
+        gFocusInit = false; gCamInit = false; orbitInit = false;
+      } else {
+        pendingSwitch = true;
+      }
+    }
     setFollow(true);
   }
 
@@ -567,7 +600,7 @@ export function makeView(cv) {
           const mx = (px - miniRect.mox) / miniRect.mk;
           const my = (py - miniRect.moy) / miniRect.mk;
           const w = toWorld(mx, my);
-          cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
+          cam.follow = false; focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0; pendingSwitch = false; panTransT = 0; targetZoom = cam.zoom;
           cam.panX = w.x; cam.panY = w.z;
         }
         return;
@@ -595,7 +628,7 @@ export function makeView(cv) {
       setYaw(drag.yaw - (e.clientX - drag.x) * yawRadPerPx);
       return;
     }
-    cam.follow = false; focusInit = false; lookDirInit = false; targetZoom = cam.zoom;
+    cam.follow = false; focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0; pendingSwitch = false; panTransT = 0; targetZoom = cam.zoom;
     const off = screenToGroundOffset(e.clientX - drag.x, e.clientY - drag.y, cam.zoom);
     cam.panX = drag.px - off.wx;
     cam.panY = drag.py - off.wz;
@@ -686,7 +719,8 @@ export function makeView(cv) {
 
   function layout() {
     if (!G) return;
-    focusInit = false; lookDirInit = false;
+    focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0; pendingSwitch = false; panTransT = 0;
+    gFocusInit = false; gCamInit = false;
     lastCamHalfW = 0; lastCamHalfH = 0;
     const fig = cv.parentElement || cv;
     W = Math.max(1, fig.clientWidth);
@@ -743,7 +777,7 @@ export function makeView(cv) {
     const needPitch = Math.abs(targetPitch - camPitch) > 1e-4;
     const needYaw = Math.abs(targetYaw - camYaw) > 1e-4;
     if (needPitch || needYaw) {
-      const ap = calm ? 1 : 1 - Math.exp(-12 * dt);
+      const ap = calm ? 1 : expAlpha(dt, 0.085);
       if (needPitch) {
         camPitch = clampIsoPitch(camPitch + (targetPitch - camPitch) * ap);
         if (Math.abs(targetPitch - camPitch) < 1e-4) camPitch = targetPitch;
@@ -780,18 +814,9 @@ export function makeView(cv) {
           if (bLen > 1e-4) { dirX = bx / bLen; dirZ = bz / bLen; }
         }
       }
-      if (!lookDirInit) {
-        lookDirX = dirX; lookDirZ = dirZ; lookDirInit = true;
-      } else {
-        const ldF = calm ? 1 : 1 - Math.exp(-6 * dt);
-        lookDirX += (dirX - lookDirX) * ldF;
-        lookDirZ += (dirZ - lookDirZ) * ldF;
-        const ldLen = Math.hypot(lookDirX, lookDirZ);
-        if (ldLen > 1e-4) { lookDirX /= ldLen; lookDirZ /= ldLen; }
-        else { lookDirX = dirX; lookDirZ = dirZ; }
-      }
-      let wantX = w.x + lookDirX * aheadM * scale;
-      let wantZ = w.z + lookDirZ * aheadM * scale;
+
+      // Battle centroid & pack velocity lead for 2-4 car battles
+      let baseX = w.x, baseZ = w.z, leadWeight = 1.0;
       if (focusGroupIds.length > 1 && camMode !== 'ground') {
         const aspect = W / Math.max(1, H);
         const curZ = manualZoom ? targetZoom : cam.zoom;
@@ -800,10 +825,10 @@ export function makeView(cv) {
         const maxDx = visHalfW * 1.25;
         const sinPitch = camMode === 'top' ? 1 : Math.max(0.15, Math.sin(camPitch));
         const maxDz = visHalfH * (1.25 / sinPitch);
-        // Zoom-aware framing: only average cars that can both fit cleanly within the viewport
         _keptX[0] = w.x; _keptZ[0] = w.z;
         let keptN = 1;
         let minX = w.x, maxX = w.x, minZ = w.z, maxZ = w.z;
+        let packVx = dirX, packVz = dirZ;
         for (const id of focusGroupIds) {
           const gc = R.cars[id];
           if (!gc || gc === tgt || gc.out || gc.done) continue;
@@ -814,38 +839,84 @@ export function makeView(cv) {
           if (manualZoom && ((nMaxX - nMinX) > maxDx || (nMaxZ - nMinZ) > maxDz)) continue;
           _keptX[keptN] = gw.x; _keptZ[keptN] = gw.z; keptN++;
           minX = nMinX; maxX = nMaxX; minZ = nMinZ; maxZ = nMaxZ;
+          const gvMag = Math.hypot(gc.vx || 0, gc.vy || 0);
+          if (gvMag > 2.5 && !(gc.spinT > 0)) {
+            packVx += gc.vx / gvMag;
+            packVz += gc.vy / gvMag;
+          } else {
+            const ga = pose(G, gc.s, gc.d).a;
+            packVx += Math.cos(ga);
+            packVz += Math.sin(ga);
+          }
         }
         if (keptN > 1) {
+          const pLen = Math.hypot(packVx, packVz);
+          if (pLen > 1e-4) { dirX = packVx / pLen; dirZ = packVz / pLen; }
           let sumX = 0, sumZ = 0;
           for (let ki = 0; ki < keptN; ki++) { sumX += _keptX[ki]; sumZ += _keptZ[ki]; }
           const midX = sumX / keptN, midZ = sumZ / keptN;
           if (!manualZoom) {
-            const margin = Math.max(16 * scale, (R.L || 4.8) * scale * 3.5);
+            const margin = Math.max(18 * scale, (R.L || 4.8) * scale * 4.0);
             const spanX = (maxX - minX) + margin;
             const spanZ = ((maxZ - minZ) + margin) / sinPitch;
             const fitZoom = Math.min((2 * baseHalfH * aspect) / Math.max(1e-3, spanX), (2 * baseHalfH) / Math.max(1e-3, spanZ));
             const nextZ = clampZoom(Math.min(targetZoom, Math.max(1, fitZoom)));
             const fHalfH = baseHalfH / nextZ, fHalfW = fHalfH * aspect;
-            // Only shift focal point to midpoint if every kept car stays inside the central viewport
             if ((maxX - minX) <= fHalfW * 1.45 && (maxZ - minZ) <= fHalfH * 1.45 / sinPitch) {
-              wantX = midX + lookDirX * aheadM * 0.45 * scale;
-              wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
+              baseX = midX; baseZ = midZ; leadWeight = 0.55;
               targetZoom = nextZ;
             }
           } else {
-            wantX = midX + lookDirX * aheadM * 0.45 * scale;
-            wantZ = midZ + lookDirZ * aheadM * 0.45 * scale;
+            baseX = midX; baseZ = midZ; leadWeight = 0.55;
           }
         }
       }
-      if (!focusInit) {
-        focusX = wantX; focusZ = wantZ; focusInit = true;
-      } else {
-        const af = calm ? 1 : 1 - Math.exp(-Math.min(14, 9 + cam.zoom * 0.08) * dt);
-        focusX += (wantX - focusX) * af;
-        focusZ += (wantZ - focusZ) * af;
+
+      // Smart pan vs. clean broadcast cut on target switches
+      let didCleanCut = false;
+      if (pendingSwitch) {
+        pendingSwitch = false;
+        const previewX = baseX + dirX * aheadM * leadWeight * scale;
+        const previewZ = baseZ + dirZ * aheadM * leadWeight * scale;
+        const viewHalfH = baseHalfH / Math.max(1, cam.zoom);
+        const viewSpanW = Math.max(viewHalfH * (W / Math.max(1, H)), viewHalfH) * 2;
+        const distW = focusInit ? Math.hypot(previewX - focusX, previewZ - focusZ) : Infinity;
+        if (!focusInit || shouldCutCamera(distW, viewSpanW, WORLD_SPAN)) {
+          didCleanCut = true;
+          lookDirX = dirX; lookDirZ = dirZ; lookDirInit = true;
+          focusX = previewX; focusZ = previewZ; focusVx = 0; focusVz = 0; focusInit = true;
+          panTransT = 0;
+          if (!manualZoom) cam.zoom = targetZoom;
+          gFocusInit = false; gCamInit = false; orbitInit = false;
+        } else {
+          panTransT = 0.65;
+        }
       }
-      const az = calm ? 1 : 1 - Math.exp(-(manualZoom ? 12 : 2.8) * dt);
+
+      if (!lookDirInit) {
+        lookDirX = dirX; lookDirZ = dirZ; lookDirInit = true;
+      } else if (!didCleanCut) {
+        const ldF = calm ? 1 : expAlpha(dt, 0.22);
+        lookDirX += (dirX - lookDirX) * ldF;
+        lookDirZ += (dirZ - lookDirZ) * ldF;
+        const ldLen = Math.hypot(lookDirX, lookDirZ);
+        if (ldLen > 1e-4) { lookDirX /= ldLen; lookDirZ /= ldLen; }
+        else { lookDirX = dirX; lookDirZ = dirZ; }
+      }
+
+      const wantX = baseX + lookDirX * aheadM * leadWeight * scale;
+      const wantZ = baseZ + lookDirZ * aheadM * leadWeight * scale;
+      if (!focusInit || calm) {
+        focusX = wantX; focusZ = wantZ; focusVx = 0; focusVz = 0; focusInit = true;
+      } else if (!didCleanCut) {
+        if (panTransT > 0) panTransT = Math.max(0, panTransT - dt);
+        const tauPos = panTransT > 0 ? 0.34 : Math.max(0.14, 0.24 - Math.min(0.08, (cam.zoom - 1) * 0.004));
+        const sx = dampSpring(focusX, focusVx, wantX, tauPos, dt);
+        const sz = dampSpring(focusZ, focusVz, wantZ, tauPos, dt);
+        focusX = sx.v; focusVx = sx.dv;
+        focusZ = sz.v; focusVz = sz.dv;
+      }
+      const az = calm ? 1 : expAlpha(dt, manualZoom ? 0.085 : 0.42);
       cam.zoom = clampZoom(cam.zoom + (targetZoom - cam.zoom) * az);
       if (Math.abs(targetZoom - cam.zoom) < 0.002) cam.zoom = targetZoom;
       const panBlend = Math.min(1, Math.max(0, (cam.zoom - 1) / 0.35));
@@ -854,7 +925,7 @@ export function makeView(cv) {
     } else if (!cam.follow) {
       if (Math.abs(targetZoom - cam.zoom) > 0.0005) {
         const oldZ = cam.zoom;
-        const az = calm ? 1 : 1 - Math.exp(-12 * dt);
+        const az = calm ? 1 : expAlpha(dt, 0.085);
         cam.zoom = clampZoom(cam.zoom + (targetZoom - cam.zoom) * az);
         if (Math.abs(targetZoom - cam.zoom) < 0.002) cam.zoom = targetZoom;
         if (targetZoom <= 1.01 && oldZ > 1) {
@@ -898,10 +969,10 @@ export function makeView(cv) {
         if (orbitIdleT > 1.8 && spd > 2) {
           const dYaw = Math.atan2(Math.sin(behindYaw - targetOrbitYaw), Math.cos(behindYaw - targetOrbitYaw));
           const recRate = Math.min(3.5, 0.8 + spd * 0.04);
-          targetOrbitYaw += dYaw * (1 - Math.exp(-recRate * dt));
+          targetOrbitYaw += dYaw * expAlpha(dt, 1 / recRate);
         }
       }
-      const damp = calm ? 1 : (1 - Math.exp(-10 * dt));
+      const damp = calm ? 1 : expAlpha(dt, 0.12);
       const yawErr = Math.atan2(Math.sin(targetOrbitYaw - orbitYaw), Math.cos(targetOrbitYaw - orbitYaw));
       orbitYaw += yawErr * damp;
       orbitPitch += (targetOrbitPitch - orbitPitch) * damp;
@@ -917,14 +988,39 @@ export function makeView(cv) {
         perspCamera.near = safeNear;
         perspCamera.updateProjectionMatrix();
       }
-      perspCamera.position.set(gw.x + ox, gw.y + oy, gw.z + oz);
+      const gSpdFrac = Math.min(1, (gTgt?.v || 0) / Math.max(1, R.k || 50));
+      const gLead = carL * 0.45 * gSpdFrac;
+      const wantGx = gw.x + (lookDirInit ? lookDirX : Math.cos(gwq.a)) * gLead;
+      const wantGy = gw.y + carL * 0.16;
+      const wantGz = gw.z + (lookDirInit ? lookDirZ : Math.sin(gwq.a)) * gLead;
+      if (!gFocusInit || calm) {
+        gFocusX = wantGx; gFocusY = wantGy; gFocusZ = wantGz;
+        gFocusVx = 0; gFocusVy = 0; gFocusVz = 0; gFocusInit = true;
+      } else {
+        const sgx = dampSpring(gFocusX, gFocusVx, wantGx, 0.16, dt);
+        const sgy = dampSpring(gFocusY, gFocusVy, wantGy, 0.16, dt);
+        const sgz = dampSpring(gFocusZ, gFocusVz, wantGz, 0.16, dt);
+        gFocusX = sgx.v; gFocusVx = sgx.dv;
+        gFocusY = sgy.v; gFocusVy = sgy.dv;
+        gFocusZ = sgz.v; gFocusVz = sgz.dv;
+      }
+      const wantCamX = gw.x + ox, wantCamY = gw.y + oy, wantCamZ = gw.z + oz;
+      if (!gCamInit || calm) {
+        gCamX = wantCamX; gCamY = wantCamY; gCamZ = wantCamZ; gCamInit = true;
+      } else {
+        const gAlpha = expAlpha(dt, 0.10);
+        gCamX += (wantCamX - gCamX) * gAlpha;
+        gCamY += (wantCamY - gCamY) * gAlpha;
+        gCamZ += (wantCamZ - gCamZ) * gAlpha;
+      }
+      perspCamera.position.set(gCamX, gCamY, gCamZ);
       if (shake > 0) {
         const gAmp = shake * 0.011 * distW * 0.5;
         perspCamera.position.x += (Math.random() - 0.5) * gAmp;
         perspCamera.position.y += (Math.random() - 0.5) * gAmp;
         perspCamera.position.z += (Math.random() - 0.5) * gAmp;
       }
-      perspCamera.lookAt(gw.x, gw.y + carL * 0.16, gw.z);
+      perspCamera.lookAt(gFocusX, gFocusY, gFocusZ);
       if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
       skyMesh.visible = true;
       updateDynamicShadows(gw.x, gw.z, 36, 36);
@@ -1611,6 +1707,7 @@ export function makeView(cv) {
     setTarget,
     cutTo,
     setFocusGroup,
+    clearManualZoom,
     zoomBy,
     setPitch,
     setPitchDeg,

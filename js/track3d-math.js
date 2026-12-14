@@ -956,3 +956,31 @@ export function computeImpactShake(norm, distM, focus, involvesTarget) {
   if (involvesTarget) zoomGain *= 1.25;
   return Math.min(12, norm * 8.5 * distAtten * zoomGain);
 }
+
+// Frame-rate-independent exponential smoothing factor: 1 - exp(-dt / tau).
+export function expAlpha(dt, tau) {
+  if (!(dt > 0)) return 0;
+  if (!(tau > 1e-4)) return 1;
+  return 1 - Math.exp(-dt / tau);
+}
+
+// Exact critically damped spring step (zero overshoot, unconditionally stable for any dt > 0).
+export function dampSpring(val, vel, target, tau, dt) {
+  if (!(dt > 0)) return { v: val, dv: vel };
+  if (!(tau > 1e-4)) return { v: target, dv: 0 };
+  const omega = 2 / tau;
+  const exp = Math.exp(-omega * dt);
+  const diff = val - target;
+  const temp = (vel + omega * diff) * dt;
+  return {
+    v: target + (diff + temp) * exp,
+    dv: (vel - omega * temp) * exp,
+  };
+}
+
+// Broadcast transition rule: pan smoothly to nearby targets, clean-cut across the circuit.
+export function shouldCutCamera(distW, viewSpanW, worldSpanW = 160) {
+  if (!Number.isFinite(distW) || distW <= 0) return false;
+  const maxPan = Math.min(worldSpanW * 0.28, Math.max((viewSpanW || 24) * 2.2, 18));
+  return distW > maxPan;
+}
