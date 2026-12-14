@@ -1004,6 +1004,8 @@ export function makeView(cv) {
           sh.scale.set(shadowBaseScale, 1, shadowBaseScale * shadowWidthRatio);
           sh.rotation.order = 'YXZ';
           scene.add(sh);
+          // Draw opaque vehicle meshes after depthWrite:false track markings (renderOrder 10..14) so lines never clip tires
+          mesh.traverse(o => { if (o.isMesh && !o.renderOrder && !o.material?.transparent) o.renderOrder = 15; });
           mesh.rotation.order = 'YXZ';
           scene.add(mesh);
           entry = {
@@ -1363,6 +1365,7 @@ export function makeView(cv) {
           scFrontWheels = sb.frontWheels || [];
           scBrakeLights = sb.brakeLights || null;
           scUpdateRig = sb.updateRig || null;
+          scMesh.traverse(o => { if (o.isMesh && !o.renderOrder && !o.material?.transparent) o.renderOrder = 15; });
           scMesh.rotation.order = 'YXZ';
           scene.add(scMesh);
           scShadow = new THREE.Mesh(shadowGeo, shadowMat);
@@ -1445,6 +1448,7 @@ export function makeView(cv) {
       while (truckMeshes.length < trucks.length) {
         const tb = buildTruckMesh(carL);
         const tm = tb.group || tb;
+        tm.traverse(o => { if (o.isMesh && !o.renderOrder && !o.material?.transparent) o.renderOrder = 15; });
         tm.rotation.order = 'YXZ';
         scene.add(tm);
         const cableSegs = 8;
