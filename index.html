@@ -14,18 +14,19 @@
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Titillium Web",system-ui,sans-serif;overflow-x:clip}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;padding:10px 18px;border-bottom:3px solid var(--red);background:#0c0e11}
-.logo{font-weight:900;font-style:italic;font-size:34px;line-height:1}.logo span{color:var(--red)}
-.sub{color:var(--mute);font-size:14px}
-.chips{display:flex;flex-wrap:wrap;gap:6px 26px;margin-left:auto}
-.chip b{display:block;font-size:24px;line-height:1.1}.chip small{color:var(--mute);font-size:13px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding:6px 16px;border-bottom:3px solid var(--red);background:#0c0e11}
+.logo{font-weight:900;font-style:italic;font-size:28px;line-height:1}.logo span{color:var(--red)}
+.sub{color:var(--mute);font-size:13px;line-height:1.2}
+.chips{display:flex;flex-wrap:wrap;gap:4px 22px;margin-left:auto}
+.chip b{display:block;font-size:20px;line-height:1.1}.chip small{color:var(--mute);font-size:12px}
 #money,.up{color:var(--green)}
-main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:14px;padding:12px 16px;max-width:1920px;margin:auto}
+main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:12px;padding:8px 16px 12px;max-width:1920px;margin:auto}
 @media(max-width:960px){main{grid-template-columns:minmax(0,1fr)}}
-.col{display:grid;gap:18px;align-content:start}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.col{display:grid;gap:14px;align-content:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;width:100%;height:clamp(360px,60vh,660px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;width:100%;height:clamp(500px,78vh,1080px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+@media(max-width:960px){.fig{height:clamp(380px,64vh,580px)}}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}
@@ -57,7 +58,7 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 #ov-res .row{margin-top:8px}
 #ov-res .row .btn{min-height:36px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
-.dash{display:grid;gap:10px;margin-top:12px}
+.dash{display:grid;gap:8px;margin-top:10px}
 .telem-strip{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 .tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto;gap:8px;align-items:center;flex:1 1 200px;font-size:13px;color:var(--mute)}
 .tyre #tpct{min-width:36px;text-align:right}
@@ -194,8 +195,8 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 .spon-act{background:#171a1f;border:1px solid #3d4450;border-radius:9px;padding:10px 12px;display:grid;gap:4px}
 .spon-act small{color:var(--mute);font-size:13px}
 .trophy{font-size:13px;color:var(--yel);font-weight:700}
-.goals{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(4vw,16px) 0;max-width:1440px;margin:0 auto}
-.goal{flex:1 1 240px;min-height:44px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:14px/1.35 "Titillium Web",sans-serif;font-variant-numeric:tabular-nums;color:var(--mute);cursor:pointer}
+.goals{display:flex;flex-wrap:wrap;gap:8px;padding:6px 16px 0;max-width:1920px;margin:0 auto}
+.goal{flex:1 1 240px;min-height:36px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:5px 12px;font:14px/1.3 "Titillium Web",sans-serif;font-variant-numeric:tabular-nums;color:var(--mute);cursor:pointer}
 .goal b{color:var(--ink)}.goal.ready{border-color:var(--green)}.goal.ready b{color:var(--green)}.goal:hover{border-color:#4a505a}
 .story-list{margin:8px 0 10px;padding-left:18px;list-style:disc;display:grid;gap:2px;font-size:14px}
 .tag.riv{background:transparent;border:1px solid var(--yel);color:var(--yel)}
