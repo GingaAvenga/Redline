@@ -312,7 +312,10 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
         const stopDistHit = dv > 0.35 && clearGap <= relStopDist + minClear * 0.5;
         const hazTightHit = isHaz && (c.intent === 'AVOIDING' || c._hazTight) && clearGap < Math.max(R.L * 5, c.v * 1.0);
         const multiOutsideCore = !isHaz && blk !== c.ahead && b.latEff >= R.W * 1.05;
-        const critical = !multiOutsideCore && (coastCantSave || stopDistHit || hazTightHit);
+        const blkAccel = !isHaz && !blk.braking && (blk.in?.thr ?? 0) > 0.3 && (blk.in?.brk ?? 0) < 0.05;
+        const accelRearBuf = Math.max(R.L * 0.15, dv > 0 ? (dv * dv) / (2 * (aCoast + 3.5)) + dv * 0.10 : 0);
+        const mildAccelClose = blkAccel && dv < 4.5 && clearGap > accelRearBuf;
+        const critical = !multiOutsideCore && !mildAccelClose && (coastCantSave || stopDistHit || hazTightHit);
         if (critical) {
           const availBrakeDist = Math.max(0, clearGap - minClear * 0.5 - dvEff * tReact);
           const aBrkTarget = aMaxBrk * (isHaz ? 0.65 : 0.72);
@@ -868,16 +871,19 @@ export function pedals(R, c, vd, pace, rng) {
   const speedRatio = c.v / Math.max(1.0, vdEff);
   const speedRatioHard = c.v / Math.max(1.0, vdHard);
   const inCorner = !!c._inCorner && c.pitState === 'none' && c.recState === 'NORMAL';
+  const kSlopeHere = R.kSlope ? (R.kSlope[c.segIdx] || 0) : 0;
+  const exitingCorner = c.pitState === 'none' && c.recState === 'NORMAL' && !R.oval && kSlopeHere < -0.005 && !c._brakeCurveReq;
+  const aheadPullingAway = !!(c.ahead && !c.ahead.braking && (c.ahead.in?.thr ?? 0) > 0.3 && (c.ahead.in?.brk ?? 0) < 0.05 && c.v <= c.ahead.v + 0.5);
   const leavingTrack = (c._projEdgeDist ?? 1) < 0 && speedRatioHard > 1.02;
   const hardBrk = !!(c._brakeCurveReq || c._trafficBrakeReq || c.pitState !== 'none');
   const cornerOverspeedCeil = (!R.oval && (c._isBeside || (c.shallowEntry || 0) > 0.25)) ? 1.05 : 1.18;
-  const majorOverspeed = inCorner
+  const majorOverspeed = (inCorner || exitingCorner)
     ? (c._trafficBrakeReq || leavingTrack || speedRatioHard > 1.18)
     : (c._trafficBrakeReq || speedRatioHard > 1.08 || (hardBrk && c.v > vdEff + 0.35));
 
   // Caution following: lift-and-coast deadband, brakes only for real hazards or large overspeed
   const scCoast = !!c._scFollowing && c.pitState === 'none' && c.recState === 'NORMAL';
-  // Brief brake hysteresis: prevent 1-2 tick brake tapping on straights, release immediately mid-corner
+  // Brief brake hysteresis: prevent 1-2 tick brake tapping on straights, release immediately mid-corner/exit
   if (scCoast) {
     if (c.brkActive) {
       if (!c._brakeCurveReq && !c._scEmergencyBrake && !c._trafficBrakeReq && vErr > -0.7) c.brkActive = false;
@@ -886,14 +892,19 @@ export function pedals(R, c, vd, pace, rng) {
       c.brkHoldT = 0.14;
     }
   } else if (c.brkActive) {
-    if (inCorner) {
+    if (exitingCorner) {
+      const exitCeil = inCorner ? Math.max(cornerOverspeedCeil, 1.08) : 1.08;
+      if (!c._trafficBrakeReq && !leavingTrack && speedRatioHard <= exitCeil) c.brkActive = false;
+    } else if (inCorner) {
       if (!c._trafficBrakeReq && !leavingTrack && speedRatioHard <= cornerOverspeedCeil) c.brkActive = false;
-    } else if (c.v <= vdEff || (c.brkHoldT <= 0 && (speedRatioHard <= 1.015 || (!hardBrk && speedRatioHard <= 1.05)))) {
+    } else if (c.v <= vdEff
+      || (!hardBrk && !leavingTrack && aheadPullingAway && speedRatioHard <= 1.08)
+      || (c.brkHoldT <= 0 && (speedRatioHard <= 1.015 || (!hardBrk && speedRatioHard <= 1.05)))) {
       c.brkActive = false;
     }
   } else if (majorOverspeed) {
     c.brkActive = true;
-    c.brkHoldT = inCorner ? 0 : 0.055;
+    c.brkHoldT = (inCorner || exitingCorner) ? 0 : 0.055;
   }
 
   if (!c.brkActive) {
