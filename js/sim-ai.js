@@ -447,7 +447,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   }
   const shallow = c.shallowEntry || 0;
   const shallowNoBoost = insideAtkPlan || shallow > 0.25;
-  const drvMargin = (c.mode === 'push' ? 1.02 : c.mode === 'conserve' ? 0.94 : 0.985)
+  const drvMargin = (c.mode === 'push' ? 1.02 : c.mode === 'conserve' ? 0.965 : 0.985)
     * drvSkillScale
     * (R.sc <= 0 && c.diveT > 0 && !shallowNoBoost && dmgSev < 0.25 ? 1.03 : 1)
     * dmgPaceScale
@@ -460,7 +460,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const dragK = (0.5 * 1.225 * (R.veh.CdA || 0) * pace.dragScale) / R.veh.mass;
   const lowDf = R.carKind === 'kart' || (R.veh.ClA || 0) < 1.6;
   const aMech = R.veh.maxBrakeG * 9.81 * 0.88 * (dmgSev > 0 ? (1 - (c.latGripPen || 0) * 0.5) * (c.puncture > 0 ? 0.62 : 1) : 1);
-  const brkMargin = (R.sc > 0 ? 0.85 : (c.mode === 'push' ? 0.97 : c.mode === 'conserve' ? 0.87 : 0.93))
+  const brkMargin = (R.sc > 0 ? 0.85 : (c.mode === 'push' ? 0.955 : c.mode === 'conserve' ? 0.90 : 0.93))
     * (R.sc <= 0 && c.drv?.arch === 'Late Braker' && dmgSev < 0.25 ? (lowDf ? 1.00 : 1.03) : 1)
     * (1 - dmgSev * 0.18);
   let vPlan = vTerm * 1.15;
@@ -662,7 +662,9 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   if (R.sc <= 0 && c.pitState === 'none' && c.recState === 'NORMAL' && c.errT <= 0 && c.errCool <= 0) {
     const basePress = (c.mode === 'push' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING') ? 0.35 : 0;
     const composureAtten = clamp(1.25 - composure * 0.85, 0.35, 1.25);
-    const errStress = (c.wear > 0.55 ? (c.wear - 0.55) * 1.5 : 0) + (c.surface === 'kerb' ? 0.12 : 0) + (basePress + trailPress * 0.40) * composureAtten;
+    const overheat = Math.max(0, ((c.tireTemp ?? 0.5) - 0.80) / 0.20);
+    let errStress = (c.wear > 0.55 ? (c.wear - 0.55) * 1.5 : 0) + (c.surface === 'kerb' ? 0.12 : 0) + (basePress + trailPress * 0.40) * composureAtten + overheat * 0.65;
+    if (c.mode === 'conserve') errStress *= 0.70;
     if (errStress > 0 && (cn > 0.18 || G.cn[idx(G, c.s + R.L * 3)] > 0.20)) {
       const pErr = (1 - (c.drv?.consistency ?? 0.6)) * (c.st.safe || 1) * errStress * 0.015;
       if (rng() < pErr) {
@@ -960,7 +962,9 @@ export function pedals(R, c, vd, pace, rng) {
     const prec = 0.45 * tierPrec + 0.55 * drvPrec;
     const brkVar = 1 + ((c.noise || 1) - 1) * 0.6 + (drvBrk - 0.6) * 0.10;
     const trailPress = R.sc > 0 ? 0 : (c._trailPress ?? (c.threat ? 0.45 : 0));
-    const rawPress = (c.mode === 'push' ? 0.14 : 0)
+    const overheat = Math.max(0, ((c.tireTemp ?? 0.5) - 0.80) / 0.20);
+    const rawPress = (c.mode === 'push' ? 0.09 : 0)
+      + overheat * 0.16
       + (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'DEFENDING' ? 0.08 : 0)
       + trailPress * 0.12;
     const press = rawPress * clamp(1.25 - composure * 0.85, 0.30, 1.25);

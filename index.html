@@ -60,8 +60,11 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
 .dash{display:grid;gap:8px;margin-top:10px}
 .telem-strip{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-.tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto;gap:8px;align-items:center;flex:1 1 200px;font-size:13px;color:var(--mute)}
+.tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto auto;gap:8px;align-items:center;flex:1 1 220px;font-size:13px;color:var(--mute)}
 .tyre #tpct{min-width:36px;text-align:right}
+.ttemp{font-size:11px;font-weight:700;padding:1px 5px;border-radius:4px;background:#262a31;color:var(--mute);min-width:36px;text-align:center}
+.ttemp.warm{background:rgba(245,197,24,.2);color:var(--yel)}
+.ttemp.hot{background:rgba(227,38,27,.25);color:var(--red)}
 .telem{display:grid;grid-template-columns:repeat(3,minmax(72px,1fr));gap:10px;align-items:center;font-size:12px;color:var(--mute);flex:1 1 240px}
 .telem .trow{display:grid;grid-template-columns:32px minmax(0,1fr);gap:5px;align-items:center}
 .telem .bar{height:8px}.telem .bar i{transition:none}.telem #t-brk{background:var(--red)}.telem .strb{position:relative;height:8px;background:#2a2e35;border-radius:4px;overflow:hidden}.telem #t-str{position:absolute;top:0;bottom:0;width:8px;left:50%;transform:translateX(-50%);background:#fff;border-radius:2px}
@@ -225,7 +228,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
       </div>
       <div class="dash">
         <div class="telem-strip">
-          <div class="tyre"><span>Tire</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
+          <div class="tyre"><span>Tire</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b><span class="ttemp" id="ttemp" title="Tire temperature">OK</span></div>
           <div class="telem" aria-label="Live driver inputs">
             <div class="trow"><span>THR</span><span class="bar"><i id="t-thr" style="width:0%"></i></span></div>
             <div class="trow"><span>BRK</span><span class="bar"><i id="t-brk" style="width:0%"></i></span></div>

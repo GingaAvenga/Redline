@@ -10,9 +10,9 @@ import { hydrateDriverStyle } from './skills.js';
 export { evalPolicyMode, computePitRepairTime, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar };
 
 const MODES = {
-  conserve: { pace: .96, wear: .65, risk: .6 },
-  normal:   { pace: 1,   wear: 1,   risk: 1 },
-  push:     { pace: 1.03, wear: 1.7, risk: 1.9 },
+  conserve: { wear: .58, risk: .75, fuel: .92 },
+  normal:   { wear: 1,   risk: 1,   fuel: 1 },
+  push:     { wear: 1.7, risk: 1.35, fuel: 1.08 },
 };
 const DURABILITY = { kart: .78, formula: .72, gp: .70, indy: .74, gt: 1.05, proto: .95, hyper: .95, stock: 1.35, truck: 1.40 };
 const SLIPSTREAM_CLASS = { kart: .15, gt: .17, truck: .20, formula: .22, stock: .24, proto: .24, hyper: .25, indy: .26, gp: .28 };
@@ -30,7 +30,7 @@ const STRATS = [
 function mkCar(o, me, id, st) {
   return { id, me, name: o.name, num: o.num, c1: o.c1, c2: o.c2, team: o.team, st,
     p: 0, s: 0, d: 0, v: 0, vFree: 0, tgt: 0, think: 0, back: 0, ballast: 1, ahead: null, aheadGap: 1e9, threat: false,
-    wear: 0, mode: 'normal', baseMode: 'normal', thr: .65, auto: false, strat: 'one', tires: 4, twoStop: false,
+    wear: 0, tireTemp: 0.5, pitOutPush: false, mode: 'normal', baseMode: 'normal', thr: .65, auto: false, strat: 'one', tires: 4, twoStop: false,
     pitT: 0, pitDur: 0, pitReq: false, stops: 0, damage: 0, spinT: 0, cool: 0, sec: 0,
     done: false, ghost: false, laps: 0, finT: 0, lapStart: 0, lastLap: null, best: null, gridPos: 0, led: 0,
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, drsArmed: 0, omOn: false, boost: '',
@@ -236,6 +236,7 @@ export function grid(R, rng) {
   const q = c => c.st.pace * c.form * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + gauss(rng) * .02);
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.gridPos = i + 1;
+    c.tireTemp = 0.5; c.pitOutPush = false;
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.vdPrev = 0; c.vdDropSmooth = 0; c.lapStart = 0;
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
     c._brakeCurveReq = false; c._trafficBrakeReq = false; c._trafficCoast = false;
@@ -267,6 +268,7 @@ function syncIfTeleported(R, c) {
     c.x = ps.x; c.y = ps.y; c.theta = ps.a + (c.yaw || 0);
     c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = c.yawV || 0;
     c.segIdx = idx(R.G, c.s);
+    c.tireTemp = 0.5;
     c.aiT = 0;
     c.think = 0;
     c.passSide = 0; c.passSideT = 0;
@@ -529,7 +531,7 @@ function paceAndBoosts(R, c, act, h) {
   const G = R.G;
   const i = idx(G, c.s), cn = G.cn[i], m = MODES[c.mode];
   const basePerf = c.st.pace * c.form * c.noise * c.ballast;
-  const modePow = c.mode === 'push' ? 1.03 : c.mode === 'conserve' ? 0.94 : 1.0;
+  const modePow = c.mode === 'push' ? 1.03 : c.mode === 'conserve' ? 0.975 : 1.0;
   const launchBoost = 1 + ((c.st.launch || 1) - 1) * clamp(1 - c.v / (R.veh.vmax * 0.75), 0, 1);
   let powerScale = Math.pow(basePerf, 2.0) * modePow * launchBoost;
   let dragScale = (1 / Math.pow(c.st.top || 1, 2.0)) * (1 / Math.pow(basePerf, 1.0)) * (1 + c.damage * 0.5);
@@ -604,7 +606,9 @@ function paceAndBoosts(R, c, act, h) {
     c.boost = c.boost || 'HYB';
   }
   if (R.sc > 0) { c.boost = ''; c.drsArmed = 0; c.drsOn = false; }
-  const muScale = clamp(Math.pow(c.st.grip || 1, 0.90) * Math.pow(basePerf, 1.35) * (1 - tireLoss(c.wear)) * (1 - c.damage * 0.7) * dirtyMu, 0.45, 1.45);
+  const overheat = Math.max(0, ((c.tireTemp ?? 0.5) - 0.80) / 0.20);
+  const tempMu = 1 - 0.045 * overheat;
+  const muScale = clamp(Math.pow(c.st.grip || 1, 0.90) * Math.pow(basePerf, 1.35) * (1 - tireLoss(c.wear)) * tempMu * (1 - c.damage * 0.7) * dirtyMu, 0.45, 1.45);
   _paceOut.i = i; _paceOut.cn = cn; _paceOut.m = m;
   _paceOut.powerScale = powerScale; _paceOut.dragScale = dragScale;
   _paceOut.downforceScale = downforceScale; _paceOut.muScale = muScale;
@@ -898,7 +902,25 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     c.drsOn = c.drsArmed !== 0;
   }
 
-  if (!c.done && c.p > 0) c.wear = Math.min(1, c.wear + Math.max(0, deltaS) / G.L * R.wearLap * m.wear * c.st.wear * (R.sc > 0 ? .3 : 1));
+  if (!c.done && c.p > 0) {
+    const lapFrac = Math.max(0, deltaS) / G.L;
+    const temp = c.tireTemp ?? 0.5;
+    if (R.sc > 0 || c.pitState !== 'none') {
+      c.tireTemp = clamp(temp + (0.40 - temp) * Math.min(1, 2.0 * lapFrac), 0, 1);
+    } else if (c.mode === 'push') {
+      c.tireTemp = clamp(temp + 0.30 * lapFrac, 0, 1);
+    } else if (c.mode === 'conserve') {
+      c.tireTemp = clamp(temp + (0.42 - temp) * Math.min(1, 2.0 * lapFrac), 0, 1);
+    } else {
+      c.tireTemp = clamp(temp + (0.50 - temp) * Math.min(1, 0.75 * lapFrac), 0, 1);
+    }
+    const overheat = Math.max(0, (c.tireTemp - 0.80) / 0.20);
+    const tempWear = 1 + 0.4 * overheat;
+    c.wear = Math.min(1, c.wear + lapFrac * R.wearLap * m.wear * tempWear * c.st.wear * (R.sc > 0 ? .3 : 1));
+    if (!c.me && c.pitState === 'none' && c.mode === 'push' && c.tireTemp > 0.82) {
+      c.mode = (c.strat === 'zero' && c.wear > 0.5) ? 'conserve' : 'normal';
+    }
+  }
 
   // 4. Emit lockup on genuine front tire saturation
   if (c.frontSat >= 1.0 && c.in.brk > 0.55 && c.lockT <= 0 && R.sc <= 0) {
@@ -1665,8 +1687,9 @@ function cross(R, c, ev, rng) {
   if (c.done || L < 1) return;
   c.laps = L;
   c.noise = 1 + gauss(rng) * c.st.noise;
-  if (!c.done && rng() < c.st.rel / R.laps) { retire(R, c, 'Mechanical', rng, ev); return; }
-  if (R.feat.fuel) c.fuel -= 1;
+  const m = MODES[c.mode] || MODES.normal;
+  if (!c.done && rng() < (c.st.rel * m.risk) / R.laps) { retire(R, c, 'Mechanical', rng, ev); return; }
+  if (R.feat.fuel) c.fuel -= m.fuel;
   if (L >= R.laps || R.leaderDone) {
     c.done = true; c.ghost = true; c.finT = R.t; c.pitReq = false; c.boost = '';
     c.tgt = -Math.sign(lineAt(R.G, c.s) || 1) * R.G.hw * .7; c.v *= .6;
@@ -1682,7 +1705,8 @@ function cross(R, c, ev, rng) {
   c.omOn = L >= 1 && tg < 1;
   const left = R.laps - L;
   if (!c.me) {
-    if (left <= 2 && c.wear < .8) c.mode = 'push';
+    c.pitOutPush = false;
+    if (left <= 2 && c.wear < .8 && (c.tireTemp ?? 0.5) < 0.82) c.mode = 'push';
     else if (c.strat === 'zero') c.mode = c.wear + left * R.wearLap * c.st.wear > .9 ? 'conserve' : 'normal';
     else c.mode = c.baseMode;
   }

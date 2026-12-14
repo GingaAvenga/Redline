@@ -193,6 +193,7 @@ export function pitLane(R, c, h, rng, ev) {
         } else {
           c.pitYieldT = 0;
           c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
+          c.tireTemp = 0.5;
           c.damage = 0;
           c.steerBias = 0;
           c.baseSteerBias = 0;
@@ -237,6 +238,10 @@ export function pitLane(R, c, h, rng, ev) {
       c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
       if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
         c.pitState = 'none';
+        if (!c.me && (c.tireTemp ?? 0.5) < 0.72 && c.wear < 0.75) {
+          c.mode = 'push';
+          c.pitOutPush = true;
+        }
         c.laneOff = c.laneOffTgt = c.d - refLineAt(R, c.s); c.laneSlope = 0; c.tgt = c.tgtSmooth = c._lastTgt = c.d; c._extTgt = false;
         ev.push({ type: 'pitOut', c });
       }

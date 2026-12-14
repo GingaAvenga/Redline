@@ -286,7 +286,7 @@ function character(tr) {
 function renderGrid() {
   const t = tier(), tr = track(), laps = raceLaps(t, tr), st = stats(), wl = t.wear * tr.wear / laps * st.wear;
   const cliff = m => Math.max(1, Math.round(.65 / (wl * m)));
-  const tires = t.pits ? `Tires reach the drop-off around lap ${cliff(1)} on Normal, ${cliff(.65)} on Conserve, ${cliff(1.7)} on Push.` : 'No pit stops in karting. Tires last the distance.';
+  const tires = t.pits ? `Tires reach the drop-off around lap ${cliff(1)} on Normal, ${cliff(.58)} on Conserve, ${cliff(1.7)} on Push.` : 'No pit stops in karting. Tires last the distance.';
   const rules = Object.keys(t.feat).map(k => RULES[k]).filter(Boolean);
   if (t.feat.fuel) rules.push(`Your tank lasts about ${(laps * .42 * st.fuel).toFixed(1)} laps here.`);
   if (t.feat.bop) rules.push(`Your success ballast: ${ballastN()} (${(ballastN() * 1.2).toFixed(1)}% slower).`);
@@ -611,6 +611,14 @@ function hud() {
   if (tbar.style.width !== tbarW) tbar.style.width = tbarW;
   if (tbar.style.background !== tbarBg) tbar.style.background = tbarBg;
   setText($('tpct'), lifePct + '%');
+  const tt = me.tireTemp ?? 0.5;
+  const ttemp = $('ttemp');
+  if (ttemp) {
+    const lbl = tt >= 0.80 ? 'HOT' : tt > 0.72 ? 'WARM' : tt < 0.45 ? 'COOL' : 'OK';
+    const cls = tt >= 0.80 ? 'ttemp hot' : tt > 0.72 ? 'ttemp warm' : 'ttemp';
+    setText(ttemp, lbl);
+    if (ttemp.className !== cls) ttemp.className = cls;
+  }
   for (const b of _modeBtns) { const v = String(b.dataset.mode === S.mode); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   for (const b of _speedBtns) { const v = String(+b.dataset.speed === speed); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   const sn = $('slownote'), slowing = racing && !(me.out && playerDnfT <= 0) && S.autoSlow && speed > 1 && slowHold > 0;
