@@ -1702,6 +1702,14 @@ export function think(R, c, act, rng, lim) {
     }
   }
 
+  if (R._launchGateS === undefined) {
+    let t1S = G.L;
+    for (let i = 1; i < G.N; i++) {
+      if (G.cn[i] > 0.25) { t1S = i * G.ds; break; }
+    }
+    R._launchGateS = Math.min(G.L * 0.35, R.street ? 320 : clamp(t1S - 146, 90, 320));
+  }
+  const launchClear = c.p * G.L >= R._launchGateS;
   const curbMargin = (R.street ? 0.15 : 0.25) + packEdgePull * 0.45;
   const tarmacLim = R.oval ? lim : Math.max(0.5, G.hw - R.W * 0.5 - curbMargin);
   const chicHere = R.chicaneFactor ? Math.min(R.chicaneFactor[c.segIdx] ?? 1, R.chicaneFactor[apexIdx] ?? 1) : 1;
@@ -2021,7 +2029,7 @@ export function think(R, c, act, rng, lim) {
   } else if (c.intent === 'SWITCHBACK' && A && (c.sbPhase > 0) && ag < R.L * 4.5 && (best > 0.16 || cnNow > 0.12) && !(ag > R.L * 3.5 && c.v < A.v - 0.5)) {
     // Active two-phase switchback: stay committed through Phase 1 (wide setup) -> Phase 2 (inside cutback)
     stepSwitchback();
-  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.intent === 'PEEKING' && best > 0.22 && A && (closing || ag < R.L * 1.8)) || (c.p * G.L >= Math.min(G.L * 0.35, 320) && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && realRun))) {
+  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.intent === 'PEEKING' && best > 0.22 && A && (closing || ag < R.L * 1.8)) || (launchClear && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && realRun))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (canDefendNow && (c.defT > 0 || !c.defMoved)) {
       const peekInsideBoost = threatPeekInside ? 0.35 : 0;
@@ -2047,7 +2055,7 @@ export function think(R, c, act, rng, lim) {
           c.intent = 'DRAFTING';
           wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
         }
-      } else if ((c.p * G.L >= Math.min(G.L * 0.35, 320) && (realRun || existingOverlap)) || (hairpinJammed && ag < R.L * 5.0)) {
+      } else if ((launchClear && (realRun || existingOverlap)) || (hairpinJammed && ag < R.L * 5.0)) {
         // Evaluate open passing lanes BEFORE clamping speed; hold committed lane with hysteresis timer
         const pass = bottleneck3Wide ? null : pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
         if (pass) {
