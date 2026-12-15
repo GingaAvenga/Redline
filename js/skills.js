@@ -78,10 +78,13 @@ export function playerStats(tier, lv = {}) {
 // AI teams form a graded field, front-runners to backmarkers (rank 0 = fastest of 10),
 // so every upgrade moves you past a car or so rather than flipping you from last to first.
 export function aiStats(tier, rng, rank = Math.floor(rng() * 10)) {
-  const s = BASE(), q = rank / 9;
-  s.pace = (1.009 - 0.016 * q + (rng() - 0.5) * 0.004) * (tier.field || 1);
-  s.craft = .3 + .5 * (1 - q) + rng() * .15; s.safe = .85 + .2 * q + rng() * .1;
-  s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .008; s.rel = .04 + rng() * .05;
+  const s = BASE(), q = Math.min(1, Math.max(0, rank / 9));
+  s.pace = (1.009 - 0.010 * q + (rng() - 0.5) * 0.003) * (tier.field || 1);
+  s.grip = 1.011 - 0.006 * q;
+  s.top = 1.009 - 0.005 * q;
+  s.launch = 1.05 - 0.03 * q;
+  s.craft = .46 + .38 * (1 - q) + rng() * .12; s.safe = .85 + .14 * q + rng() * .08;
+  s.stop = 2.4 + rng() * 1.2; s.wear = .9 + rng() * .2; s.noise = .008 + rng() * .006; s.rel = .04 + rng() * .05;
   s.twoTire = true;
   return s;
 }

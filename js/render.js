@@ -220,7 +220,7 @@ export function makeView(cv) {
   scene.add(rim);
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
-  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.08, 2200);
+  const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.02, 2200);
   let camMode = 'iso';
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
@@ -228,7 +228,7 @@ export function makeView(cv) {
     else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
   const ORBIT_DEF_PITCH = 0.26, ORBIT_MIN_PITCH = 0.06, ORBIT_MAX_PITCH = 1.35;
-  const ORBIT_DEF_DIST = 2.5, ORBIT_MIN_DIST = 1.2, ORBIT_MAX_DIST = 7.5;
+  const ORBIT_DEF_DIST = 2.5, ORBIT_MIN_DIST = 0.92, ORBIT_MAX_DIST = 7.5;
   let orbitYaw = 0, targetOrbitYaw = 0;
   let orbitPitch = ORBIT_DEF_PITCH, targetOrbitPitch = ORBIT_DEF_PITCH;
   let orbitDist = ORBIT_DEF_DIST, targetOrbitDist = ORBIT_DEF_DIST;
@@ -423,8 +423,8 @@ export function makeView(cv) {
     const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
     const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
     const carPxAt1 = Math.max(0.08, (carL * scale) / worldPerPxAt1);
-    const wantPx = 0.42 * Math.min(W, H);
-    return Math.max(24, Math.min(220, wantPx / carPxAt1));
+    const wantPx = 0.55 * Math.min(W, H);
+    return Math.max(32, Math.min(290, wantPx / carPxAt1));
   }
 
   function wantFollowZoom() {
@@ -977,12 +977,12 @@ export function makeView(cv) {
       orbitYaw += yawErr * damp;
       orbitPitch += (targetOrbitPitch - orbitPitch) * damp;
       orbitDist += (targetOrbitDist - orbitDist) * damp;
-      const distW = Math.max(carL * orbitDist, 4.0 * scale);
+      const distW = Math.max(carL * orbitDist, 3.0 * scale);
       const cosP = Math.cos(orbitPitch), sinP = Math.sin(orbitPitch);
       const ox = Math.cos(orbitYaw) * cosP * distW;
       const oz = Math.sin(orbitYaw) * cosP * distW;
       const oy = Math.max(0.45 * scale, sinP * distW + carL * 0.14);
-      const safeNear = Math.max(0.08, Math.min(2.5, Math.min(distW * 0.05, oy * 0.35)));
+      const safeNear = Math.max(0.02, Math.min(2.5, Math.min(distW * 0.05, oy * 0.35)));
       if (perspCamera.aspect !== aspect || Math.abs(perspCamera.near - safeNear) > 1e-4) {
         perspCamera.aspect = aspect;
         perspCamera.near = safeNear;

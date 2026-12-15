@@ -419,7 +419,8 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   const dmgSev = dmgRaw > 0.28 ? dmgRaw : 0;
   const dmgPaceScale = 1 - dmgSev * 0.14;
   const drvSkill = c.drv?.skill ?? 0.6;
-  const drvSkillScale = 1 + (drvSkill - 0.6) * 0.055;
+  const skillGain = 0.022 + Math.min(4, R.tierDepth || 0) * 0.004;
+  const drvSkillScale = 1 + (drvSkill - 0.6) * skillGain;
   const insideAtkPlan = c.intent === 'ATTACK_INSIDE';
   const holdDist = (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') ? 0 : Math.max(R.L * 8, c.v * 1.2);
   const planTgt = clamp(refLineAt(R, c.s) + (c.laneOffTgt || 0), -lim, lim);
