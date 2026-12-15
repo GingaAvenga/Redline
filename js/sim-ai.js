@@ -113,9 +113,9 @@ function laneClear(R, c, act, d, minG, maxG, ignore = null) {
   }
   return true;
 }
-function tacticalBounds(R, s, lim) {
+function tacticalBounds(R, s, lim, packPull = 0) {
   const G = R.G;
-  const baseCap = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.16 : (G.hw - R.W * 0.5 - 0.22);
+  const baseCap = R.oval ? lim - R.W * 0.35 : R.street ? lim - R.W * 0.16 : Math.max(R.W * 0.5, G.hw - R.W * 0.5 - 0.22 - packPull);
   let lo = -baseCap, hi = baseCap;
   for (const ds of [0, 15, 30]) {
     const j = idx(G, s + ds);
@@ -149,7 +149,7 @@ function isEarlySpinHazard(R, o, c) {
 }
 
 function pickPassLane(R, c, act, A, ag, lim, apex, idealD) {
-  const { lo: tacLo, hi: tacHi } = tacticalBounds(R, c.s, lim);
+  const { lo: tacLo, hi: tacHi } = tacticalBounds(R, c.s, lim, c._packEdgePull || 0);
   const passGap = R.carKind === 'kart' ? R.W * 1.36 : R.W * 1.45;
   const goal = apex ? clamp(Math.sign(apex) * Math.min(Math.abs(tacLo), Math.abs(tacHi)) * 0.85, tacLo, tacHi) : clamp(idealD, tacLo, tacHi);
   let bestD = null, bestSide = 0, bestScore = Infinity;
@@ -303,12 +303,28 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
         );
       if (!clearing) {
         const clearGap = Math.max(0, bg - R.L);
-        const tReact = 0.20;
+        // Concertina braking buffer: when following a car that is itself in traffic approaching a braking zone
+        const blkInTraffic = !isHaz && !blk._isTruck && (
+          (blk.ahead && blk.aheadGap < R.L * 5.0)
+          || !!blk._trafficBrakeReq
+          || !!blk._trafficCoast
+          || ((blk._packNear || 0) >= 2 && (blk.braking || blk._brakeCurveReq))
+        );
+        const heavyBrkApproach = !!(c._brakeCurveReq || blk._brakeCurveReq || blk.braking || (blk.axLon || 0) < -2.5 || cn > 0.28 || (blk.ahead && blk.ahead.braking));
+        const concLevel = (R.sc <= 0 && blkInTraffic && heavyBrkApproach)
+          ? clamp(0.45 + ((blk.ahead && blk.ahead.braking) ? 0.35 : 0) + (blk._trafficBrakeReq ? 0.25 : 0) + clamp(((c._packNear || 0) - 1) * 0.12, 0, 0.30), 0, 1.0)
+          : 0;
+        const concMinExtra = concLevel > 0 ? (R.L * (0.45 * concLevel) + c.v * (0.07 * concLevel)) : 0;
+        const effMinClear = minClear + concMinExtra;
+        const tReact = 0.20 + 0.14 * concLevel;
         const aCoast = dragK * c.v * c.v + (R.veh.Crr || 0.015) * 9.81 + 0.8;
-        const blkBrakeExtra = blk.braking ? Math.max(0, -(blk.axLon || 0) - aCoast) : 0;
+        let blkBrakeExtra = blk.braking ? Math.max(0, -(blk.axLon || 0) - aCoast) : 0;
+        if (concLevel > 0 && blk.ahead && blk.ahead.braking) {
+          blkBrakeExtra = Math.max(blkBrakeExtra, 3.8 * concLevel);
+        }
         const dvEff = Math.max(0, dv) + blkBrakeExtra * tReact;
         const relStopDist = dvEff > 0 ? (dvEff * dvEff) / (2 * aMaxBrk) + dvEff * tReact : 0;
-        const tCrit = 0.45;
+        const tCrit = 0.45 + 0.12 * concLevel;
         const aCoastRel = aCoast - blkBrakeExtra;
         let coastCloseCrit = 0;
         if (dv > 0 || blkBrakeExtra > 0.5) {
@@ -319,17 +335,17 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
             coastCloseCrit = Math.max(0, dv * tCrit + 0.5 * Math.max(0, -aCoastRel) * tCrit * tCrit);
           }
         }
-        const coastCantSave = (dv > 0.35 || (blkBrakeExtra > 4.0 && dv > -0.2)) && (coastCloseCrit >= clearGap - minClear * 0.5);
-        const stopDistHit = dv > 0.35 && clearGap <= relStopDist + minClear * 0.5;
+        const coastCantSave = (dv > 0.35 || (blkBrakeExtra > 4.0 && dv > -0.2) || (concLevel > 0.5 && blkBrakeExtra > 2.5 && dv > -0.4)) && (coastCloseCrit >= clearGap - effMinClear * 0.5);
+        const stopDistHit = (dv > 0.35 || (concLevel > 0 && dvEff > 1.2)) && clearGap <= relStopDist + effMinClear * 0.5;
         const hazTightHit = isHaz && (c.intent === 'AVOIDING' || c._hazTight) && clearGap < Math.max(R.L * 5, c.v * 1.0);
         const multiOutsideCore = !isHaz && blk !== c.ahead && b.latEff >= R.W * 1.05;
-        const blkAccel = !isHaz && !blk.braking && (blk.in?.thr ?? 0) > 0.3 && (blk.in?.brk ?? 0) < 0.05;
+        const blkAccel = !isHaz && !blk.braking && (blk.in?.thr ?? 0) > 0.3 && (blk.in?.brk ?? 0) < 0.05 && concLevel <= 0;
         const accelRearBuf = Math.max(R.L * 0.15, dv > 0 ? (dv * dv) / (2 * (aCoast + 3.5)) + dv * 0.10 : 0);
         const mildAccelClose = blkAccel && dv < 4.5 && clearGap > accelRearBuf;
         const critical = !multiOutsideCore && !mildAccelClose && (coastCantSave || stopDistHit || hazTightHit);
         if (critical) {
-          const availBrakeDist = Math.max(0, clearGap - minClear * 0.5 - dvEff * tReact);
-          const aBrkTarget = aMaxBrk * (isHaz ? 0.65 : 0.72);
+          const availBrakeDist = Math.max(0, clearGap - effMinClear * 0.5 - dvEff * tReact);
+          const aBrkTarget = aMaxBrk * (isHaz ? 0.65 : (concLevel > 0 ? 0.68 : 0.72));
           const vBlk = Math.max(0, blk.v + Math.sqrt(2 * aBrkTarget * availBrakeDist) - blkBrakeExtra * tReact);
           const wLat = isHaz ? (latSepNow >= oHalfW + R.W * 0.75 ? blkLatW * 0.5 : Math.max(blkLatW, 0.75)) : blkLatW;
           const vTgt = vBlk + (vd - vBlk) * (1 - wLat);
@@ -338,17 +354,18 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
             c._vdHard = Math.min(c._vdHard, vd);
             c._trafficBrakeReq = c._trafficBrakeReq || (c.v > vd + 0.25);
           }
-        } else if (dv > 0.15 || clearGap < minClear) {
-          const canDartOut = R.sc <= 0 && !inLocalYellowSpeed && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > minClear && !isHaz
+        } else if (dv > 0.15 || clearGap < effMinClear) {
+          const canDartOut = R.sc <= 0 && !inLocalYellowSpeed && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > effMinClear && !isHaz && concLevel < 0.5
             && !!pickPassLane(R, c, act, blk, bg, lim, 0, lineAt(G, c.s));
           const coastStopDist = dv > 0 ? (dv * dv) / (2 * Math.max(1.2, aCoast)) : 0;
-          const coastWin = Math.max(noseTailGap + R.L * 1.5, coastStopDist + noseTailGap);
+          const effNoseTail = noseTailGap + concMinExtra;
+          const coastWin = Math.max(effNoseTail + R.L * 1.5, coastStopDist + effNoseTail);
           if (!canDartOut && clearGap < coastWin) {
-            const vMatch = clearGap >= noseTailGap
-              ? blk.v + Math.sqrt(2 * Math.max(1.2, aCoast) * (clearGap - noseTailGap))
-              : (clearGap >= minClear
+            const vMatch = clearGap >= effNoseTail
+              ? blk.v + Math.sqrt(2 * Math.max(1.2, aCoast) * (clearGap - effNoseTail))
+              : (clearGap >= effMinClear
                 ? blk.v
-                : Math.max(0, blk.v - (minClear - clearGap) * 0.6));
+                : Math.max(0, blk.v - (effMinClear - clearGap) * 0.6));
             const vCoastCand = vMatch + (vd - vMatch) * (1 - blkLatW);
             if (vCoastCand < bestCoastV) {
               bestCoastV = vCoastCand;
@@ -535,7 +552,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     const adaptM = c.adaptV ? adaptValAt(c.adaptV, G, j * G.ds) : 1.0;
     const shallowApexM = shallow > 0.05 ? clamp(1 - shallow * 0.055, 0.945, 1.0) : 1.0;
     const sbsBase = clamp(0.936 + (drvSkill * 0.5 + modeAgg(c) * 0.5) * 0.024, 0.934, 0.960);
-    const sbsOffM = isBeside ? Math.min(sbsBase, shallowApexM) : ((off > 0.40 * R.W || offLineNow) ? Math.min(0.962, shallowApexM) : shallowApexM);
+    // Firmer two-wide / bunched-pack speed trim in tight hairpins and chicanes to prevent washing wide onto grass
+    const tightJ = R.sc <= 0 && !R.oval && (G.cn[j] > 0.38 || chicane < 0.96);
+    const packBunched = (c._packNear || 0) >= 2;
+    const packTrim = tightJ
+      ? (isBeside ? (packBunched ? 0.90 : 0.945) : (packBunched && (off > 0.35 * R.W || offLineNow) ? 0.925 : 1.0))
+      : 1.0;
+    const sbsOffM = (isBeside ? Math.min(sbsBase, shallowApexM) : ((off > 0.40 * R.W || offLineNow) ? Math.min(0.962, shallowApexM) : shallowApexM)) * packTrim;
     return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muStyle * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM * sbsOffM;
   };
   const stepBrake = (vCur, kEff) => {
@@ -577,7 +600,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
   c._projEdgeDist = edgeHalfW - Math.abs(c.d + vLatTrack * 0.32);
   c.vFree = Math.min(vTerm, vPlan);
   vd = Math.min(vd, vPlan);
+  const wheelGrassPlan = !R.oval && !R.street && c.pitState === 'none' && c.wheelSurf
+    && ((c.wheelSurf[0] === 'grass' || c.wheelSurf[0] === 'gravel' ? 1 : 0)
+      + (c.wheelSurf[1] === 'grass' || c.wheelSurf[1] === 'gravel' ? 1 : 0)
+      + (c.wheelSurf[2] === 'grass' || c.wheelSurf[2] === 'gravel' ? 1 : 0)
+      + (c.wheelSurf[3] === 'grass' || c.wheelSurf[3] === 'gravel' ? 1 : 0));
   if (c.offTrack) vd = Math.min(vd, Math.max(15, vPlan * 0.82));
+  else if (wheelGrassPlan >= 2) vd = Math.min(vd, Math.max(12, vPlan * 0.88));
   // String-stable caution following: feedforward on the pace-car speed, blended 1- and 2-car lookahead,
   // relative-velocity damping and a gap deadband so small errors are fixed by lifting, not braking.
   c._scFollowing = false; c._scEmergencyBrake = false;
@@ -785,8 +814,13 @@ export function planSpeed(R, c, act, pace, lim, rng) {
 export function steer(R, c) {
   const G = R.G;
   const lim = G.hw - R.W * 0.5 - (R.street ? 0.20 : 0.14);
+  const packPull = (!R.oval && !R.street && R.sc <= 0 && c.pitState === 'none') ? (c._packEdgePull || 0) : 0;
   const sense = c.sense;
   let dDes = c.pitState === 'none' ? clampInside(R, c.s, c.tgtSmooth) : c.tgtSmooth;
+  if (packPull > 0) {
+    const pCap = Math.max(R.W * 0.5, lim - packPull);
+    dDes = clamp(dDes, -pCap, pCap);
+  }
   const exitCap = Infinity;
   if (c.pitState === 'none' && sense) {
     dDes = clamp(dDes, sense.wallLo, sense.wallHi);
@@ -797,14 +831,16 @@ export function steer(R, c) {
   const limping = (c.puncture || 0) > 0 || (c.latGripPen || 0) > 0.22 || Math.max(c.frontAeroLoss || 0, c.rearAeroLoss || 0) > 0.35;
   const kerbWeight = (R.sc <= 0 && !R.oval && !limping) ? (0.85 + 0.15 * modeAgg(c)) : 0;
   const lineD1AtS = refLineD1At(R, c.s);
-  const edgeStart = G.hw - R.W * 0.78;
+  const edgeStart = G.hw - R.W * 0.78 - packPull * 0.85;
   let dPrime;
   if (c.recState === 'REJOINING' || c._extTgt || c.pitState !== 'none') {
     dPrime = 0;
   } else {
     dPrime = clamp(lineD1AtS + (c.laneSlope || 0), -0.34, 0.34);
-    const limHi = Math.min(exitCap, sense ? Math.min(sense.wallHi, R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim) : (R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim));
-    const limLo = Math.max(-exitCap, sense ? Math.max(sense.wallLo, R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim) : (R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim));
+    const corrHiEff = packPull > 0 ? Math.max(R.W * 0.5, lim - packPull) : (R.corridorHi ? Math.max(lim, R.corridorHi[i0]) : lim);
+    const corrLoEff = packPull > 0 ? -Math.max(R.W * 0.5, lim - packPull) : (R.corridorLo ? Math.min(-lim, R.corridorLo[i0]) : -lim);
+    const limHi = Math.min(exitCap, sense ? Math.min(sense.wallHi, corrHiEff) : corrHiEff);
+    const limLo = Math.max(-exitCap, sense ? Math.max(sense.wallLo, corrLoEff) : corrLoEff);
     if (dDes >= limHi - 1e-4 || (c.d > dDes + 0.12 && c.d > edgeStart)) dPrime = Math.min(0, dPrime);
     else if (dDes <= limLo + 1e-4 || (c.d < dDes - 0.12 && c.d < -edgeStart)) dPrime = Math.max(0, dPrime);
     if (!R.oval && Math.abs(c.d) > edgeStart && c.d * dPrime > 0) {
@@ -863,18 +899,26 @@ export function steer(R, c) {
   const edgeDamp = outwardEdge
     ? clamp((-dDotExcess / Math.max(12, c.v)) * (1.15 + 0.95 * edgeProx) * edgeProx * edgeThrAtten, -0.24 * edgeThrAtten, 0.24 * edgeThrAtten)
     : 0;
+  const grassTouch = !R.oval && !R.street && c.pitState === 'none' && c.recState === 'NORMAL'
+    && ((c.wheelSurf && (c.wheelSurf[0] === 'grass' || c.wheelSurf[1] === 'grass' || c.wheelSurf[2] === 'grass' || c.wheelSurf[3] === 'grass'
+      || c.wheelSurf[0] === 'gravel' || c.wheelSurf[1] === 'gravel' || c.wheelSurf[2] === 'gravel' || c.wheelSurf[3] === 'gravel'))
+      || c.surface === 'grass' || c.surface === 'gravel' || c.offTrack);
+  const grassGuard = grassTouch || (c._grassGuardT || 0) > 0;
   const maxCrossA = clamp((6.0 + edgeProx * 4.5) / Math.max(c.v, 10), 0.12, 0.38);
-  const psiEy = clamp(Math.atan2(ey, Math.max(4.5, c.v * 0.50)), -maxCrossA, maxCrossA);
+  const psiEyRaw = clamp(Math.atan2(ey, Math.max(4.5, c.v * 0.50)), -maxCrossA, maxCrossA);
+  // Grass-touch survival: rejoin at a shallow, stable angle instead of snapping full lock across the grass lip
+  const psiEy = grassTouch ? psiEyRaw * 0.52 : (grassGuard ? psiEyRaw * 0.78 : psiEyRaw);
   // Subtle wall-proximity steering reflex when brushing the barrier margin
   let wallSteer = 0;
   if (c.pitState === 'none' && sense) {
     if (c.d > sense.wallHi) wallSteer = -clamp((c.d - sense.wallHi) * 0.18, 0, 0.14);
     else if (c.d < sense.wallLo) wallSteer = clamp((sense.wallLo - c.d) * 0.18, 0, 0.14);
   }
-  const deltaTrack = deltaFF + kPsi * (ePsi + psiEy) + edgeDamp + wallSteer;
+  const deltaTrack = (grassTouch ? deltaFF * 0.72 : deltaFF) + kPsi * (ePsi + psiEy) + edgeDamp + wallSteer;
   // Compensate for bent suspension (steerBias) so a damaged car tracks straight instead of pulling into walls
   const biasComp = (c.steerBias || 0) * 0.85;
-  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + kBetaStr * betaClamped - kOmega * ((c.omega || 0) - omegaRef) - biasComp;
+  const grassStab = grassTouch ? 1.40 : (grassGuard ? 1.20 : 1.0);
+  const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + (kBetaStr * grassStab) * betaClamped - (kOmega * grassStab) * ((c.omega || 0) - omegaRef) - biasComp;
   let strTgt = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
   const vSlipLo = Math.min(8, R.veh.vmax * 0.16);
   if (c.v > vSlipLo && c.pitState === 'none') {
@@ -896,6 +940,20 @@ export function pedals(R, c, vd, pace, rng) {
   const satAlpha = rawSat > (c.frontSatSmooth || 0) ? 0.75 : 0.25;
   c.frontSatSmooth = (c.frontSatSmooth || 0) + (rawSat - (c.frontSatSmooth || 0)) * satAlpha;
   if (c.brkOverT > 0) c.brkOverT = Math.max(0, c.brkOverT - 0.05);
+  let grassWheels = 0;
+  if (!R.oval && !R.street && c.pitState === 'none' && c.recState === 'NORMAL') {
+    if (c.wheelSurf) {
+      for (let wi = 0; wi < 4; wi++) {
+        if (c.wheelSurf[wi] === 'grass' || c.wheelSurf[wi] === 'gravel') grassWheels++;
+      }
+    } else if (c.surface === 'grass' || c.surface === 'gravel') {
+      grassWheels = 4;
+    }
+    if (grassWheels > 0 || c.offTrack) c._grassGuardT = 0.45;
+    else if ((c._grassGuardT || 0) > 0) c._grassGuardT = Math.max(0, c._grassGuardT - 0.05);
+  } else {
+    c._grassGuardT = 0;
+  }
   const vdEff = ((c._trafficBrakeReq || c._scEmergencyBrake) && c._vdHard > 0) ? Math.min(vd, c._vdHard) : vd;
   const vErr = vdEff - c.v;
   const vdDropRaw = Math.max(0, ((c.vdPrev ?? vdEff) - vdEff) / 0.05);
@@ -975,7 +1033,7 @@ export function pedals(R, c, vd, pace, rng) {
     const fzF = (c.fz && (c.fz[0] + c.fz[1]) > 1)
       ? (c.fz[0] + c.fz[1])
       : (R.veh.mass * 9.81 * R.veh.wf + 0.5 * 1.225 * (R.veh.ClA || 0) * pace.downforceScale * c.v * c.v * R.veh.aeroBal * (1 - clamp(c.frontAeroLoss || 0, 0, 1)));
-    const surfMu = c.surface === 'grass' ? 0.42 : c.surface === 'gravel' ? 0.48 : c.surface === 'kerb' ? 0.90 : 1.0;
+    const surfMu = c.surface === 'grass' ? 0.42 : c.surface === 'gravel' ? 0.48 : grassWheels >= 2 ? 0.62 : grassWheels === 1 ? 0.78 : c.surface === 'kerb' ? 0.90 : 1.0;
     const fzNom4 = R.veh.mass * 9.81 * 0.25;
     const loadSensF = clamp(1 - (R.veh.loadSens || 0) * ((fzF * 0.5 - fzNom4) / fzNom4), 0.65, 1.15);
     const muF = R.veh.mu0 * Math.max(0.35, pace.muScale) * surfMu * loadSensF * (1 - (c.latGripPen || 0));
@@ -1036,6 +1094,9 @@ export function pedals(R, c, vd, pace, rng) {
       const swerveU = clamp((Math.abs((c.tgtSmooth ?? c.d) - c.d) - R.W * 0.35) / (R.W * 1.4), 0, 1);
       brkMod = Math.min(brkMod, 1 - 0.28 * swerveU);
     }
+    if (grassWheels > 0 && Math.abs(c.beta || 0) > 0.06) {
+      brkMod = Math.min(brkMod, clamp(0.70 - Math.abs(c.beta || 0) * 1.2, 0.35, 0.70));
+    }
     peakBrk *= brkMod;
     c.inCmd.brk = clamp(peakBrk, 0, 1);
     if (!scCoast && !c._trafficBrakeReq && c.inCmd.brk < 0.14 && vErr > -1.2) {
@@ -1044,7 +1105,7 @@ export function pedals(R, c, vd, pace, rng) {
   }
   if (c.inCmd.thr > 0 && R.veh.driveBias < 0.5 && c.v > 1) {
     const fzR = (c.fz && (c.fz[2] + c.fz[3]) > 1) ? (c.fz[2] + c.fz[3]) : R.veh.mass * 9.81 * (1 - R.veh.wf);
-    const surfMu = c.surface === 'grass' ? 0.42 : c.surface === 'gravel' ? 0.48 : c.surface === 'kerb' ? 0.90 : 1;
+    const surfMu = c.surface === 'grass' ? 0.42 : c.surface === 'gravel' ? 0.48 : grassWheels >= 2 ? 0.62 : grassWheels === 1 ? 0.78 : c.surface === 'kerb' ? 0.90 : 1;
     const muR = R.veh.mu0 * R.veh.rearGripBias * Math.max(0.35, pace.muScale) * surfMu;
     const maxR = Math.max(100, muR * fzR);
     const latR = Math.abs(c.ayLat || 0) * R.veh.mass * (1 - R.veh.wf);
@@ -1073,6 +1134,18 @@ export function pedals(R, c, vd, pace, rng) {
   const betaGain = boldArch ? 2.2 : 2.8;
   if (c.inCmd.thr > 0 && c.v > vOver && Math.abs(c.beta || 0) > betaThresh) {
     c.inCmd.thr *= clamp(1 - (Math.abs(c.beta) - betaThresh) * betaGain, boldArch ? 0.30 : 0.25, 1);
+  }
+  // Grass-touch survival: brief throttle stabilization guard when wheels drop onto grass on corner exit
+  if (c.inCmd.thr > 0 && (grassWheels > 0 || (c._grassGuardT || 0) > 0) && c.v > 6) {
+    const absB = Math.abs(c.beta || 0);
+    if (grassWheels > 0) {
+      const grassCap = clamp(0.36 - (grassWheels >= 2 ? 0.14 : 0) - absB * 1.8, 0.05, 0.36);
+      c.inCmd.thr = Math.min(c.inCmd.thr, grassCap);
+    } else {
+      const recFrac = clamp((c._grassGuardT || 0) / 0.45, 0, 1);
+      const recCap = clamp(1.0 - recFrac * (0.55 + absB * 2.0), 0.15, 1.0);
+      c.inCmd.thr = Math.min(c.inCmd.thr, recCap);
+    }
   }
 }
 
@@ -1335,7 +1408,6 @@ export function think(R, c, act, rng, lim) {
   const adaptBias = (R.sc <= 0 && c.adaptD) ? adaptValAt(c.adaptD, G, c.s) : 0;
   const segLo = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
   const segHi = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
-  const tac = tacticalBounds(R, c.s, lim);
   const turnDir = R.corridorSignedK ? Math.sign(R.corridorSignedK[c.segIdx]) : 0;
   const shapeActive = R.sc <= 0 && !R.oval && R.kSlope && c.intent !== 'SIDE_BY_SIDE' && c.intent !== 'AVOIDING';
   const shapeOffset = shapeActive ? (-cornerShape * R.kSlope[c.segIdx] * turnDir * G.hw * 0.14) : 0;
@@ -1354,6 +1426,7 @@ export function think(R, c, act, rng, lim) {
     }
   }
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
+  let packNear = 0;
   const hazList = [];
   let trailCar = null, trailGap = 1e9;
   const aSafe = safeBrakeA(R), buf = followBuf(R, c);
@@ -1363,6 +1436,7 @@ export function think(R, c, act, rng, lim) {
   for (const o of act) {
     if (o === c) continue;
     const g = gapOf(R, o, c);
+    if (Math.abs(g) <= 25) packNear++;
     const latWin = c.intent === 'SWITCHBACK' ? G.hw * 2.2 : ((g < R.L * 6 || passing) ? R.W * 2.2 : R.W * 1.35);
     if (g > 0 && g < passScan && g < ag && Math.abs(o.d - c.d) < latWin) { A = o; ag = g; }
     if (g > 0 && g < spinScan && isEarlySpinHazard(R, o, c)) {
@@ -1388,6 +1462,7 @@ export function think(R, c, act, rng, lim) {
     }
   }
   c.ahead = A; c.aheadGap = ag;
+  c._packNear = packNear;
   if (sense.mirrorThreat) c.threat = true;
   if (R.sc <= 0 && c.threat) {
     const closeAmp = trailGap < R.L * 2.0 ? 0.35 : 0;
@@ -1509,6 +1584,42 @@ export function think(R, c, act, rng, lim) {
       if (predD >= c.d) hi = Math.min(hi, predD - sideMargin); else lo = Math.max(lo, predD + sideMargin);
     }
   }
+  // Dynamic pack edge margin: keep solo margins tight, pull outside corridor/track edge inward in SIDE_BY_SIDE or dense corner traffic
+  const prevCnEdge = G.cn[(c.segIdx - 2 + G.N) % G.N] || 0;
+  const inCornerZone = cnNow > 0.12 || best > 0.18 || prevCnEdge > 0.15;
+  const denseCorner = packNear >= 2 && (cnNow > 0.16 || best > 0.22);
+  const tightTrafficExit = packNear >= 1 && (cnNow > 0.40 || best > 0.48) && (c.intent !== 'CLEAN_AIR' || Math.abs(c.d - baseLine) > R.W * 0.35);
+  let packEdgePullRaw = 0;
+  if (!R.oval && !R.street && R.sc <= 0 && c.pitState === 'none' && inCornerZone) {
+    if (beside || c.intent === 'SIDE_BY_SIDE') {
+      packEdgePullRaw = denseCorner ? 0.55 : 0.44;
+    } else if (denseCorner) {
+      packEdgePullRaw = clamp(0.36 + (packNear - 2) * 0.08, 0.36, 0.55);
+    } else if (tightTrafficExit) {
+      packEdgePullRaw = 0.36;
+    }
+  }
+  // Smoothly release pack edge margin over ~0.5s after leaving SIDE_BY_SIDE so cars do not snap outward onto grass on exit
+  const packEdgePull = (R.sc > 0 || (packNear === 0 && !beside))
+    ? 0
+    : Math.max(packEdgePullRaw, Math.max(0, (c._packEdgePull || 0) - 0.04));
+  c._packEdgePull = packEdgePull;
+  const tac = tacticalBounds(R, c.s, lim, packEdgePull);
+  if (packEdgePull > 0) {
+    const packOutCap = Math.max(R.W * 0.5, G.hw - R.W * 0.5 - 0.14 - packEdgePull);
+    const packInCap = Math.max(R.W * 0.5, G.hw - R.W * 0.5 - 0.14 - packEdgePull * 0.45);
+    if (firstTurnSign > 0) {
+      lo = Math.max(lo, -packOutCap);
+      hi = Math.min(hi, packInCap);
+    } else if (firstTurnSign < 0) {
+      hi = Math.min(hi, packOutCap);
+      lo = Math.max(lo, -packInCap);
+    } else {
+      lo = Math.max(lo, -packOutCap);
+      hi = Math.min(hi, packOutCap);
+    }
+    wantD = clamp(wantD, lo, hi);
+  }
   // Hairpins: nobody can run further inside than full lock allows, so a car caught there tucks in behind.
   const inLim = R.inMax[idx(G, c.s + R.L * 2)];
   if (inLim > 0) hi = Math.min(hi, inLim); else if (inLim < 0) lo = Math.max(lo, inLim);
@@ -1581,8 +1692,10 @@ export function think(R, c, act, rng, lim) {
     }
   }
 
-  const curbMargin = R.street ? 0.15 : 0.25;
+  const curbMargin = (R.street ? 0.15 : 0.25) + packEdgePull;
   const tarmacLim = R.oval ? lim : Math.max(0.5, G.hw - R.W * 0.5 - curbMargin);
+  const chicHere = R.chicaneFactor ? Math.min(R.chicaneFactor[c.segIdx] ?? 1, R.chicaneFactor[apexIdx] ?? 1) : 1;
+  const bottleneckPack = !R.oval && packNear >= 2 && (best > 0.42 || cnNow > 0.38 || chicHere < 0.96);
   const skArr = R.corridorSignedK || G.signedK;
   const vortexWin = Math.max(R.L * 6, c.v * 1.35);
   let vortexK = 0, vortexCn = 0;
@@ -1865,7 +1978,7 @@ export function think(R, c, act, rng, lim) {
       }
       wantD = clamp(baseLine + stagger + weave, -lim * 0.85, lim * 0.85);
     }
-  } else if (c.intent === 'ATTACK_INSIDE' && A && ((ag > R.L * 0.45 && doorClosing) || (vortexBlocked && insideTarmacGap < R.W * 1.30))) {
+  } else if (c.intent === 'ATTACK_INSIDE' && A && ((ag > R.L * 0.45 && doorClosing) || (vortexBlocked && insideTarmacGap < R.W * 1.30) || (bottleneckPack && ag > R.L * 0.65))) {
     // Early "door closing" / vortex-of-danger abort: runs even during brakingHold before overlap is established
     c.diveT = 0;
     c.intentT = 0;
@@ -1946,11 +2059,14 @@ export function think(R, c, act, rng, lim) {
             const fastStraightFollows = postStraightLen >= Math.max(85, R.L * 18);
             const exitDeferScore = pat * 0.55 + skill * 0.35 - agg * 0.35 - (boldArch ? 0.28 : 0);
             const deferForExit = fastStraightFollows && dsAtBrakeEntry > R.L * 1.05 && exitDeferScore > 0.26;
-            const cleanBrkCap = R.L * (1.15 + (isLateBraker ? 0.35 : 0) + agg * 0.25);
+            const cleanBrkCap = bottleneckPack
+              ? R.L * 0.65
+              : R.L * (1.15 + (isLateBraker ? 0.35 : 0) + agg * 0.25);
             const borderBrkCap = R.L * (1.85 + (isLateBraker ? 0.45 : 0) + agg * 0.35);
-            const cleanInside = canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= cleanBrkCap && insideTarmacGap >= R.W * 1.16;
+            const minInsideGap = bottleneckPack ? R.W * 1.28 : R.W * 1.16;
+            const cleanInside = canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= cleanBrkCap && insideTarmacGap >= minInsideGap;
             const lungeRisk = clamp(agg * 0.60 + (1 - pat) * 0.32 + (isLateBraker ? 0.28 : boldArch ? 0.20 : 0) - 0.26, 0, 0.92);
-            const borderlineInside = canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= borderBrkCap && insideTarmacGap >= R.W * 1.12 && rng() < lungeRisk;
+            const borderlineInside = !bottleneckPack && canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= borderBrkCap && insideTarmacGap >= R.W * 1.12 && rng() < lungeRisk;
             if (cleanInside || borderlineInside) {
               c.intent = 'ATTACK_INSIDE';
               wantD = clamp(wantD, -tarmacLim, tarmacLim);
@@ -1980,7 +2096,7 @@ export function think(R, c, act, rng, lim) {
           c.intent = 'DRAFTING';
           wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
         }
-        if (!R.oval && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
+        if (!R.oval && !bottleneckPack && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
           const diveChance = (agg * .50 + (c.drv?.skill ?? .6) * .15 + (c.drv.arch === 'Late Braker' ? .22 : 0) - pat * .20) * (1 - c.wear * .5);
           if (pass && rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
         }
