@@ -110,7 +110,8 @@ export function createFxSystem(scene, view) {
     grass: getDebrisGeometry('grass'),
     turf: getDebrisGeometry('turf'),
   };
-  const sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.24);
+  // Instance scale already includes track scale. Stretch along the ejection vector.
+  const sparkGeo = new THREE.BoxGeometry(0.48, 0.48, 1);
   const glowGeo = new THREE.PlaneGeometry(1.8, 1.8);
   const sparkGlowTex = (() => {
     if (typeof document === 'undefined') return null;
@@ -609,6 +610,7 @@ export function createFxSystem(scene, view) {
     scorchHead = 0; scorchCount = 0; scorchPool.inst.count = 0;
     volMesh.count = 0;
     for (const l of fireLights) l.intensity = 0;
+    for (const rec of impactLights) { rec.t = rec.dur; rec.light.intensity = 0; }
     sparkPool.inst.count = 0;
     if (sparkGlowPool) sparkGlowPool.inst.count = 0;
     ringPool.inst.count = 0;
@@ -631,18 +633,19 @@ export function createFxSystem(scene, view) {
     const isSpark = kind === 'spark';
     const isFire = kind === 'fire';
     const w = toWorld(wx, wy, s, 0);
-    const sz = Math.max(0.02, rMeters * scale * (isSpark ? 0.6 : 1.05));
+    const sz = isSpark ? rMeters * scale : Math.max(0.02, rMeters * scale * 1.05);
     if (isSpark) {
       if (sparks.length >= MAX_PARTS) sparks.shift();
       _dummy.position.set(w.x, w.y + sz * 0.5, w.z);
       _dummy.rotation.set(0, 0, 0);
       _dummy.scale.setScalar(sz);
-      _dummy.lookAt(w.x + vx * scale, w.y + 0.18, w.z + vy * scale);
+      _dummy.lookAt(w.x + vx * scale, w.y + sz * 0.5 + 2.8 * scale, w.z + vy * scale);
       _dummy.updateMatrix();
       _col.set(col);
       sparks.push({
-        x: w.x, y: w.y + sz * 0.5, z: w.z, groundY: w.y + 0.05,
-        vx: vx * scale, vy: 1.5, vz: vy * scale,
+        x: w.x, y: w.y + sz, z: w.z, groundY: w.y + sz * 0.5,
+        vx: vx * scale, vy: 2.8 * scale, vz: vy * scale,
+        length: scale * Math.min(1.35, 0.24 + Math.hypot(vx, vy) * 0.025),
         rx: _dummy.rotation.x, ry: _dummy.rotation.y, rz: _dummy.rotation.z,
         s: sz, t: 0, life,
         r: _col.r * 1.6, g: _col.g * 1.6, b: _col.b * 1.6,
@@ -918,7 +921,18 @@ export function createFxSystem(scene, view) {
     if (!G || !R) return;
     const u = G.hw, carW = R.W || R.L * 0.42;
     for (const e of evs) {
-      if (e.type === 'lockup') {
+      if (e.type === 'spin' && e.c?.v > 6) {
+        const c = e.c, q = carWorldPose(c);
+        const dirt = c.wheelSurf?.some(s => s === 'gravel' || s === 'grass' || s === 'dirt');
+        // A brief fan from the rear axle, carried by the slide.
+        for (let i = -3; i <= 3; i++) {
+          const lateral = i * carW * 0.16;
+          const dx = -Math.sin(q.a) * lateral, dy = Math.cos(q.a) * lateral;
+          emit(q.x - Math.cos(q.a) * R.L * 0.3 + dx, q.y - Math.sin(q.a) * R.L * 0.3 + dy, c.s,
+            c.vx * 0.14 + dx * 2, c.vy * 0.14 + dy * 2, carW * 0.19,
+            dirt ? 0xcbb38c : 0xe9edf2, 1.35, dirt ? 'dust' : 'tire', 0, { heat: 0.86, mass: 1.15 });
+        }
+      } else if (e.type === 'lockup') {
         const c = e.c;
         const wq = c ? carWorldPose(c) : pose(G, e.s, e.d);
         const ang = Number.isFinite(c?.theta) ? wq.a : wq.a + (c?.yaw || 0);
@@ -1579,7 +1593,7 @@ export function createFxSystem(scene, view) {
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i]; p.t += dt;
         if (p.t >= p.life) { sparks.splice(i, 1); continue; }
-        p.vy -= 10 * dt;
+        p.vy -= 9.81 * scale * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
@@ -1590,14 +1604,14 @@ export function createFxSystem(scene, view) {
         const fade = 1 - p.t / p.life;
         _dummy.position.set(p.x, p.y, p.z);
         _dummy.rotation.set(p.rx, p.ry, p.rz);
-        _dummy.scale.setScalar(p.s);
+        _dummy.scale.set(p.s, p.s, p.length * (0.35 + 0.65 * fade));
         _dummy.updateMatrix();
         sparkPool.inst.setMatrixAt(sparkCount, _dummy.matrix);
         _col.r = p.r; _col.g = p.g; _col.b = p.b;
         sparkPool.inst.setColorAt(sparkCount, _col);
         sparkPool.alphas[sparkCount] = fade * 0.98;
         if (sparkGlowPool) {
-          _mat4.makeScale(p.s, p.s, p.s);
+          _mat4.makeScale(p.s * 4, p.s * 4, p.s * 4);
           _mat4.elements[12] = p.x; _mat4.elements[13] = p.y; _mat4.elements[14] = p.z;
           sparkGlowPool.inst.setMatrixAt(sparkCount, _mat4);
           _col.r = p.gr; _col.g = p.gg; _col.b = p.gb;

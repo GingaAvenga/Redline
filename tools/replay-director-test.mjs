@@ -28,7 +28,15 @@ import { createDirector, directShot } from '../js/director.js';
     ],
   };
 
+  const played = [];
   const ctl = createReplayController({
+    onEvents(events, state) {
+      for (const event of events) {
+        assert.equal(event.c, state.cars[1]);
+        assert.notEqual(event.c, race.cars[1]);
+        played.push(event.type);
+      }
+    },
     $: id => els[id] || null,
     esc: s => String(s),
     view: { cutTo: id => { lastCut = id; }, setFollow: on => { followOn = !!on; } },
@@ -39,8 +47,16 @@ import { createDirector, directShot } from '../js/director.js';
 
   // Record 2 frames across lap + angle wrap-around
   race.cars[0].intent = 'ATTACK_INSIDE';
+  race.cars[0].wheelLock = [true, false, false, false];
+  race.cars[0].wheelSurf = ['gravel', 'asphalt', 'asphalt', 'asphalt'];
+  race.debris = [{ id: 2, x: 14, y: 5, slot: 'frontWing' }];
+  race.spills = [{ id: 1, peak: 0.9, kind: 'gravel' }];
   race.t = 0;
   ctl.recordStep(race, []);
+  race.cars[0].wheelLock[0] = false;
+  race.cars[0].wheelSurf[0] = 'asphalt';
+  race.debris[0].x = 40;
+  race.spills[0].peak = 0.1;
   race.t = 0.2;
   race.cars[0].p = 1.005;
   race.cars[0].s = 5;
@@ -68,21 +84,33 @@ import { createDirector, directShot } from '../js/director.js';
   assert.equal(lastCut, 1);
   assert.equal(ctl.focusedIncident().carId, 1);
   assert.equal(followOn, true);
+  ctl.tick(3);
+  ctl.tick(1);
+  assert.deepEqual(played, ['wall'], 'play the last impact once even across a long tick');
+  ctl.jumpToIncident(0);
+  ctl.cycleSpeed();
+  ctl.tick(1.3);
+  assert.deepEqual(played, ['wall', 'wall'], 'rewind re-arms effects at accelerated speed');
 
   // Interpolate midpoint between t=0 and t=0.2 (s=995 -> s=5 wraps through 0; theta wraps through pi)
   ctl.scrub(0);
   assert.equal(ctl.focusedIncident(), null);
   assert.equal(els['rep-label'].textContent, 'Full race replay');
   ctl.togglePlay(); // start playing from t=0
-  const midR = ctl.tick(0.1);
+  const midR = ctl.tick(0.05);
   assert.ok(midR, 'tick should return interpolated race state');
   const c0 = midR.cars[0];
   assert.deepEqual(midR.order, []);
   assert.equal(c0.done, false);
   assert.equal(c0.ghost, false);
   assert.equal(c0.intent, 'ATTACK_INSIDE');
+  assert.equal(c0.wheelLock[0], true);
+  assert.equal(c0.wheelSurf[0], 'gravel');
+  assert.equal(midR.debris[0].x, 14);
+  assert.equal(midR.spills[0].peak, 0.9);
   ctl.scrub(1);
   const finish = ctl.tick(0);
+  assert.equal(played.length, 2, 'seeking must be silent');
   assert.equal(finish.order[0], finish.cars[0], 'finish order must reference replay cars');
   assert.equal(finish.cars[0].done, true);
   assert.ok(c0.s < 1 || c0.s > 999, `s should wrap through 0/1000, got ${c0.s}`);

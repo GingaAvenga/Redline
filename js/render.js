@@ -1718,7 +1718,7 @@ export function makeView(cv) {
     syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
-      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null);
+      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null, !!(R?.sc || R?.vsc));
     }
     fxSys.update(R, dt);
 
@@ -1739,17 +1739,27 @@ export function makeView(cv) {
     hudOverlay.draw(R, tgt, floaters, targetX, targetZ, halfW, halfH, carL, useDotAssist);
   }
 
+  function clearTrails() {
+    for (const entry of carMeshes.values()) {
+      entry.prevRutSD?.fill(null);
+      entry.prevWheelXY?.fill(null);
+      entry.wheelSlipT?.fill(0);
+      entry.wheelSmokeAcc?.fill(0);
+      entry.prevCarXY = entry.prevEngXY = null;
+      entry.prevPose = entry.prevWheels = null;
+    }
+    fxSys.reset();
+  }
+
   return {
     setTrack,
     layout,
     draw,
+    clearTrails,
     resetFx(targetR = null, force = false) {
       const r = targetR || lastRaceRef;
       if (r) resetSurfaceDeform(r, force);
-      for (const entry of carMeshes.values()) {
-        if (entry.prevRutSD) entry.prevRutSD.fill(null);
-      }
-      fxSys.reset();
+      clearTrails();
     },
     onEvents: fxSys.onEvents,
     setFollow,
@@ -1786,6 +1796,7 @@ export function makeView(cv) {
       targetYawDeg: (targetYaw * 180) / Math.PI,
     }),
     getListener: () => listenerPose,
+    getDrawCalls: () => renderer.info.render.calls,
     setAcousticOverlay: on => { showAcousticOverlay = !!on; },
     setAudioDebug: dbg => { audioDbg = dbg; },
     at: (s, d) => P(s, d || 0),

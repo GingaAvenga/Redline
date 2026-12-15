@@ -140,7 +140,11 @@ const SPEEDS = [1, 2, 5, 10];
 let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, pendingAwaySec = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
 const newRaceReport = () => ({ sectors: 0, sponsor: 0, split: '' });
 let report = newRaceReport();
-const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv });
+function presentEvents(events, race) {
+  view.onEvents(events, race);
+  audio.onEvents(events, race);
+}
+const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv, onEvents: presentEvents });
 function aiField() {
   return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
 }
@@ -745,7 +749,9 @@ function hud() {
 
 /* ---------- loop ---------- */
 let lt = performance.now(), acc = 0, lastThr = -1, lastBrk = -1, lastStr = -1;
+let frameMs = 0;
 function loop(now) {
+  frameMs += ((now - lt) - frameMs) * 0.08;
   const rawDt = Math.min(.1, (now - lt) / 1000); lt = now;
   if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
   let effSpeed = speed;
@@ -772,7 +778,7 @@ function loop(now) {
       const post = isExciting(R, evs);
       if (post) { slowHold = 2.5; slowReason = post; }
     }
-    replayCtl.recordStep(R, evs); handle(evs); view.onEvents(evs, R); audio.onEvents(evs, R);
+    replayCtl.recordStep(R, evs); handle(evs); presentEvents(evs, R);
   }
   if (phase === 'replay') replayCtl.tick(rawDt);
   const drawR = phase === 'replay' && replayCtl.getViewRace() ? replayCtl.getViewRace() : R;
@@ -876,14 +882,16 @@ function updateTelHud() {
   const tel = R && R.telemetry;
   if (!tel) { telHudEl.textContent = 'TEL: waiting...'; return; }
   const t = R.t != null ? R.t.toFixed(1) : '0.0';
-  const avgSlip = tel.slipCount ? (tel.slipSumDeg / tel.slipCount).toFixed(2) : '0.00';
-  const satPct = tel.slipCount ? ((tel.satCount / tel.slipCount) * 100).toFixed(1) : '0.0';
+  const avgSlip = tel.samples ? (tel.slipSumDeg / tel.samples).toFixed(2) : '0.00';
+  const satPct = tel.cornerSamples ? ((tel.satSamples / tel.cornerSamples) * 100).toFixed(1) : '0.0';
+  const damageCount = Object.values(tel.damageEvents || {}).reduce((total, n) => total + n, 0);
   const done = tel.logged ? ' [DONE 30s]' : '';
   telHudEl.textContent =
+    `frame=${frameMs.toFixed(1)}ms calls=${view.getDrawCalls()}\n` +
     `class=${tel.class || tier().id} t=${t}s${done}\n` +
     `alpha=${(tel.peakAlphaDeg || 0).toFixed(2)}° avgSlip=${avgSlip}° peakSlip=${(tel.peakSlipDeg || 0).toFixed(2)}° sat=${satPct}%\n` +
     `rub=${tel.rubCount || 0} wheelRub=${tel.wheelRubCount || 0} interlock=${tel.interlockCount || 0}\n` +
-    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${tel.damageEvents || 0}`;
+    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${damageCount}`;
 }
 
 {

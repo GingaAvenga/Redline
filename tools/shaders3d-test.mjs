@@ -98,6 +98,7 @@ function createThreeMock() {
     setHex(h) { return this.set(h); }
   }
   class BufferAttribute {
+    setUsage(usage) { this.usage = usage; return this; }
     constructor(array, itemSize) {
       this.array = array;
       this.itemSize = itemSize;
@@ -349,6 +350,21 @@ for (const id of TEST_IDS) {
 
   const meshes = [];
   sceneObj.group.traverse(ch => { if (ch.geometry && ch.material) meshes.push(ch); });
+  const flags = meshes.filter(m => m.name === 'Trackside flags');
+  assert.ok(flags.length <= 1, 'cloth must stay batched');
+  if (id === 'spa' || id === 'monza') assert.equal(flags.length, 1);
+  if (flags.length) {
+    const positions = flags[0].geometry.getAttribute('position').array;
+    const colors = flags[0].geometry.getAttribute('color').array;
+    sceneObj.update(1);
+    const initial = positions.slice(), green = colors.slice();
+    sceneObj.update(1.25, null, undefined, true);
+    assert.notDeepEqual(positions, initial);
+    assert.notDeepEqual(colors, green);
+    assert.ok(positions.every(Number.isFinite));
+    sceneObj.update(1.5);
+    assert.deepEqual(colors, green);
+  }
 
   const byKey = new Map();
   const grassLayerCounts = new Map();

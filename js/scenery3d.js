@@ -211,25 +211,44 @@ export function buildOsmScenery(ctx) {
     ctx.markOccluder(m);
     group.add(m);
   }
+  const crowdTime = { value: 0 };
   if (spectatorList.length) {
-    const maxSpec = Math.min(2600, spectatorList.length);
-    const spGeo = new THREE.CylinderGeometry(Math.max(0.03, 0.38 * scale), Math.max(0.035, 0.45 * scale), Math.max(0.08, 1.15 * scale), 6);
+    const maxSpec = Math.min(8000, spectatorList.length);
+    const spGeo = new THREE.CylinderGeometry(0.34 * scale, 0.42 * scale, 1.15 * scale, 4);
     const spMesh = new THREE.InstancedMesh(spGeo, makeStdMat(0xffffff, 0.8, 0.05), maxSpec);
     const dummy = new THREE.Object3D(), col = new THREE.Color();
     const stride = spectatorList.length / maxSpec;
     for (let k = 0; k < maxSpec; k++) {
       const sp = spectatorList[Math.floor(k * stride)];
       const w = toWorld(sp.wx, sp.wy);
-      dummy.position.set(w.x, sp.y, w.z); dummy.scale.setScalar(1); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+      dummy.position.set(w.x, sp.y + 0.45 * scale, w.z);
+      dummy.scale.y = 0.82 + hash2(k, 13) * 0.36;
+      dummy.updateMatrix();
       spMesh.setMatrixAt(k, dummy.matrix);
       col.set(sp.col); spMesh.setColorAt(k, col);
     }
     if (spMesh.instanceColor) spMesh.instanceColor.needsUpdate = true;
     ctx.markOccluder(spMesh);
+    // Preserve the sightline mask and move small sections of the crowd in
+    // waves. No per-spectator CPU work or matrix uploads during the race.
+    const ghost = spMesh.material.onBeforeCompile;
+    spMesh.material.customProgramCacheKey = () => 'redline-crowd-v1';
+    spMesh.material.onBeforeCompile = shader => {
+      ghost(shader);
+      shader.uniforms.uCrowdTime = crowdTime;
+      shader.vertexShader = 'uniform float uCrowdTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        float section = dot(instanceMatrix[3].xz, vec2(0.27, 0.19)) / ${scale.toFixed(7)};
+        float cheer = smoothstep(0.55, 1.0, sin(section - uCrowdTime * 2.4));
+        float beat = sin(uCrowdTime * 9.0 + instanceMatrix[1].y * 18.0);
+        transformed.y += cheer * (0.3 + 0.22 * beat) * ${scale.toFixed(7)};
+        transformed.x += cheer * 0.18 * beat * ${scale.toFixed(7)};
+      `);
+    };
     group.add(spMesh);
   }
 
-  return { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
+  return { crowdTime, waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
 }
 
 

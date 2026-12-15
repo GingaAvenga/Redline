@@ -3,7 +3,25 @@ import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { newRace, grid, step } from '../js/sim.js';
 import { pose, idx, lineAt, surfaceAt } from '../js/geometry.js';
-import { think } from '../js/sim-ai.js';
+import { think, towRunThreshold } from '../js/sim-ai.js';
+
+{
+  const driver = { v: 58, draftT: 1, wear: 0.1, mode: 'normal', intent: 'DRAFTING' };
+  const target = { wear: 0.24 };
+  const threshold = (changes = {}, lead = target, straight = true, ttc = 2) =>
+    towRunThreshold({ ...driver, ...changes }, lead, 1.45, straight, ttc, 4.8);
+  assert.ok(threshold() < threshold({ wear: 0.4 }));
+  assert.ok(threshold({ mode: 'push' }) < threshold());
+  assert.equal(threshold({ mode: 'conserve' }), 1.45);
+  assert.equal(threshold({ draftT: 0.2 }), 1.45);
+  assert.equal(threshold({}, target, false), 1.45);
+  assert.equal(threshold({}, target, true, 4), 1.45);
+  assert.equal(threshold({}, { ...target, ahead: {}, aheadGap: 9 }), 1.45);
+  const committed = { intent: 'PEEKING', passSideT: 0.6, draftT: 0.4 };
+  assert.equal(threshold(committed), 0.65);
+  assert.equal(threshold(committed, { ...target, braking: true }), 1.45);
+  assert.equal(threshold({ ...committed, passSideT: 0 }), 1.45);
+}
 
 function mulberry32(a) {
   return function () {
@@ -56,6 +74,50 @@ function placeCar(R, c, s, d, v, initIntent = 'DRAFTING') {
   c.tgtSmooth = d;
   c.laneOffTgt = d - lineAt(G, ss);
   c.vdSmooth = v;
+}
+
+// A late closing run into an occupied lane must resolve identically on rerun.
+function closingRun(seed) {
+  const rng = mulberry32(seed);
+  const car = { name: 'Test', c1: '#333', c2: '#fff', team: 'T', st: baseSt };
+  const R = newRace(TIERS.find(t => t.id === 'f4'), TRACKS.monza,
+    { ...car, num: 1 }, [{ ...car, num: 2 }], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const [front, rear] = R.cars;
+  placeCar(R, front, 100, 0, 37, 'CLEAN_AIR');
+  placeCar(R, rear, 100 - R.L * 1.04, 0.15, 46);
+  rear.draftT = 1.5;
+  const events = [];
+  for (let i = 0; i < 40; i++) {
+    for (const e of step(R, .05, rng)) events.push([i, e.type, e.sev, e.imp]);
+  }
+  const states = R.cars.map(c => [c.p, c.d, c.v, c.damage]);
+  assert.ok(states.flat().every(Number.isFinite));
+  assert.ok(events.some(([, type]) => type === 'contact' || type === 'wheelRub' || type === 'rub'));
+  return { events, states };
+}
+assert.deepEqual(closingRun(821), closingRun(821));
+
+// Keep the pursuer in range so loss of threat cannot mask a failed reset.
+{
+  const rng = mulberry32(82);
+  const car = { name: 'Test', c1: '#333', c2: '#fff', team: 'T', st: baseSt };
+  const R = newRace(TIERS.find(t => t.id === 'f4'), TRACKS.monza,
+    { ...car, num: 1 }, [{ ...car, num: 2 }], rng);
+  grid(R, rng);
+  R.state = 'racing';
+  const [front, rear] = R.cars;
+  placeCar(R, front, 100, 0, 48, 'CLEAN_AIR');
+  placeCar(R, rear, 100 - R.L * 1.8, 0, 49);
+  for (const [street, timer, expected] of [[true, 0, true], [false, 1, true], [false, 0, false]]) {
+    R.street = street;
+    front.defMoved = true;
+    front.defT = timer;
+    think(R, front, R.cars, rng, R.G.hw - R.W * 0.72);
+    assert.ok(front.threat);
+    assert.equal(front.defMoved, expected);
+  }
 }
 
 function runScenario({ name, seed, backDist = 55, gapCars, atkSpeedMul = 1.0, defSpeedMul = 0.95, defenderD, closeDoor, defendInside = false, initAtkIntent = 'DRAFTING', attackerDrv, ticks = 100 }) {

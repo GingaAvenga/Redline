@@ -1380,10 +1380,26 @@ export function createAudioEngine() {
       const swell = 0.88 + 0.12 * Math.sin(now * 0.35);
       const airLevel = (0.014 + 0.014 * clamp(reverbMix.open + reverbMix.forest * 0.7, 0, 1)) * speedDuck * swell;
       const venueCrowd = world?.trackType === 'oval' ? 1.15 : world?.trackType === 'street' ? 0.95 : world?.trackType === 'kart' ? 0.35 : 0.7;
-      const crowdLevel = (0.003 + 0.024 * clamp(reverbMix.concrete, 0, 1) * venueCrowd) * speedDuck * (0.9 + 0.1 * Math.sin(now * 0.23 + 1.4));
+      // Only the nearby pack can lift the crowd. Use positions so replays
+      // don't depend on a live driver's perception or strategy state.
+      let excitement = 0;
+      for (let i = 0; i < Math.min(ranked.length, 6) && ranked[i].d2 < 6400; i++) {
+        const a = ranked[i].c;
+        if (a.out || a.done || a.pitState !== 'none') continue;
+        const proximity = 1 - ranked[i].d2 / 6400;
+        if (a.spinT > 0) excitement = Math.max(excitement, proximity);
+        if (R.sc || R.vsc || a.v < 15) continue;
+        for (let j = 0; j < i; j++) {
+          const b = ranked[j].c;
+          if (b.out || b.done || b.pitState !== 'none' || b.v < 15) continue;
+          const gap = Math.abs(a.p - b.p) * R.G.L;
+          if (gap < R.L * 1.5) excitement = Math.max(excitement, proximity * (1 - gap / (R.L * 1.5)));
+        }
+      }
+      const crowdLevel = (0.003 + (0.024 * clamp(reverbMix.concrete, 0, 1) + 0.034 * excitement) * venueCrowd) * speedDuck * (0.9 + 0.1 * Math.sin(now * 0.23 + 1.4));
       safeSet(ambBed.ambAirGain.gain, airLevel, now, 0.15);
       safeSet(ambBed.ambAirLp.frequency, 280 + clamp(mic.z || 10, 0, 80) * 2.2, now, 0.2);
-      safeSet(ambBed.ambCrowdGain.gain, crowdLevel, now, 0.15);
+      safeSet(ambBed.ambCrowdGain.gain, crowdLevel, now, excitement > 0.2 ? 0.16 : 0.75);
     }
 
     lastDebug = {

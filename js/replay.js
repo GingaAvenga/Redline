@@ -4,10 +4,45 @@ const REPLAY_DT = 0.10, REPLAY_MAX_FRAMES = 12000;
 const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
 const fmtClock = s => { const m = Math.floor(Math.max(0, s) / 60), r = Math.floor(Math.max(0, s) % 60); return `${m}:${String(r).padStart(2, '0')}`; };
 
-export function createReplayController({ $, esc, view, getRace, setPhase, showOv }) {
+const fxTypes = new Set(['contact', 'wall', 'wheelRub', 'rub', 'interlock', 'rollImpact', 'partBreak',
+  'aeroLoss', 'landing', 'lockup', 'spin', 'kerbScrape', 'debrisShatter', 'blowup']);
+
+// Most wheel flags, surfaces and dirt values are unchanged for entire laps.
+// Reuse immutable snapshots without retaining mutable simulation arrays.
+function wheelValues(values, previous) {
+  if (!values) return undefined;
+  if (previous && values[0] === previous[0] && values[1] === previous[1]
+    && values[2] === previous[2] && values[3] === previous[3]) return previous;
+  return values.slice();
+}
+
+function wheelState(c, prev) {
+  return {
+    wheelSurf: wheelValues(c.wheelSurf, prev?.wheelSurf),
+    wheelLock: wheelValues(c.wheelLock, prev?.wheelLock),
+    wheelSpin: wheelValues(c.wheelSpin, prev?.wheelSpin),
+    tireDirt: wheelValues(c.tireDirt, prev?.tireDirt),
+    tireDirtKind: wheelValues(c.tireDirtKind, prev?.tireDirtKind),
+    wheelGrassWear: wheelValues(c.wheelGrassWear, prev?.wheelGrassWear),
+    wheelGroundZ: wheelValues(c.wheelGroundZ, prev?.wheelGroundZ),
+    cornerScrape: wheelValues(c.cornerScrape, prev?.cornerScrape),
+    wheelOmega: c.wheelOmega?.slice(), comp: c.comp?.slice(),
+    fz: c.fz?.slice(), alpha: c.alpha?.slice(), slipPower: c.slipPower?.slice(),
+  };
+}
+
+export function createReplayController({ $, esc, view, getRace, setPhase, showOv, onEvents }) {
+  const effects = [];
+  let nextEffect = 0;
+  function seekEffects(t, includeStart = false) {
+    view.clearTrails?.();
+    nextEffect = 0;
+    while (nextEffect < effects.length && (includeStart ? effects[nextEffect].t < t : effects[nextEffect].t <= t)) nextEffect++;
+  }
   let replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
 
   function resetReplay() {
+    effects.length = nextEffect = 0;
     replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
     const bar = $('replaybar'); if (bar) bar.hidden = true;
   }
@@ -17,12 +52,27 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     if (replay.frames.length >= REPLAY_MAX_FRAMES) {
       replay.frames.shift();
       const tMin = replay.frames[0]?.t ?? 0;
+      while (effects.length && effects[0].t < tMin) effects.shift();
       if (replay.incidents.length && replay.incidents[0].t < tMin) {
         replay.incidents = replay.incidents.filter(inc => inc.t >= tMin);
       }
     }
+    const prev = replay.frames[replay.frames.length - 1];
     replay.frames.push({
       t: race.t,
+      debris: (race.debris || []).map((d, i) => {
+        const old = prev?.debris[i];
+        if (old?.id === d.id && old.settled && d.settled && old.x === d.x && old.y === d.y && old.shattered === d.shattered) return old;
+        return { id: d.id, carKind: d.carKind, slot: d.slot, variantId: d.variantId, c1: d.c1, c2: d.c2,
+          debrisKind: d.debrisKind, shattered: d.shattered, settled: d.settled,
+          x: d.x, y: d.y, z: d.z, s: d.s, d: d.d, theta: d.theta, rx: d.rx, rz: d.rz };
+      }),
+      spills: (race.spills || []).map((s, i) => {
+        const old = prev?.spills[i];
+        if (old?.id === s.id && old.depositVer === s.depositVer && old.peak === s.peak) return old;
+        const { bins, ...patch } = s;
+        return patch;
+      }),
       sc: race.sc || 0,
       vsc: race.vsc || 0,
       scPhase: race.scPhase || '',
@@ -38,12 +88,13 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         id: p.id, s: p.s, d: p.d, x: p.x, y: p.y, a: p.a, flag: p.flag,
         marshals: p.marshals.map(m => ({ id: m.id, x: m.x, y: m.y, s: m.s, d: m.d, theta: m.theta, state: m.state, flag: m.flag, stride: m.stride || 0 })),
       })),
-      cars: race.cars.map(c => ({
+      cars: race.cars.map((c, i) => ({
         id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
         theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,
         v: c.v || 0, braking: !!c.braking, boost: c.boost || '', fire: c.fire || 0,
         done: !!c.done, ghost: !!c.ghost, laps: c.laps, lastLap: c.lastLap, mode: c.mode, stops: c.stops, wear: c.wear, tireTemp: c.tireTemp,
         intent: c.intent, rec: c.rec, recState: c.recState, spinT: c.spinT, vx: c.vx, vy: c.vy,
+        omega: c.omega, wheels: wheelState(c, prev?.cars[i]?.wheels),
         out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
         str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
         frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
@@ -60,6 +111,11 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     }
     if (!evs || !evs.length) return;
     for (const e of evs) {
+      if (fxTypes.has(e.type)) {
+        // Keep the impact point and impulse, never references to live cars.
+        const { a, b, c, launched, ...data } = e;
+        effects.push({ t: race.t, data, a: a?.id, b: b?.id, c: c?.id });
+      }
       let type = '', carId = 0, label = '';
       if (e.type === 'contact' && (e.sev || 0) > 0.35) { type = 'crash'; carId = e.b?.id ?? e.a?.id ?? 0; label = `Contact: #${e.a?.num ?? ''} & #${e.b?.num ?? ''}`; }
       else if (e.type === 'wall' && (e.imp || 0) > 0.35) { type = 'crash'; carId = e.c?.id ?? 0; label = `Wall hit: #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
@@ -67,6 +123,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       else if (e.type === 'interlock' && e.launched) { const lc = e.c || e.launched; type = 'crash'; carId = lc?.id ?? 0; label = `Wheel launch: #${lc?.num ?? ''} ${lc?.name ?? ''}`; }
       else if (e.type === 'partBreak') { type = 'crash'; carId = e.c?.id ?? 0; label = `Part break (${e.part}): #${e.c?.num ?? ''}`; }
       else if (e.type === 'dnf') { type = 'crash'; carId = e.c?.id ?? 0; label = `DNF (${e.why}): #${e.c?.num ?? ''} ${e.c?.name ?? ''}`; }
+      else if (e.type === 'spin') { type = 'spin'; carId = e.c.id; label = `Spin: #${e.c.num} ${e.c.name}`; }
       else if (e.type === 'sc') { type = 'sc'; carId = 0; label = 'Safety Car deployed'; }
       else continue;
       const dup = replay.incidents.some(inc => inc.carId === carId && Math.abs(inc.t - race.t) < 1.8 && inc.type === type);
@@ -100,6 +157,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         ...base,
         done: c0.done, ghost: c0.ghost, laps: c0.laps, lastLap: c0.lastLap, mode: c0.mode, stops: c0.stops, wear: c0.wear, tireTemp: c0.tireTemp,
         intent: c0.intent, rec: c0.rec, recState: c0.recState, spinT: c0.spinT, vx: c0.vx, vy: c0.vy,
+        omega: c0.omega, ...c0.wheels,
         p: c0.p + (c1.p - c0.p) * k,
         s: ((c0.s + ds * k) % L + L) % L,
         d: c0.d + (c1.d - c0.d) * k,
@@ -134,7 +192,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     }
     // standings() needs the frame's car objects, in classification order.
     const order = (R.order || []).map(c => cars[c.id]).filter(c => c.done);
-    return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
+    return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar,
+      debris: f0.debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {
@@ -169,6 +228,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const inc = replay.incidents[replay.incIdx];
     const tStart = replay.frames[0]?.t ?? 0;
     replay.t = Math.max(tStart, inc.t - 2.5);
+    seekEffects(replay.t, true);
     replay.playing = true;
     if (Number.isFinite(inc.carId)) { view.cutTo(inc.carId); view.setFollow(true); }
     updateReplayUI();
@@ -190,7 +250,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       ).join('');
     }
     if (replay.incidents.length) jumpToIncident(0);
-    else { replay.t = tStart; replay.playing = true; updateReplayUI(); }
+    else { replay.t = tStart; seekEffects(tStart, true); replay.playing = true; updateReplayUI(); }
   }
 
   function exitReplay() {
@@ -202,11 +262,20 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
   function tick(rawDt) {
     if (!replay.frames.length) return null;
     const tEnd = replay.frames[replay.frames.length - 1].t;
-    if (replay.playing) {
+    const advancing = replay.playing && rawDt > 0;
+    if (advancing) {
       replay.t += rawDt * replay.spd;
       if (replay.t >= tEnd) { replay.t = tEnd; replay.playing = false; }
     }
     replay.viewR = buildReplayState(replay.t);
+    if (advancing && effects[nextEffect]?.t <= replay.t) {
+      const batch = [], cars = replay.viewR.cars;
+      do {
+        const e = effects[nextEffect++];
+        batch.push({ ...e.data, a: cars[e.a], b: cars[e.b], c: cars[e.c] });
+      } while (effects[nextEffect]?.t <= replay.t);
+      onEvents?.(batch, replay.viewR);
+    }
     updateReplayUI();
     return replay.viewR;
   }
@@ -218,6 +287,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const tStart = replay.frames[0].t;
     const tEnd = replay.frames[replay.frames.length - 1].t;
     replay.t = tStart + norm * (tEnd - tStart);
+    seekEffects(replay.t);
     replay.playing = false;
     updateReplayUI();
   }

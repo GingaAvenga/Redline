@@ -1353,6 +1353,77 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   return barrierRuns;
 }
 
+// One batch of poles and one rippling cloth mesh for the whole circuit.
+function buildTrackFlags(ctx, buildings) {
+  const { G, group, vTrack: v, profile, scale, clearance, toWorld } = ctx;
+  const sites = [], count = Math.min(90, Math.ceil(G.L / 64));
+  for (let k = 0; k < count; k++) {
+    const i = Math.floor(k * v.N / count);
+    const side = (k % 3 === 2 ? 1 : -1) * G.pitSide;
+    if (profile.inPitCorridor(v.s[i], side, 6)) continue;
+    const d = side * ((side > 0 ? v.wallPos[i] : v.wallNeg[i]) + 1.2);
+    const x = v.cx[i] + v.nx[i] * d, y = v.cy[i] + v.ny[i] * d;
+    if (clearance.asphaltClearance(x, y) < 1 || overlapsBuildings(buildings, x, y, 0.6)) continue;
+    const w = toWorld(x, y);
+    sites.push({ x: w.x, z: w.z, y: profile.surfaceYAt(v.s[i], side * G.hw), dx: -v.ny[i], dz: v.nx[i] });
+  }
+  if (!sites.length) return null;
+  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09 * scale, 0.12 * scale, 5 * scale, 5),
+    new THREE.MeshBasicMaterial({ color: 0xc9cdd2 }), sites.length);
+  const pos = [], colors = [], indices = [], pole = new THREE.Object3D();
+  const palette = [0xec342b, 0x1361bd, 0x121c31, 0x038672];
+  for (const [k, site] of sites.entries()) {
+    pole.position.set(site.x, site.y + 2.5 * scale, site.z);
+    pole.updateMatrix();
+    poles.setMatrixAt(k, pole.matrix);
+    for (let j = 0; j < 8; j++) {
+      const n = pos.length / 3;
+      const col = new THREE.Color(j === 2 || j === 3 ? 0xfff8e9 : palette[k % palette.length]);
+      for (let corner = 0; corner < 4; corner++) {
+        pos.push(0, 0, 0);
+        colors.push(col.r, col.g, col.b);
+      }
+      indices.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  const vertices = new THREE.Float32BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', vertices);
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  const cloth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  cloth.name = 'Trackside flags';
+  group.add(poles, cloth);
+  let yellow = false;
+  const caution = new THREE.Color(0xffcf00);
+  return (time, neutralized) => {
+    if (yellow !== neutralized) {
+      yellow = neutralized;
+      const attr = geo.getAttribute('color');
+      if (yellow) {
+        for (let i = 0; i < attr.count; i++) attr.setXYZ(i, caution.r, caution.g, caution.b);
+      } else attr.array.set(colors);
+      attr.needsUpdate = true;
+    }
+    for (let k = 0; k < sites.length; k++) {
+      const { x, y, z, dx, dz } = sites[k];
+      for (let j = 0; j <= 8; j++) {
+        const u = j / 8, wave = Math.sin(time * 6 - u * 7 + k * 1.7) * u;
+        const along = 3.6 * u * scale, across = 0.48 * wave * scale;
+        const px = x + dx * along - dz * across, pz = z + dz * along + dx * across;
+        const top = y + (4.95 - 0.3 * u + 0.22 * wave) * scale;
+        // Duplicate seams so the stripe has sharp edges.
+        const n = k * 32 + j * 4;
+        for (let i = j ? n - 2 : n; i <= (j === 8 ? n - 2 : n); i += 2) {
+          vertices.setXYZ(i, px, top, pz);
+          vertices.setXYZ(i + 1, px - dz * scale, top - 1.7 * scale, pz + dx * scale);
+        }
+      }
+    }
+    vertices.needsUpdate = true;
+  };
+}
+
 function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   const { G, T, toWorld, scale, group, theme, art, hw, isStreet, profile, clearance, isCamForeground, whitePaintMat } = ctx;
   const sfPose = pose(G, 0, 0), sfWorld = toWorld(sfPose.x, sfPose.y), sfY = profile.surfaceYAt(0, 0);
@@ -1596,13 +1667,14 @@ export function buildTrackScene(G, T, toWorld, scale) {
     }),
   };
 
-  const { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
+  const { crowdTime, waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel } = buildOsmScenery(ctx);
   buildRoadSurface(ctx);
   const pitState = buildPitLane(ctx);
   const pitStalls = pitState.pitStalls;
   const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys);
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
+  const updateFlags = buildTrackFlags(ctx, osmBuildingsBox);
   const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys);
   buildChaseScenery(ctx, osmBuildingsBox, barrierRuns);
@@ -1732,10 +1804,12 @@ export function buildTrackScene(G, T, toWorld, scale) {
       grassUniforms.dispose();
     },
     grassUniforms,
-    update(timeSec, camInfo = null, surfaceDeform = undefined) {
+    update(timeSec, camInfo = null, surfaceDeform = undefined, neutralized = false) {
       updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale, surfaceDeform);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
+      crowdTime.value = timeSec;
+      if (updateFlags) updateFlags(timeSec, neutralized);
     },
   };
 }

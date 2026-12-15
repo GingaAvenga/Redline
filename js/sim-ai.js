@@ -1392,6 +1392,19 @@ function perceive(R, c, act, lim) {
   return s;
 }
 
+// A sustained tow lets a driver anticipate overlap on a straight. Require a
+// real speed advantage even on fresh tyres, and give a committed move some
+// hysteresis as the car leaves the wake and drag returns.
+export function towRunThreshold(c, leader, base, straight, ttc, length) {
+  if (!straight || !leader || c.v < 30 || c.braking || leader.braking || c.mode === 'conserve') return base;
+  // Don't pull out for a marginal run into a queue with no space to slot in.
+  if (leader.ahead && leader.aheadGap < length * 3) return base;
+  if (c.intent === 'PEEKING' && c.passSideT > 0 && c.draftT > 0.25 && ttc < 3) return 0.65;
+  if (c.draftT < 0.85 || ttc > 2.6) return base;
+  const tyreEdge = clamp((leader.wear - c.wear) * 1.5, 0, 0.25);
+  return Math.max(0.7, base - 0.24 - tyreEdge - (c.mode === 'push' ? 0.16 : 0));
+}
+
 export function think(R, c, act, rng, lim) {
   const G = R.G;
   const sense = perceive(R, c, act, lim);
@@ -1505,7 +1518,10 @@ export function think(R, c, act, rng, lim) {
     best = Math.max(best, G.cn[apexIdx]);
     apex = firstTurnSign * Math.max(Math.abs(lineAt(G, apexIdx * G.ds)), G.hw * 0.65);
   }
-  if (!c.threat || best <= .15) c.defMoved = false;
+  // best has a 0.20 floor. Re-arm only after clearing the corner and
+  // completing the previous move. On street circuits keep one move per
+  // pursuit to avoid repeatedly squeezing the same car against the walls.
+  if (!c.threat || (!R.street && best <= .20 && cnNow < .12 && c.defT <= 0)) c.defMoved = false;
 
   // Sudden-event reaction buffer (bypassed for imminent or fast-closing hazards ahead)
   const hazDv = haz ? Math.max(0, c.v - (haz.v || 0)) : 0;
@@ -1641,7 +1657,10 @@ export function think(R, c, act, rng, lim) {
   const pullOutGap = Math.max(R.L * 2.8, stopDist + buf + dv * 1.6 + R.L * 1.5 + owPullPad);
   const existingOverlap = !!A && ag <= R.L * 1.05;
   const boldRunArch = c.drv?.arch === 'Late Braker' || c.drv?.arch === 'Aggressive';
-  const minRunDv = clamp(1.48 - agg * 0.58 + pat * 0.24 - (boldRunArch ? 0.20 : 0), 0.72, 1.65);
+  const baseRunDv = clamp(1.48 - agg * 0.58 + pat * 0.24 - (boldRunArch ? 0.20 : 0), 0.72, 1.65);
+  // Short ovals have little time to clear another car before the banking.
+  const towStraight = best <= 0.20 && cnNow < 0.12 && (!R.oval || G.L > 1600);
+  const minRunDv = towRunThreshold(c, A, baseRunDv, towStraight, ttcA, R.L);
   const tToTurnIn = best > 0.22 ? Math.max(0.15, (apexDist - R.L * 1.5) / Math.max(c.v, 10)) : 0;
   const canCloseBeforeTurnIn = best <= 0.22 || (ag - dv * tToTurnIn <= R.L * (1.25 + agg * 0.45));
   const realRun = !!A && dv >= minRunDv && canCloseBeforeTurnIn && (ag <= pullOutGap || ttcA <= 2.2 + agg * 0.4);
@@ -2178,7 +2197,7 @@ export function think(R, c, act, rng, lim) {
     stepSwitchback();
   } else if ((c.intent === 'PEEKING' || c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE') && A) {
     const peekTurnIn = c.intent === 'PEEKING' && (
-      (dv < 1.2 && ag > R.L * 1.15)
+      (dv < (minRunDv < baseRunDv ? minRunDv : 1.2) && ag > R.L * 1.15)
       || (best > 0.22 && (!canCloseBeforeTurnIn || (c.in.brk || 0) > 0.10 || c._brakeCurveReq || apexDist < R.L * 5.0 || cnNow > 0.12))
     );
     const stalledOutside = c.intent === 'ATTACK_OUTSIDE' && !hairpinJammed && dv < 0.8 && ag > R.L * 1.25 && best <= 0.22;
