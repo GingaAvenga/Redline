@@ -1,7 +1,7 @@
 // AI driver: tactical racing line, overtaking/defence, speed planning, steering, pedals, and spin recovery.
 import { lineAt, idx, pose, project, pitOffsetAt } from './geometry.js';
 import { maxCornerSpeedTrig } from './physics.js';
-import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, refLineAt, refLineD1At, clampInside, querySpill, retire } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, refLineAt, refLineD1At, clampInside, querySpill, retire, pitTargetD } from './sim-control.js';
 
 export const ADAPT_BINS = 48;
 const modeAgg = c => Math.max(.1, Math.min(1, (c.drv?.aggression ?? .55) + (c.mode === 'push' ? .22 : c.mode === 'conserve' ? -.28 : 0)));
@@ -553,11 +553,12 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     const adaptM = c.adaptV ? adaptValAt(c.adaptV, G, j * G.ds) : 1.0;
     const shallowApexM = shallow > 0.05 ? clamp(1 - shallow * 0.055, 0.945, 1.0) : 1.0;
     const sbsBase = clamp(0.936 + (drvSkill * 0.5 + modeAgg(c) * 0.5) * 0.024, 0.934, 0.960);
-    // Firmer two-wide / bunched-pack speed trim in tight hairpins and chicanes to prevent washing wide onto grass
+    // Moderate two-wide speed trim in tight hairpins/chicanes; firmer trim only when 3-wide or bunched off-line
     const tightJ = R.sc <= 0 && !R.oval && (G.cn[j] > 0.38 || chicane < 0.96);
+    const threeWide = (c._besideCount || 0) >= 2;
     const packBunched = (c._packNear || 0) >= 2;
     const packTrim = tightJ
-      ? (isBeside ? (packBunched ? 0.90 : 0.945) : (packBunched && (off > 0.35 * R.W || offLineNow) ? 0.925 : 1.0))
+      ? (isBeside ? (threeWide ? 0.90 : 0.945) : (packBunched && (off > 0.35 * R.W || offLineNow) ? 0.945 : 1.0))
       : 1.0;
     const sbsOffM = (isBeside ? Math.min(sbsBase, shallowApexM) : ((off > 0.40 * R.W || offLineNow) ? Math.min(0.962, shallowApexM) : shallowApexM)) * packTrim;
     return maxCornerSpeedTrig(veh, kEff, cosB, sinB, muStyle * ls, dfPlan, Infinity) * R.lockLim[j] * chicane * adaptM * sbsOffM;
@@ -805,6 +806,16 @@ export function planSpeed(R, c, act, pace, lim, rng) {
       const distEntry = G.pit.entryStartS - sRel;
       const aPit = Math.max(3, Math.min(aMech, (R.veh.mu0 || 1.5) * muPlan * 9.81 * 0.80) * brkMargin);
       vd = Math.min(vd, Math.sqrt(pitEntryV * pitEntryV + 2 * aPit * 0.75 * Math.max(0, distEntry)));
+      // Line up single-file behind other cars pitting ahead (both pitReq and already in entry chute)
+      const entryScan = Math.max(45, c.v * 2.0);
+      for (const o of R.cars) {
+        if (o === c || o.out || o.done || (o.pitState !== 'entry' && !o.pitReq)) continue;
+        const ds = sRelOf(G, o.s) - sRel;
+        if (ds > 0 && ds < entryScan) {
+          const gap = Math.max(0, ds - R.L * 2.1);
+          vd = Math.min(vd, Math.sqrt(Math.max(0, o.v * o.v + 2 * aPit * 0.60 * gap)));
+        }
+      }
     }
   }
   const urgentDrop = !!(c._brakeCurveReq || c._trafficBrakeReq || c._scEmergencyBrake || c.pitReq);
@@ -1179,30 +1190,13 @@ export function steerControl(R, c) {
   const G = R.G;
   if (c.pitState !== 'none' && (c.pitState === 'box' || (c.recState !== 'OUT_OF_CONTROL' && c.recState !== 'RECOVERING'))) {
     if (c.pitState === 'box') { c.inCmd.str = 0; return; }
-    const stallS = G.pit.stalls[c.id % 10];
-    const LdP = Math.max(c.pitState === 'exit' ? R.L * 2.2 : R.L * 1.05, Math.min(20, c.v * 0.50));
+    const sRelNow = sRelOf(G, c.s);
+    const inExitChute = c.pitState === 'exit' && sRelNow > G.pit.limitEndS;
+    const LdP = inExitChute
+      ? Math.max(R.L * 1.8, Math.min(20, c.v * 0.50))
+      : Math.max(R.L * 1.05, Math.min(18, c.v * 0.45));
     const sRelLook = sRelOf(G, c.s + LdP);
-    const fastD = G.pit.fastD ?? G.pit.laneD;
-    const boxD = G.pit.boxD ?? G.pit.laneD;
-    const boxU = clamp((sRelLook - (stallS - 30)) / 22, 0, 1);
-    const boxB = 0.5 - 0.5 * Math.cos(Math.PI * boxU);
-    const laneTgtD = fastD + (boxD - fastD) * boxB;
-    let pitTgtD = pitOffsetAt(G, sRelLook);
-    if (c.pitState === 'entry') {
-      const edgeD = G.pit.side * G.hw * 0.72;
-      const blendEnd = G.pit.limitStartS - Math.min(10, G.pit.blendLen * 0.16);
-      const u = clamp((sRelLook - G.pit.entryStartS) / Math.max(1, blendEnd - G.pit.entryStartS), 0, 1);
-      const b = u * u * u * (u * (u * 6 - 15) + 10);
-      pitTgtD = edgeD + (laneTgtD - edgeD) * b;
-    } else if (c.pitState === 'lane') {
-      pitTgtD = laneTgtD;
-    } else if (c.pitState === 'exit') {
-      if (sRelLook < stallS + 16) {
-        const u = clamp((sRelLook - stallS) / 16, 0, 1);
-        const b = 0.5 - 0.5 * Math.cos(Math.PI * u);
-        pitTgtD = boxD + (fastD - boxD) * b;
-      }
-    }
+    const pitTgtD = pitTargetD(R, c, sRelLook);
     const tpP = pose(G, c.s + LdP, pitTgtD);
     const alphaP = wrapA(Math.atan2(tpP.y - c.y, tpP.x - c.x) - c.theta);
     const ppPit = Math.atan2(2 * R.veh.wb * Math.sin(alphaP), LdP) / R.veh.maxSteer;
@@ -1485,12 +1479,17 @@ export function think(R, c, act, rng, lim) {
   const scanStep = Math.max(G.ds, R.L * 0.85);
   const nLookSteps = Math.min(44, Math.ceil(kScanDist / scanStep));
   let apex = 0, best = .2, apexDist = R.L * 5, apexIdx = c.segIdx, firstTurnSign = 0, peakCornerK = 0;
+  let secondTurnSign = 0, secondApexDist = Infinity;
   for (let k = 1; k <= nLookSteps; k++) {
     const dist = k * scanStep, s = c.s + dist, j = idx(G, s);
     const skj = skLook ? (skLook[j] || 0) : (G.signedK[j] || 0);
     if (!R.oval && Math.abs(skj) > 0.0045) {
       if (firstTurnSign === 0) firstTurnSign = Math.sign(skj);
-      else if (Math.sign(skj) !== firstTurnSign && Math.abs(peakCornerK) > 0.006) break;
+      else if (Math.sign(skj) !== firstTurnSign && Math.abs(peakCornerK) > 0.006) {
+        secondTurnSign = Math.sign(skj);
+        secondApexDist = dist;
+        break;
+      }
       if (Math.abs(skj) > Math.abs(peakCornerK)) {
         peakCornerK = skj;
         apexDist = dist;
@@ -1527,7 +1526,7 @@ export function think(R, c, act, rng, lim) {
   let hi = Math.min(sense.wallHi, segHi);
   if (sense.blindL) { const bLo = Math.max(lo, Math.min(c.d, sense.blindLo)); if (bLo <= hi) lo = bLo; }
   if (sense.blindR) { const bHi = Math.min(hi, Math.max(c.d, sense.blindHi)); if (bHi >= lo) hi = bHi; }
-  let beside = false, besideOpp = null;
+  let beside = false, besideOpp = null, besideCount = 0, maxBesideGap = 0;
   let sbsLo = -Infinity, sbsHi = Infinity;
   const sideMargin = carSideMargin(R, c);
   const angC = G.ang[c.segIdx];
@@ -1539,6 +1538,8 @@ export function think(R, c, act, rng, lim) {
     const g = gapOf(R, o, c);
     if (Math.abs(g) < besideGap) {
       beside = true;
+      besideCount++;
+      if (g > maxBesideGap) maxBesideGap = g;
       if (!besideOpp || Math.abs(o.d - c.d) < Math.abs(besideOpp.d - c.d)) besideOpp = o;
       if (o.d >= c.d) {
         hi = Math.min(hi, o.d - sideMargin);
@@ -1589,25 +1590,29 @@ export function think(R, c, act, rng, lim) {
       if (predD >= c.d) hi = Math.min(hi, predD - sideMargin); else lo = Math.max(lo, predD + sideMargin);
     }
   }
-  // Dynamic pack edge margin: keep solo margins tight, pull outside corridor/track edge inward in SIDE_BY_SIDE or dense corner traffic
+  c._besideCount = besideCount;
+  // Dynamic pack edge margin: keep solo margins tight, pull outside edge inward in dense corner traffic
+  // without ever shrinking usable width below what is needed for 2-wide racing.
   const prevCnEdge = G.cn[(c.segIdx - 2 + G.N) % G.N] || 0;
   const inCornerZone = cnNow > 0.12 || best > 0.18 || prevCnEdge > 0.15;
   const denseCorner = packNear >= 2 && (cnNow > 0.16 || best > 0.22);
   const tightTrafficExit = packNear >= 1 && (cnNow > 0.40 || best > 0.48) && (c.intent !== 'CLEAN_AIR' || Math.abs(c.d - baseLine) > R.W * 0.35);
+  const maxSafePull = Math.max(0, (G.hw - R.W * 0.5 - 0.22) - Math.max(R.W * 0.5, (sideMargin + R.W * 1.15) * 0.5));
   let packEdgePullRaw = 0;
   if (!R.oval && !R.street && R.sc <= 0 && c.pitState === 'none' && inCornerZone) {
     if (beside || c.intent === 'SIDE_BY_SIDE') {
-      packEdgePullRaw = denseCorner ? 0.55 : 0.44;
+      packEdgePullRaw = besideCount >= 2 ? 0.45 : (denseCorner ? 0.36 : 0.30);
     } else if (denseCorner) {
-      packEdgePullRaw = clamp(0.36 + (packNear - 2) * 0.08, 0.36, 0.55);
+      packEdgePullRaw = clamp(0.28 + (packNear - 2) * 0.05, 0.28, 0.42);
     } else if (tightTrafficExit) {
-      packEdgePullRaw = 0.36;
+      packEdgePullRaw = 0.30;
     }
+    packEdgePullRaw = Math.min(packEdgePullRaw, maxSafePull);
   }
   // Smoothly release pack edge margin over ~0.5s after leaving SIDE_BY_SIDE so cars do not snap outward onto grass on exit
   const packEdgePull = (R.sc > 0 || (packNear === 0 && !beside))
     ? 0
-    : Math.max(packEdgePullRaw, Math.max(0, (c._packEdgePull || 0) - 0.04));
+    : Math.min(maxSafePull, Math.max(packEdgePullRaw, Math.max(0, (c._packEdgePull || 0) - 0.04)));
   c._packEdgePull = packEdgePull;
   const tac = tacticalBounds(R, c.s, lim, packEdgePull);
   if (packEdgePull > 0) {
@@ -1697,10 +1702,22 @@ export function think(R, c, act, rng, lim) {
     }
   }
 
-  const curbMargin = (R.street ? 0.15 : 0.25) + packEdgePull;
+  const curbMargin = (R.street ? 0.15 : 0.25) + packEdgePull * 0.45;
   const tarmacLim = R.oval ? lim : Math.max(0.5, G.hw - R.W * 0.5 - curbMargin);
   const chicHere = R.chicaneFactor ? Math.min(R.chicaneFactor[c.segIdx] ?? 1, R.chicaneFactor[apexIdx] ?? 1) : 1;
-  const bottleneckPack = !R.oval && packNear >= 2 && (best > 0.42 || cnNow > 0.38 || chicHere < 0.96);
+  const tightBottleneck = !R.oval && (best > 0.42 || cnNow > 0.38 || chicHere < 0.96 || (c._brakeCurveReq && G.cn[apexIdx] > 0.42));
+  let aheadAlreadyTwoWide = false;
+  if (A && tightBottleneck) {
+    for (const o of act) {
+      if (o === c || o === A) continue;
+      if (Math.abs(gapOf(R, o, A)) < R.L * 1.5 && Math.abs(o.d - A.d) < R.W * 4.5) {
+        aheadAlreadyTwoWide = true;
+        break;
+      }
+    }
+  }
+  // Only lock out a 3rd car diving into an already 2-wide pair; allow legitimate 2-wide braking battles
+  const bottleneck3Wide = tightBottleneck && (aheadAlreadyTwoWide || besideCount >= 2);
   const skArr = R.corridorSignedK || G.signedK;
   const vortexWin = Math.max(R.L * 6, c.v * 1.35);
   let vortexK = 0, vortexCn = 0;
@@ -1938,11 +1955,19 @@ export function think(R, c, act, rng, lim) {
   } else if (beside) {
     const oppSpace = besideOpp ? (c.d >= besideOpp.d ? (tac.hi - besideOpp.d) : (besideOpp.d - tac.lo)) : Infinity;
     const tuckYieldGap = R.L * clamp(0.36 + agg * 0.38 + (boldRunArch ? 0.10 : 0) - pat * 0.14, 0.28, 0.85);
-    if (R.sc <= 0 && besideOpp && gapOf(R, besideOpp, c) > tuckYieldGap && oppSpace < R.W * 1.12) {
-      // Tuck-in abort: lift to drop behind while preserving lateral clearance until clear
+    const oppGap = besideOpp ? gapOf(R, besideOpp, c) : 0;
+    const skHere = skArr ? (skArr[c.segIdx] || 0) : (G.signedK[c.segIdx] || 0);
+    const approachingSecondApex = !R.oval && chicHere < 0.96 && cnNow > 0.35
+      && ((secondTurnSign !== 0 && secondApexDist < R.L * 8) || (firstTurnSign !== 0 && Math.abs(skHere) > 0.008 && Math.sign(skHere) !== firstTurnSign));
+    const nextTurnSign = approachingSecondApex ? (secondTurnSign || firstTurnSign) : 0;
+    const isOutsideForSecond = nextTurnSign !== 0 && besideOpp && (c.d * nextTurnSign < besideOpp.d * nextTurnSign);
+    const lostOverlapBeforeSecond = approachingSecondApex && isOutsideForSecond && oppGap > R.L * 0.58;
+    const threeWideYield = besideCount >= 2 && (tightBottleneck || c._brakeCurveReq) && maxBesideGap > R.L * 0.12;
+    if (R.sc <= 0 && besideOpp && ((oppGap > tuckYieldGap && oppSpace < R.W * 1.12) || lostOverlapBeforeSecond || threeWideYield)) {
+      // Tuck-in yield: lift to drop behind while preserving lateral clearance until clear
       c.intent = 'DRAFTING';
       c.passSide = 0; c.passSideT = 0;
-      c.back = Math.max(c.back, 0.20);
+      c.back = Math.max(c.back, threeWideYield ? 0.35 : (lostOverlapBeforeSecond ? 0.28 : 0.20));
       if (sbsLo <= sbsHi) wantD = clamp(wantD, Math.max(lo, sbsLo), Math.min(hi, sbsHi));
       else wantD = clamp(c.d, lo, hi);
     } else {
@@ -1983,8 +2008,8 @@ export function think(R, c, act, rng, lim) {
       }
       wantD = clamp(baseLine + stagger + weave, -lim * 0.85, lim * 0.85);
     }
-  } else if (c.intent === 'ATTACK_INSIDE' && A && ((ag > R.L * 0.45 && doorClosing) || (vortexBlocked && insideTarmacGap < R.W * 1.30) || (bottleneckPack && ag > R.L * 0.65))) {
-    // Early "door closing" / vortex-of-danger abort: runs even during brakingHold before overlap is established
+  } else if (c.intent === 'ATTACK_INSIDE' && A && ((ag > R.L * 0.45 && doorClosing) || (vortexBlocked && insideTarmacGap < R.W * 1.30) || (bottleneck3Wide && ag > R.L * 0.45) || (tightBottleneck && ag > R.L * 1.50))) {
+    // Early "door closing" / vortex-of-danger / 3-wide bottleneck abort: runs even during brakingHold before overlap is established
     c.diveT = 0;
     c.intentT = 0;
     c.passSide = 0; c.passSideT = 0;
@@ -1996,7 +2021,7 @@ export function think(R, c, act, rng, lim) {
   } else if (c.intent === 'SWITCHBACK' && A && (c.sbPhase > 0) && ag < R.L * 4.5 && (best > 0.16 || cnNow > 0.12) && !(ag > R.L * 3.5 && c.v < A.v - 0.5)) {
     // Active two-phase switchback: stay committed through Phase 1 (wide setup) -> Phase 2 (inside cutback)
     stepSwitchback();
-  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.intent === 'PEEKING' && best > 0.22 && A && (closing || ag < R.L * 1.8)) || (c.p >= 0.35 && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && realRun))) {
+  } else if (!brakingHold && (c.intentT <= 0 || laneBlocked || wakeForDefense || wakeForSwitchback || (c.intent === 'PEEKING' && best > 0.22 && A && (closing || ag < R.L * 1.8)) || (c.p * G.L >= Math.min(G.L * 0.35, 320) && (c.intent === 'CLEAN_AIR' || c.intent === 'DRAFTING') && realRun))) {
     c.intentT = 0.85 + rng() * 0.55;
     if (canDefendNow && (c.defT > 0 || !c.defMoved)) {
       const peekInsideBoost = threatPeekInside ? 0.35 : 0;
@@ -2022,9 +2047,9 @@ export function think(R, c, act, rng, lim) {
           c.intent = 'DRAFTING';
           wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
         }
-      } else if ((c.p >= 0.35 && (realRun || existingOverlap)) || (hairpinJammed && ag < R.L * 5.0)) {
+      } else if ((c.p * G.L >= Math.min(G.L * 0.35, 320) && (realRun || existingOverlap)) || (hairpinJammed && ag < R.L * 5.0)) {
         // Evaluate open passing lanes BEFORE clamping speed; hold committed lane with hysteresis timer
-        const pass = pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
+        const pass = bottleneck3Wide ? null : pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
         if (pass) {
           wantD = pass.d;
           if (c.passSide !== pass.side || c.passSideT <= 0) {
@@ -2064,14 +2089,13 @@ export function think(R, c, act, rng, lim) {
             const fastStraightFollows = postStraightLen >= Math.max(85, R.L * 18);
             const exitDeferScore = pat * 0.55 + skill * 0.35 - agg * 0.35 - (boldArch ? 0.28 : 0);
             const deferForExit = fastStraightFollows && dsAtBrakeEntry > R.L * 1.05 && exitDeferScore > 0.26;
-            const cleanBrkCap = bottleneckPack
-              ? R.L * 0.65
-              : R.L * (1.15 + (isLateBraker ? 0.35 : 0) + agg * 0.25);
-            const borderBrkCap = R.L * (1.85 + (isLateBraker ? 0.45 : 0) + agg * 0.35);
-            const minInsideGap = bottleneckPack ? R.W * 1.28 : R.W * 1.16;
-            const cleanInside = canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= cleanBrkCap && insideTarmacGap >= minInsideGap;
+            const rawCleanCap = R.L * (1.15 + (isLateBraker ? 0.35 : 0) + agg * 0.25);
+            const rawBorderCap = R.L * (1.85 + (isLateBraker ? 0.45 : 0) + agg * 0.35);
+            const cleanBrkCap = tightBottleneck ? Math.min(rawCleanCap, R.L * 1.50) : rawCleanCap;
+            const borderBrkCap = tightBottleneck ? Math.min(rawBorderCap, R.L * 1.50) : rawBorderCap;
+            const cleanInside = !bottleneck3Wide && canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= cleanBrkCap && insideTarmacGap >= R.W * 1.16;
             const lungeRisk = clamp(agg * 0.60 + (1 - pat) * 0.32 + (isLateBraker ? 0.28 : boldArch ? 0.20 : 0) - 0.26, 0, 0.92);
-            const borderlineInside = !bottleneckPack && canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= borderBrkCap && insideTarmacGap >= R.W * 1.12 && rng() < lungeRisk;
+            const borderlineInside = !bottleneck3Wide && canAttackInside && !deferForExit && !vortexBlocked && dsAtBrakeEntry <= borderBrkCap && insideTarmacGap >= R.W * 1.12 && rng() < lungeRisk;
             if (cleanInside || borderlineInside) {
               c.intent = 'ATTACK_INSIDE';
               wantD = clamp(wantD, -tarmacLim, tarmacLim);
@@ -2101,7 +2125,7 @@ export function think(R, c, act, rng, lim) {
           c.intent = 'DRAFTING';
           wantD = A.d + clamp(c.wanderD * 0.5, -R.W * 0.5, R.W * 0.5);
         }
-        if (!R.oval && !bottleneckPack && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
+        if (!R.oval && !bottleneck3Wide && c.diveCool <= 0 && best > .32 && ag < R.L * 2.2 && G.cn[idx(G, c.s + R.L * 3)] > .25 && c.mode !== 'conserve' && c.diveT <= 0) {
           const diveChance = (agg * .50 + (c.drv?.skill ?? .6) * .15 + (c.drv.arch === 'Late Braker' ? .22 : 0) - pat * .20) * (1 - c.wear * .5);
           if (pass && rng() < diveChance) { c.diveT = 1.1; c.diveCool = 15 / R.rateScale; }
         }
@@ -2126,7 +2150,7 @@ export function think(R, c, act, rng, lim) {
       wantD = clamp(c.defSide * lim * .72, tac.lo, tac.hi);
     }
   } else if (c.intent === 'DRAFTING' && A) {
-    if (hairpinJammed && ag < R.L * 5.0) {
+    if (!bottleneck3Wide && hairpinJammed && ag < R.L * 5.0) {
       const outD = clamp(-insideSign * lim * 0.78, tac.lo, tac.hi);
       if (laneClear(R, c, act, outD, -R.L * 1.0, ag + R.L * 1.5, A)) {
         c.intent = 'ATTACK_OUTSIDE';
@@ -2155,7 +2179,7 @@ export function think(R, c, act, rng, lim) {
       c.intentT = 0;
       c.passSide = 0; c.passSideT = 0;
     } else {
-      const pass = pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
+      const pass = bottleneck3Wide ? null : pickPassLane(R, c, act, A, ag, lim, passApexGoal, wantD);
       const passSpace = c.passSide > 0 ? (tac.hi - A.d) : c.passSide < 0 ? (A.d - tac.lo) : Infinity;
       const insideSqueezed = c.intent === 'ATTACK_INSIDE' && (insideTarmacGap < R.W * 1.15 || (vortexBlocked && insideTarmacGap < R.W * 1.30));
       if (pass && passSpace >= R.W * 1.15 && !insideSqueezed) {
