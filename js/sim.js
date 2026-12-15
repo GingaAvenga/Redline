@@ -3,11 +3,11 @@ import { geo, lineAt, idx, pose, project, surfaceAt, surfaceHeightAt, kerbCollid
 import { buildSpec, buildTruckSpec, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, collideCarWithDebris } from './collisions.js';
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
-import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, refLineAt, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, scTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, refLineAt, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, deployVSC, scTick, vscTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
 import { hydrateDriverStyle } from './skills.js';
 
-export { evalPolicyMode, computePitRepairTime, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar };
+export { evalPolicyMode, computePitRepairTime, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, deployVSC };
 
 const MODES = {
   conserve: { wear: .58, risk: .75, fuel: .92 },
@@ -79,6 +79,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     laps, base, k, rateScale, pits: tier.pits, drsZones: track.drsZones || [], wearLap: tier.wear * track.wear / laps, pitLane: track.pit * (base / track.base), crash: track.crash,
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [], fastest: null,
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
+    vsc: 0, vscT: 0, vscEndT: 0, vscUsed: 0,
     spills: [], nextSpillId: 1, debris: [], nextDebrisId: 1, localYellows: [], trackType: track.type,
     isLoop: opts.isLoop !== undefined ? !!opts.isLoop : true,
     persistSurfaceDeform: !!opts.persistSurfaceDeform,
@@ -251,7 +252,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     c.scWeaveFreq = 0.42 + rng() * 0.26;
   }
   if (R.incidentResponseMode === 'safety_car') { R.scPhase = 'STANDBY_IN_PITS'; initStandbySafetyCar(R); }
-  else initMarshalPosts(R);
+  initMarshalPosts(R);
   return R;
 }
 
@@ -328,6 +329,7 @@ function sub(R, h, rng, ev) {
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
   updateRecoveryHazards(R);
   if (R.sc > 0 || R.scCar) scTick(R, act, h, ev, rng);
+  if (R.vsc > 0) vscTick(R, act, h, ev, rng);
   if (R.incidentResponseMode !== 'marshals' && (R.sc > 0 || R.trucks.length > 0)) trucksTick(R, h, rng, ev);
   for (let i = 0; i < act.length; i++) act[i].s = (((act[i].p % 1) + 1) % 1) * G.L;
 
@@ -406,7 +408,7 @@ function sub(R, h, rng, ev) {
   for (let i = 0; i < R.cars.length; i++) if (onTrack(R.cars[i])) act.push(R.cars[i]);
   resolve(R, act, rng, ev);
   stepDebris(R, act, h, rng, ev);
-  if (R.incidentResponseMode === 'marshals') marshalsTick(R, act, h, ev);
+  if (R.marshalPosts && R.marshalPosts.length) marshalsTick(R, act, h, ev);
   if (R.telemetry) recordTelemetry(R, act);
 }
 
@@ -537,7 +539,7 @@ function stepRetired(R, c, h, ev) {
   if (c.v < 0.05) { c.vx = 0; c.vy = 0; c.omega = 0; c.v = 0; c.yawV = 0; }
   if (c.rec === 'wait' && R.sc <= 0 && c.v < 0.05 && R.incidentResponseMode !== 'marshals') {
     c.recT = (c.recT || 0) + h;
-    if (c.recT > 4) { clearWreck(R, c); ev.push({ type: 'truckClear', c }); } // no safety car: marshals push it clear
+    if (c.recT > 25) { clearWreck(R, c); ev.push({ type: 'truckClear', c }); } // fallback if all marshal crews are busy
   }
 }
 
@@ -597,10 +599,11 @@ function paceAndBoosts(R, c, act, h) {
   c.draftT = inDraft ? Math.min(2.5, c.draftT + h) : Math.max(0, c.draftT - h * 0.9);
   let draftFrac = bestWake * classDraft * (R.draft || 1) * (c.st.draft ?? 1);
   if (inDraft && c.draftT > 0.1) draftFrac += 0.03 * classDraft * (R.draft || 1) * (c.st.draft ?? 1) * (c.draftT / 2.5);
-  c.dragMultiplier = (R.sc <= 0 && draftFrac > 0) ? (1 - clamp(draftFrac, 0, 0.38)) : 1.0;
+  const neut = R.sc > 0 || R.vsc > 0;
+  c.dragMultiplier = (!neut && draftFrac > 0) ? (1 - clamp(draftFrac, 0, 0.38)) : 1.0;
   dragScale *= c.dragMultiplier;
-  if (inDraft && R.feat.draft && R.sc <= 0 && bestWake > 0.18) c.boost = 'DRAFT';
-  if (R.feat.drs && R.sc <= 0 && c.drsArmed && c.pitState === 'none' && (c.in?.brk || 0) < 0.15) {
+  if (inDraft && R.feat.draft && !neut && bestWake > 0.18) c.boost = 'DRAFT';
+  if (R.feat.drs && !neut && c.drsArmed && c.pitState === 'none' && (c.in?.brk || 0) < 0.15) {
     const fNow = c.s / G.L;
     for (let zi = 0; zi < R.drsZones.length; zi++) {
       if ((c.drsArmed & (1 << zi)) && inFrac(fNow, R.drsZones[zi].start, R.drsZones[zi].end)) {
@@ -612,7 +615,7 @@ function paceAndBoosts(R, c, act, h) {
     }
   }
   if (R.feat.om) {
-    if (R.sc <= 0 && c.omOn && cn < 0.1 && c.energy > 0) {
+    if (!neut && c.omOn && cn < 0.1 && c.energy > 0) {
       powerScale *= 1 + (c.st.om || 0) * 2.5;
       c.energy = Math.max(0, c.energy - h * 0.12);
       c.boost = 'OT';
@@ -620,16 +623,16 @@ function paceAndBoosts(R, c, act, h) {
       c.energy = Math.min(c.st.ers, c.energy + h * 0.05 * c.st.ers);
     }
   }
-  if (R.sc <= 0 && c.p2p > 0 && cn < 0.1 && A && (c.aheadGap / Math.max(c.v, 1e-6) < 1 || c.threat)) {
+  if (!neut && c.p2p > 0 && cn < 0.1 && A && (c.aheadGap / Math.max(c.v, 1e-6) < 1 || c.threat)) {
     powerScale *= 1.125;
     c.p2p = Math.max(0, c.p2p - h);
     c.boost = 'P2P';
   }
-  if (R.sc <= 0 && R.feat.hybrid && cn > 0.04 && cn < 0.4 && G.cn[(i + 3) % G.N] < cn) {
+  if (!neut && R.feat.hybrid && cn > 0.04 && cn < 0.4 && G.cn[(i + 3) % G.N] < cn) {
     powerScale *= 1 + (c.st.hybrid || 0) * 2.5;
     c.boost = c.boost || 'HYB';
   }
-  if (R.sc > 0) { c.boost = ''; c.drsArmed = 0; c.drsOn = false; }
+  if (neut) { c.boost = ''; c.drsArmed = 0; c.drsOn = false; }
   const overheat = Math.max(0, ((c.tireTemp ?? 0.5) - 0.80) / 0.20);
   const tempMu = 1 - 0.045 * overheat;
   const muScale = clamp(Math.pow(c.st.grip || 1, 0.90) * Math.pow(basePerf, 1.35) * (1 - tireLoss(c.wear)) * tempMu * (1 - c.damage * 0.7) * dirtyMu, 0.45, 1.45);
@@ -940,7 +943,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     }
     const overheat = Math.max(0, (c.tireTemp - 0.80) / 0.20);
     const tempWear = 1 + 0.4 * overheat;
-    c.wear = Math.min(1, c.wear + lapFrac * R.wearLap * m.wear * tempWear * c.st.wear * (R.sc > 0 ? .3 : 1));
+    c.wear = Math.min(1, c.wear + lapFrac * R.wearLap * m.wear * tempWear * c.st.wear * (R.sc > 0 ? .3 : R.vsc > 0 ? .5 : 1));
     if (!c.me && c.pitState === 'none' && c.mode === 'push' && c.tireTemp > 0.82) {
       c.mode = (c.strat === 'zero' && c.wear > 0.5) ? 'conserve' : 'normal';
     }
@@ -1471,8 +1474,8 @@ export function stepDebris(R, act, h, rng, ev) {
       yellows.push({ s: deb.s, d: deb.d, r: 35, debrisId: deb.id });
     }
   }
-  if (R.sc > 0) {
-    if ((R.scT || 0) > 6 && list.length > 0) {
+  if (R.sc > 0 || R.vsc > 0) {
+    if (((R.sc > 0 ? R.scT : R.vscT) || 0) > 6 && list.length > 0) {
       for (let i = list.length - 1; i >= 0; i--) {
         if (list[i].settled) list.splice(i, 1);
       }
@@ -1746,6 +1749,7 @@ export function isExciting(R, evs = []) {
   const me = R.cars && R.cars[0];
   if (!me || me.out || me.done) return null;
   if (R.sc > 0) return 'Safety car';
+  if (R.vsc > 0) return 'Virtual safety car';
   if (evs.some(e => e.type === 'sc' || ((e.type === 'contact' || e.type === 'spin' || e.type === 'wall' || e.type === 'dnf') && (e.c === me || e.a === me || e.b === me)))) return 'Incident';
   if (me.pitReq || me.pitState !== 'none' || (R.pits && me.wear >= 0.62)) return 'Pit window';
   if (Math.floor(me.p) >= R.laps - 1) return 'Final lap';

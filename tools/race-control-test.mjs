@@ -682,4 +682,59 @@ for (const scenario of [
   console.log(`9. Short ${scenario.name} recovery (dist=${truckDist.toFixed(1)}m / ${G.L.toFixed(0)}m, no full lap): PASS`);
 }
 
+// 10. Tiered neutralization: single stranded car -> VSC + trackside marshal extraction; 2+ cars or narrow street -> Full SC
+{
+  const { R, rng } = makeField('f4', 'spa', 2026, 11);
+  const G = R.G;
+  for (let i = 0; i < 700; i++) step(R, 0.05, rng);
+  const w = R.cars[6], sW = 0.5 * G.L;
+  w.p = Math.floor(w.p) + 0.5; w.s = sW; w.d = 2.0; w.v = 0; w.vx = 0; w.vy = 0;
+  const ps = pose(G, sW, w.d); w.x = ps.x; w.y = ps.y; w.theta = ps.a;
+  const ev0 = [];
+  retire(R, w, 'Crash', rng, ev0);
+  assert.equal(R.vsc, 1, 'Single stranded car on Spa must deploy VSC');
+  assert.equal(R.sc, 0, 'Single stranded car on Spa must not deploy Full SC');
+  assert.ok(ev0.some(e => e.type === 'vsc'), 'Must emit vsc event');
+
+  const t0 = R.t;
+  let sawClear = false, sawEnding = false, sawEnd = false, tClear = 0, tEnding = 0, tEnd = 0, contacts = 0, maxVscV = 0;
+  for (let i = 0; i < 1600; i++) {
+    const evs = step(R, 0.05, rng);
+    const dt = R.t - t0;
+    for (const e of evs) {
+      if (e.type === 'marshalClear' && e.c === w) { sawClear = true; tClear = dt; }
+      if (e.type === 'vscEnding') { sawEnding = true; tEnding = dt; }
+      if (e.type === 'vscEnd') { sawEnd = true; tEnd = dt; }
+      if (e.type === 'contact' && R.vsc > 0 && e.a !== w && e.b !== w) contacts++;
+    }
+    if (R.vsc === 1 && dt > 5.0 && dt < 12.0) {
+      for (const c of R.cars) if (!c.out && !c.done) maxVscV = Math.max(maxVscV, c.v);
+    }
+    if (sawEnd) break;
+  }
+  const wallLocal = (w.d >= 0 ? G.wallPos?.[w.segIdx] : G.wallNeg?.[w.segIdx]) ?? R.wall;
+  assert.ok(sawClear && Math.abs(w.d) >= wallLocal + R.W * 0.8, 'Marshals must extract car behind barrier');
+  assert.ok(sawEnding && sawEnd && R.vsc === 0, 'VSC must warn and resume green cleanly');
+  assert.ok(tClear >= 8 && tClear <= 28, `Expected ~15-25s marshal extraction, got ${tClear.toFixed(1)}s`);
+  assert.ok(tEnd - tEnding >= 3.8 && tEnd - tEnding <= 4.3, `Expected ~4s VSC ENDING, got ${(tEnd - tEnding).toFixed(2)}s`);
+  assert.equal(contacts, 0, `Expected 0 pack contacts under VSC, got ${contacts}`);
+  assert.ok(maxVscV <= R.k * 0.68, `Expected VSC speed <= 68% of R.k, got ${maxVscV.toFixed(1)}/${R.k.toFixed(1)}`);
+
+  // Escalation: 2nd stranded car escalates VSC -> Full SC
+  const { R: R2, rng: rng2 } = makeField('f4', 'spa', 2027, 11);
+  for (let i = 0; i < 200; i++) step(R2, 0.05, rng2);
+  retire(R2, R2.cars[5], 'Crash', rng2, []);
+  assert.equal(R2.vsc, 1); assert.equal(R2.sc, 0);
+  retire(R2, R2.cars[6], 'Crash', rng2, []);
+  assert.equal(R2.sc, 1); assert.equal(R2.vsc, 0);
+
+  // Narrow street blockage -> Full SC
+  const { R: R3, rng: rng3 } = makeField('f2', 'monaco', 2028, 11);
+  for (let i = 0; i < 200; i++) step(R3, 0.05, rng3);
+  R3.cars[4].d = 0; R3.cars[4].v = 0; R3.cars[4].vx = 0; R3.cars[4].vy = 0;
+  retire(R3, R3.cars[4], 'Crash', rng3, []);
+  assert.equal(R3.sc, 1); assert.equal(R3.vsc, 0);
+  console.log(`10. 12-car VSC + marshal extraction + escalation (extract=${tClear.toFixed(1)}s, end=${tEnd.toFixed(1)}s, maxV=${maxVscV.toFixed(1)}/${R.k.toFixed(1)}): PASS`);
+}
+
 console.log('race-control-test: all assertions passed');

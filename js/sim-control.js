@@ -684,7 +684,7 @@ export function retire(R, c, why, rng, ev) {
   c.rec = 'wait';
   if (!stranded) c.fire = 0.22;
   ev.push({ type: 'dnf', c, why });
-  maybeCaution(R, why === 'Beached' ? 0.65 : stranded ? 1 : 0.35, rng, ev);
+  maybeCaution(R, why === 'Beached' ? 0.65 : stranded ? 1 : 0.35, rng, ev, c);
   checkEnd(R, ev);
 }
 // Safety car: pit-based pace car driven by an explicit state machine.
@@ -707,11 +707,51 @@ export function initStandbySafetyCar(R) {
   return R.scCar;
 }
 
+export function deployVSC(R, ev = []) {
+  if (R.incidentResponseMode === 'marshals' || R.sc > 0 || R.vsc > 0) return;
+  const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
+  if (!lead) return;
+  R.vsc = 1; R.vscT = 0; R.vscEndT = 0; R.vscUsed = (R.vscUsed || 0) + 1;
+  ev.push({ type: 'vsc' });
+}
+
+export function vscTick(R, act, h, ev, rng) {
+  if (R.vsc <= 0) return;
+  if (R.sc > 0) { R.vsc = 0; R.vscT = 0; R.vscEndT = 0; return; }
+  R.vscT = (R.vscT || 0) + h;
+  if (R.vsc === 1) {
+    let wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'marshal_wait' && c.rec !== 'marshal_pull' && c.rec !== 'work' && c.rec !== 'towed');
+    if (R.vscT > 35 && !wrecksClear) {
+      for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'marshal_wait' || c.rec === 'marshal_pull' || c.rec === 'work') { clearWreck(R, c); ev.push({ type: 'marshalClear', c }); ev.push({ type: 'truckClear', c }); }
+      wrecksClear = true;
+    }
+    if (wrecksClear && R.vscT >= 6) {
+      if (R.debris && R.debris.length) R.debris.length = 0;
+      if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
+      R.vsc = 2;
+      R.vscEndT = 4.0;
+      ev.push({ type: 'vscEnding' });
+    }
+  } else if (R.vsc === 2) {
+    R.vscEndT = Math.max(0, (R.vscEndT || 0) - h);
+    if (R.vscEndT <= 0) {
+      R.vsc = 0; R.vscT = 0; R.vscEndT = 0;
+      const train = act.filter(c => !c.done).sort((a, b) => b.p - a.p);
+      for (let i = 0; i < train.length; i++) {
+        const c = train[i];
+        c.restartReactT = 0.10 + (1 - (c.drv?.skill ?? 0.6)) * 0.16 + (rng ? rng() : 0.5) * 0.10;
+      }
+      ev.push({ type: 'vscEnd' });
+    }
+  }
+}
+
 export function deploySafetyCar(R, ev = []) {
   if (R.incidentResponseMode === 'marshals' || R.sc > 0) return;
   const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
   if (!lead) return;
   if (!R.scCar || !R.scCar.standby) { if (!initStandbySafetyCar(R)) return; }
+  R.vsc = 0; R.vscT = 0; R.vscEndT = 0;
   R.sc = 1; R.scT = 0; R.scPhase = 'DEPLOYING'; R.scUsed++; R.scInCalled = false; R.scPickT = 0; R.scInT = 0;
   R.scCar.standby = false; R.scCar.pitting = false; R.scCar.pitDoneT = 0; R.scCar.depT = 0; R.scCar.vTgtS = 0; R.scCar.dTgt = null;
   R.scCar.p = Math.floor(lead.p) + R.scCar.s / R.G.L;
@@ -954,12 +994,12 @@ export function scTick(R, act, h, ev, rng) {
   } else if (phase === 'PACING') {
     const same = train.filter(c => c.p > lead.p - 1);
     const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 7);
-    const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'work' && c.rec !== 'towed');
+    const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'marshal_wait' && c.rec !== 'marshal_pull' && c.rec !== 'work' && c.rec !== 'towed');
     const trucksHome = R.trucks.length === 0;
     let ready = bunched && wrecksClear && trucksHome && R.scT > 8;
     if (R.scT > R.base * 7.5) {
       // Anti-deadlock: recall the crews, then force the track clear
-      for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'work' || c.rec === 'towed') clearWreck(R, c);
+      for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'marshal_wait' || c.rec === 'marshal_pull' || c.rec === 'work' || c.rec === 'towed') clearWreck(R, c);
       for (const tr of R.trucks) { tr.hooked = false; tr.state = 'return'; }
       if (R.trucks.length === 0 || R.scT > R.base * 7.5 + R.base * 0.8) { R.trucks.length = 0; ready = true; }
     }
@@ -1859,20 +1899,31 @@ export function updateRecoveryHazards(R) {
     });
   }
 }
-export function maybeCaution(R, k, rng, ev) {
-  if (R.incidentResponseMode === 'marshals' || R.sc > 0 || R.leaderDone || R.scUsed >= 2 || rng() > R.scProb * k) return;
+export function maybeCaution(R, k, rng, ev, strandedCar = null) {
+  if (R.incidentResponseMode === 'marshals' || R.sc > 0 || R.leaderDone) return;
   const lead = R.cars.filter(c => !c.out && !c.done).sort((a, b) => b.p - a.p)[0];
-  if (!lead || R.laps - lead.p < 1.5) return;
-  deploySafetyCar(R, ev);
+  if (!lead) return;
+  const activeWrecks = R.cars.filter(c => c.out && c.rec !== 'done' && c.rec !== 'none');
+  const narrowBlock = !!(strandedCar && (R.street || R.G.hw < 6.5) && Math.abs(strandedCar.d) < R.G.hw * 0.55);
+  // Tier 3 (Full Safety Car): multi-car pileups (2+ stranded) or narrow-circuit track blockages
+  if ((activeWrecks.length >= 2 || narrowBlock) && R.scUsed < 2 && R.laps - lead.p >= 1.5) {
+    deploySafetyCar(R, ev);
+    return;
+  }
+  // Tier 2 (Virtual Safety Car): default for single stranded/DNF car or heavy debris
+  if (R.vsc <= 0 && R.laps - lead.p >= 1.0 && (activeWrecks.length >= 1 || rng() <= R.scProb * k)) {
+    deployVSC(R, ev);
+  }
 }
 export function checkEnd(R, ev) {
   if (R.state === 'racing' && R.cars.every(c => c.done || c.out)) {
     for (const c of R.cars) {
       if (c.out) {
         c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0; c.yawV = 0;
-        if (c.rec === 'wait' || c.rec === 'work') { clearWreck(R, c); ev.push({ type: 'truckClear', c }); }
+        if (c.rec === 'wait' || c.rec === 'work' || c.rec === 'marshal_wait' || c.rec === 'marshal_pull') { clearWreck(R, c); ev.push({ type: 'truckClear', c }); }
       }
     }
+    R.vsc = 0; R.vscT = 0; R.vscEndT = 0;
     R.state = 'done';
     ev.push({ type: 'end' });
   }
@@ -1883,9 +1934,10 @@ function evalPitWant(R, c) {
   const left = R.laps - Math.floor(c.p);
   const fuelOut = R.feat.fuel && c.fuel < 1.15 && left >= 1;
   if (left < 2 && !fuelOut) return false;
-  const sc = R.sc > 0 ? .65 : 1; // stops cost far less while the field is slowed
+  const neut = R.sc > 0 || R.vsc > 0;
+  const sc = neut ? .65 : 1; // stops cost far less while the field is slowed
   const meWant = c.policy
-    ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (R.sc > 0 && c.policy.scPit && c.wear >= c.policy.scWear / 100)
+    ? c.pitReq || (c.policy.autoPit && c.wear >= c.policy.pitWear / 100) || (neut && c.policy.scPit && c.wear >= c.policy.scWear / 100)
     : c.pitReq || (c.auto && c.wear >= c.thr * sc);
   const slotSevere = !!(c.slotDmg && Object.values(c.slotDmg).some(sd => sd && (sd.detached || sd.intact === false || (sd.D ?? 0) >= 0.75)));
   const severeDmg = slotSevere || (c.latGripPen || 0) > 0.07 || Math.abs(c.steerBias || 0) > 0.06 || (c.puncture || 0) > 0 || (c.frontAeroLoss || 0) > 0.15;
@@ -1944,14 +1996,24 @@ export function marshalsTick(R, act, h, ev) {
   for (const c of R.cars) {
     if (!c.out || c.rec === 'done' || c.rec === 'none') continue;
     const hazard = Math.abs(c.d) < G.hw + R.W * 2;
-    // Dispatch the nearest post once the kart has stopped
-    if (c.rec === 'wait' && c.v < 0.8) {
+    // Dispatch the nearest post once the car has stopped (under Full SC, let 1 pit tow truck claim the primary wreck while marshals clear overflow)
+    if (c.rec === 'wait' && c.v < 0.8 && (R.sc <= 0 || R.trucks.length >= 1)) {
       const order = posts.map(p => ({ p, dist: Math.hypot(p.x - c.x, p.y - c.y) })).sort((a, b) => a.dist - b.dist);
-      for (const { p } of order) {
+      for (const { p, dist } of order) {
         const free = p.marshals.filter(m => m.state === 'post');
         if (!free.length) continue;
+        const isKart = R.incidentResponseMode === 'marshals';
+        const side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : p.side;
+        const wallLocal = (side >= 0 ? G.wallPos?.[c.segIdx] : G.wallNeg?.[c.segIdx]) ?? R.wall;
+        const useLocalBarrier = !isKart && dist > 30;
         free.slice(0, 2).forEach((m, k) => {
-          m.state = 'wait_gap'; m.targetCarId = c.id; m.waitT = 0; m.arrived = false; m.pushOff = k ? 0.6 : -0.6;
+          m.state = 'wait_gap'; m.targetCarId = c.id; m.waitT = 0; m.prepT = isKart ? 0 : 2.2; m.arrived = false; m.pushOff = k ? 0.6 : -0.6;
+          if (useLocalBarrier) {
+            const bp = pose(G, c.s + (k ? 0.8 : -0.8), side * (wallLocal + 1.35));
+            m.x = m.stageX = bp.x; m.y = m.stageY = bp.y;
+          } else {
+            m.stageX = m.homeX; m.stageY = m.homeY;
+          }
         });
         c.rec = 'marshal_wait';
         break;
@@ -1979,10 +2041,10 @@ export function marshalsTick(R, act, h, ev) {
       let clear = true;
       for (const o of act) {
         if (o === c) continue;
-        const g = sGapOf(G, c, o); // positive: kart is ahead of o
+        const g = sGapOf(G, c, o); // positive: car is ahead of o
         if (g > -6 && g < 22 + o.v * 1.6 && Math.abs(o.d - c.d) < G.hw * 1.4) { clear = false; break; }
       }
-      if (clear || m.waitT >= 5) m.state = 'jog_out';
+      if (clear || m.waitT >= (R.vsc > 0 ? 3 : 5)) m.state = 'jog_out';
     } else if (m.state === 'jog_out') {
       const side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : post.side, hd = G.ang[c.segIdx];
       const nx = -Math.sin(hd) * side, ny = Math.cos(hd) * side, tx = Math.cos(hd), ty = Math.sin(hd);
@@ -1990,18 +2052,23 @@ export function marshalsTick(R, act, h, ev) {
       const left = moveToward(m, px, py, MARSHAL_JOG_OUT, h);
       if (left < 0.3) m.arrived = true;
       if (m.arrived && marshals.filter(o => o.targetCarId === c.id && o.state === 'jog_out').every(o => o.arrived)) {
-        for (const o of marshals) if (o.targetCarId === c.id && o.state === 'jog_out') o.state = 'pulling';
-        c.rec = 'marshal_pull';
+        if ((m.prepT || 0) > 0) {
+          m.prepT = Math.max(0, m.prepT - h);
+        } else {
+          for (const o of marshals) if (o.targetCarId === c.id && o.state === 'jog_out') o.state = 'pulling';
+          c.rec = 'marshal_pull';
+        }
       }
     } else if (m.state === 'pulling') {
       const crew = marshals.filter(o => o.targetCarId === c.id && o.state === 'pulling');
+      const pushSpeed = R.incidentResponseMode === 'marshals' ? MARSHAL_PUSH_SPEED : 1.6;
       if (crew[0] === m) {
-        // First marshal of the crew drives the kart, the others walk with it
+        // First marshal of the crew drives the car, the others walk with it
         const side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : post.side;
         const wallLocal = (side >= 0 ? G.wallPos?.[c.segIdx] : G.wallNeg?.[c.segIdx]) ?? R.wall;
         const dest = pose(G, c.s, side * (wallLocal + R.W * 1.15));
         const dx = dest.x - c.x, dy = dest.y - c.y, dist = Math.hypot(dx, dy);
-        const st = Math.min(dist, MARSHAL_PUSH_SPEED * (crew.length > 1 ? 1 : 0.7) * h);
+        const st = Math.min(dist, pushSpeed * (crew.length > 1 ? 1 : 0.7) * h);
         if (dist > 1e-6) { c.x += dx / dist * st; c.y += dy / dist * st; }
         c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0; c.yawV = 0;
         const prevS = c.s, proj = project(G, c.x, c.y, c.segIdx);
@@ -2020,10 +2087,11 @@ export function marshalsTick(R, act, h, ev) {
       const hd = G.ang[c.segIdx], side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : post.side;
       const nx = -Math.sin(hd) * side, ny = Math.cos(hd) * side, tx = Math.cos(hd), ty = Math.sin(hd);
       m.x = c.x - nx * (R.W * 0.5 + 0.55) + tx * m.pushOff; m.y = c.y - ny * (R.W * 0.5 + 0.55) + ty * m.pushOff;
-      m.theta = Math.atan2(ny, nx); m.stride += MARSHAL_PUSH_SPEED * h * 2.2;
+      m.theta = Math.atan2(ny, nx); m.stride += pushSpeed * h * 2.2;
     } else if (m.state === 'jog_back') {
       m.targetCarId = null;
-      if (moveToward(m, m.homeX, m.homeY, MARSHAL_JOG_BACK, h) < 0.3) { m.x = m.homeX; m.y = m.homeY; m.state = 'post'; m.theta = post.a; m.arrived = false; }
+      const bx = m.stageX ?? m.homeX, by = m.stageY ?? m.homeY;
+      if (moveToward(m, bx, by, MARSHAL_JOG_BACK, h) < 0.3) { m.x = m.homeX; m.y = m.homeY; m.state = 'post'; m.theta = post.a; m.arrived = false; }
     }
     const pr = project(G, m.x, m.y, m.segIdx);
     m.segIdx = pr.segIdx; m.s = pr.s; m.d = pr.d;

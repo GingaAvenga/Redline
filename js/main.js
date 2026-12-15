@@ -201,8 +201,11 @@ function handle(evs) {
     else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
       if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
-    else if (e.type === 'marshalClear') log(`Marshals cleared ${e.c.name}'s kart off track`, false);
+    else if (e.type === 'marshalClear') log(`Marshals cleared ${e.c.name}'s ${R.carKind === 'kart' ? 'kart' : 'car'} off track`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
+    else if (e.type === 'vsc') { log('Virtual Safety Car: slow to delta, no overtaking', false); toast('Virtual Safety Car: gaps preserved while marshals clear the car.'); }
+    else if (e.type === 'vscEnding') log('VSC ending: prepare for green flag', false);
+    else if (e.type === 'vscEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
@@ -685,9 +688,10 @@ function hud() {
     if (sl && document.activeElement !== sl && sl.value !== String(deg)) sl.value = String(deg);
     setText($('cam-tilt-val'), `${deg}°`);
   }
-  const hideSc = !(racing && R.sc > 0);
+  const hideSc = !(racing && (R.sc > 0 || R.vsc > 0));
   if ($('scflag').hidden !== hideSc) $('scflag').hidden = hideSc;
-  setText($('scflag'), R.scName);
+  $('scflag').classList.toggle('vsc-end', R.sc <= 0 && R.vsc === 2);
+  setText($('scflag'), R.sc > 0 ? R.scName : (R.vsc === 2 ? 'VSC ENDING' : 'VIRTUAL SAFETY CAR'));
   const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
   const cd = $('cd'); if (cd) setText(cd, S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space');

@@ -24,6 +24,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     replay.frames.push({
       t: race.t,
       sc: race.sc || 0,
+      vsc: race.vsc || 0,
       scPhase: race.scPhase || '',
       scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, standby: !!race.scCar.standby, str: race.scCar.in?.str || 0 } : null,
       trucks: (race.trucks || []).map(tr => ({
@@ -127,7 +128,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         in: { str: s0.str + (s1.str - s0.str) * k },
       };
     }
-    return { ...R, t: tc, sc: f0.sc, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
+    return { ...R, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {

@@ -31,7 +31,7 @@ function adaptValAt(arr, G, s) {
 // Track-agnostic online corner adaptation: measures apex miss, understeer, lockup, and off-track
 // outcomes per coarse lap bin and refines entry speed & apex bias on subsequent laps.
 export function updateCornerAdapt(R, c) {
-  if (!c.adaptV || !c.adaptD || c.pitState !== 'none' || c.recState !== 'NORMAL' || R.sc > 0 || c.v < 8) {
+  if (!c.adaptV || !c.adaptD || c.pitState !== 'none' || c.recState !== 'NORMAL' || R.sc > 0 || R.vsc > 0 || c.v < 8) {
     c._adaptBin = -1;
     c._binPeakMiss = 0; c._binPeakSat = 0; c._binPeakCn = 0;
     c._binLocked = false; c._binOff = false; c._binTraffic = false; c._binTurnSign = 0;
@@ -355,7 +355,7 @@ function applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, 
             c._trafficBrakeReq = c._trafficBrakeReq || (c.v > vd + 0.25);
           }
         } else if (dv > 0.15 || clearGap < effMinClear) {
-          const canDartOut = R.sc <= 0 && !inLocalYellowSpeed && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > effMinClear && !isHaz && concLevel < 0.5
+          const canDartOut = R.sc <= 0 && R.vsc <= 0 && !inLocalYellowSpeed && c.recState === 'NORMAL' && c.intent === 'DRAFTING' && c.p >= 0.35 && dv > 0.15 && clearGap > effMinClear && !isHaz && concLevel < 0.5
             && !!pickPassLane(R, c, act, blk, bg, lim, 0, lineAt(G, c.s));
           const coastStopDist = dv > 0 ? (dv * dv) / (2 * Math.max(1.2, aCoast)) : 0;
           const effNoseTail = noseTailGap + concMinExtra;
@@ -666,6 +666,10 @@ export function planSpeed(R, c, act, pace, lim, rng) {
         if (dv1 > 0.9 || g1 < R.L * (isLead ? 1.75 : 1.45)) c._scEmergencyBrake = true;
       }
     }
+  } else if (R.vsc > 0) {
+    // Virtual Safety Car: ramp smoothly from 100% -> 62% of normal target speed over 2.5s to preserve gaps without brake-slamming
+    const vscRamp = clamp((R.vscT || 0) / 2.5, 0, 1);
+    vd = Math.min(vd, Math.min(vd, R.k) * (1 - 0.38 * vscRamp));
   } else if (c.restartReactT > 0) {
     // Green flag: human reaction time before getting back on the power
     vd = Math.min(vd, Math.max(c.v, (R.scPaceV || R.k * 0.48) * 1.02));
@@ -1948,13 +1952,13 @@ export function think(R, c, act, rng, lim) {
       if (sbsLo <= sbsHi) wantD = clamp(wantD, Math.max(lo, sbsLo), Math.min(hi, sbsHi));
       else wantD = clamp(c.d, lo, hi);
     }
-  } else if (lapper && R.sc <= 0) {
+  } else if (lapper && R.sc <= 0 && R.vsc <= 0) {
     const yieldSign = sense.lapperSide ? -sense.lapperSide : (baseLine > 0 ? -1 : 1);
     wantD = yieldSign * lim * .9; // blue flag: yield away from the approaching lapper
     c.intent = 'CLEAN_AIR';
-  } else if (R.sc > 0 || inLocalYellow) {
-    c.intent = 'CLEAN_AIR'; // no overtaking under the safety car or local yellow
-    if (R.sc > 0) { c.diveT = 0; c.passSide = 0; c.passSideT = 0; }
+  } else if (R.sc > 0 || R.vsc > 0 || inLocalYellow) {
+    c.intent = 'CLEAN_AIR'; // no overtaking under safety car, VSC, or local yellow
+    if (R.sc > 0 || R.vsc > 0) { c.diveT = 0; c.passSide = 0; c.passSideT = 0; }
     if (R.sc > 0 && c.pitState === 'none') {
       // Human caution habits: offset sightline, plus tyre/brake warming weaves on clear straights
       const stagger = (c.scSightSide || 1) * R.W * (c.scSightAmp || 0.30) * (1 - clamp(cnNow * 1.4, 0, 0.7));

@@ -43,9 +43,10 @@ function updateTimers(d, R, order, dt) {
     }
     if (d.restartT > 0) d.restartT = Math.max(0, d.restartT - dt);
   }
-  const scNow = R.sc || 0;
+  const scNow = (R.sc || 0) > 0 || (R.vsc || 0) > 0 ? 1 : 0;
   if (d.prevSc > 0 && scNow <= 0) d.restartT = RESTART_WINDOW_S;
-  else if (scNow > 0 && R.scPhase === 'RETURNING_TO_PITS') d.restartT = Math.max(d.restartT, 2.0);
+  else if ((R.sc || 0) > 0 && R.scPhase === 'RETURNING_TO_PITS') d.restartT = Math.max(d.restartT, 2.0);
+  else if ((R.vsc || 0) === 2) d.restartT = Math.max(d.restartT, 2.0);
   d.prevSc = scNow;
 
   for (let i = 0; i < order.length; i++) {
