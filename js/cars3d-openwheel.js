@@ -1,7 +1,7 @@
 // Modular 9-slot 3D open-wheel car part registry, part builders, and articulated rig.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from './data.js';
-import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh, mergeStaticMeshes } from './cars3d-geom.js';
+import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh, mergeStaticMeshes, createChassisRig, computeWheelVisualY } from './cars3d-geom.js';
 
 export { PART_SPECS, registerPartSpec, getPartSpec };
 
@@ -764,6 +764,9 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   const m = openWheelMetrics(kind, L, W);
 
   const group = new THREE.Group();
+  const chassisRig = createChassisRig(kind, L, W);
+  const { chassisPivot, chassisGroup } = chassisRig;
+  group.add(chassisPivot);
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
   let numMat = makeNumberDecalMaterial(opts.num ?? 7, c1);
@@ -783,7 +786,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   for (const slotName of OPEN_WHEEL_SLOTS) {
     const anchor = new THREE.Group();
     anchor.name = 'slot:' + slotName;
-    group.add(anchor);
+    // Wheels and articulated suspension stay in the unsprung road frame; bodywork mounts on the sprung chassis
+    (slotName === 'wheels' || slotName === 'suspension' ? group : chassisGroup).add(anchor);
     slots[slotName] = anchor;
   }
 
@@ -802,7 +806,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   camAnchors.cockpit.position.set(-L * 0.015, L * 0.140, 0);
   camAnchors.rearWing.name = 'cam:rearWing';
   camAnchors.rearWing.position.set(-L * 0.468, L * 0.162, 0);
-  group.add(camAnchors.tcam, camAnchors.nose, camAnchors.cockpit, camAnchors.rearWing);
+  chassisGroup.add(camAnchors.tcam, camAnchors.nose, camAnchors.cockpit, camAnchors.rearWing);
 
   const refs = {
     wheels: [],
@@ -910,8 +914,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   rlGlow.position.set(-L * 0.482, L * 0.066, 0);
   brakeLights.add(rlGlow);
   brakeLights.visible = false;
-  group.add(brakeLights);
-  const boostMesh = addBoostMesh(group, -L * 0.49, L * 0.068, L, W);
+  chassisGroup.add(brakeLights);
+  const boostMesh = addBoostMesh(chassisGroup, -L * 0.49, L * 0.068, L, W);
 
   function setNumber(newNum) {
     const oldMat = numMat;
@@ -960,21 +964,30 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
   wearPatches.soot.position.set(-L * 0.24, L * 0.118, 0);
   for (const p of Object.values(wearPatches)) {
     p.visible = false;
-    group.add(p);
+    chassisGroup.add(p);
   }
 
   let drsAngle = 0;
   let rainFlashPhase = 0;
   let tetherPhase = 0;
+  const _inTopF = new THREE.Vector3();
+  const _inTopR = new THREE.Vector3();
+  const _inBotF = new THREE.Vector3();
+  const _inBotR = new THREE.Vector3();
+  const _inPush = new THREE.Vector3();
+  const _inTie = new THREE.Vector3();
+  const _hubPos = new THREE.Vector3();
 
   function updateRig(state, dt = 0.016, scale = 1, carLMeters = 4.8) {
     const steer = state?.steer || 0;
     const steerRad = -steer * 0.42;
     const v = state?.v || 0;
-    const comp = state?.comp;
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
+
+    // Visual-only sprung chassis roll/pitch/heave + kerb/grass corner jolts
+    chassisRig.update(state, dt, scale);
 
     // 0. Center rear rain/brake light
     if (state?.braking !== undefined) brakeLights.visible = !!state.braking;
@@ -1014,8 +1027,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
         wa.uprightGroup.rotation.set(0.32 * side + wob * 0.12, 0.22 * side, -0.42 * side + wob * 0.08);
         if (tether && links?.cfg) {
           const c = links.cfg;
-          const hubPos = new THREE.Vector3(c.outX + dragBack, wa.baseY - wa.r * 0.20, c.outZ + side * wa.r * 0.14);
-          aimStrut(tether, c.inTopF, hubPos);
+          _hubPos.set(c.outX + dragBack, wa.baseY - wa.r * 0.20, c.outZ + side * wa.r * 0.14);
+          aimStrut(tether, chassisRig.transformPoint(c.inTopF, _inTopF), _hubPos);
         }
       } else {
         wa.uprightGroup.visible = !det;
@@ -1040,10 +1053,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
           wa.spinGroup.rotation.z = wa.spinAngle;
         }
 
-        // Vertical heave from physics suspension compression
-        const rawComp = comp ? comp[i] || 0 : 0;
-        const dy = Math.max(-wa.r * 0.22, Math.min(wa.r * 0.28, (rawComp - 0.012) * scale * 2.2));
-        wa.uprightGroup.position.y = dy;
+        // Keep each wheel planted on its track/kerb height (individual wheel vertical travel)
+        wa.uprightGroup.position.y = computeWheelVisualY(wa, i, state, scale);
         // Stage 1: crooked camber/toe. Stage 2: collapsed, locked wheel with snapped upper arms.
         const cdI = cornerDmg ? cornerDmg[i] : null;
         const sideI = (i % 2 === 0) ? 1 : -1;
@@ -1085,13 +1096,13 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
           links.push.visible = false;
           if (links.tie) links.tie.visible = false;
         } else {
-          aimStrut(links.topF, c.inTopF, links.outTop);
-          aimStrut(links.topR, c.inTopR, links.outTop);
+          aimStrut(links.topF, chassisRig.transformPoint(c.inTopF, _inTopF), links.outTop);
+          aimStrut(links.topR, chassisRig.transformPoint(c.inTopR, _inTopR), links.outTop);
           if (stage2) { links.topF.visible = false; links.topR.visible = false; } else { links.topF.visible = true; links.topR.visible = true; }
-          aimStrut(links.botF, c.inBotF, links.outBot);
-          aimStrut(links.botR, c.inBotR, links.outBot);
-          aimStrut(links.push, c.inPush, links.outBot);
-          if (links.tie) aimStrut(links.tie, c.inTie, links.outTie);
+          aimStrut(links.botF, chassisRig.transformPoint(c.inBotF, _inBotF), links.outBot);
+          aimStrut(links.botR, chassisRig.transformPoint(c.inBotR, _inBotR), links.outBot);
+          aimStrut(links.push, chassisRig.transformPoint(c.inPush, _inPush), links.outBot);
+          if (links.tie) aimStrut(links.tie, chassisRig.transformPoint(c.inTie, _inTie), links.outTie);
         }
       }
     }
@@ -1192,6 +1203,8 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
   return {
     group,
+    chassisPivot,
+    chassisGroup,
     mat1,
     mat2,
     brakeLights,

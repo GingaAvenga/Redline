@@ -37,8 +37,9 @@ export function buildSafetyCarRig(L, buildCarMesh) {
     roughness: 0.2,
   });
 
+  const bodyHost = built.chassisGroup || built.group;
   // Red front splitter accent lip flush with GT nose
-  addBox(built.group, L * 0.036, L * 0.008, W * 0.84, redTrimMat, L * 0.456, L * 0.030, 0);
+  addBox(bodyHost, L * 0.036, L * 0.008, W * 0.84, redTrimMat, L * 0.456, L * 0.030, 0);
 
   // Sculpted smooth aerodynamic roof lightbar pylon + dual-zone amber/green LED beacon bar
   const pylonStations = addRoundedEnds([
@@ -46,16 +47,16 @@ export function buildSafetyCarRig(L, buildCarMesh) {
     { x: -L * 0.02, pts: makeSmoothRing(L * 0.256, L * 0.280, W * 0.24, W * 0.19, 0, { power: 2.6, crown: 0.04 }) },
     { x:  L * 0.03, pts: makeSmoothRing(L * 0.250, L * 0.270, W * 0.20, W * 0.15, 0, { power: 2.6, crown: 0.03 }) },
   ], L * 0.012, L * 0.012);
-  built.group.add(setShadow(new THREE.Mesh(buildLoftedHull(pylonStations, { smooth: 2 }), carbonMat)));
+  bodyHost.add(setShadow(new THREE.Mesh(buildLoftedHull(pylonStations, { smooth: 2 }), carbonMat)));
 
   const beacon = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.052, L * 0.028, W * 0.48), beaconMat));
   beacon.position.set(-L * 0.03, L * 0.290, 0);
-  built.group.add(beacon);
+  bodyHost.add(beacon);
 
   for (const sgn of [-1, 1]) {
-    addBox(built.group, L * 0.054, L * 0.024, W * 0.085, greenLedMat, -L * 0.03, L * 0.290, sgn * W * 0.20);
+    addBox(bodyHost, L * 0.054, L * 0.024, W * 0.085, greenLedMat, -L * 0.03, L * 0.290, sgn * W * 0.20);
   }
-  mergeStaticMeshes(built.group, {
+  mergeStaticMeshes(bodyHost, {
     skip: new Set([
       ...Object.values(built.slots || {}),
       built.brakeLights,

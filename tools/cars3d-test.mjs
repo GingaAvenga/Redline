@@ -210,6 +210,8 @@ const {
   getDebrisGeometry,
   buildDebrisPartMesh,
   mergeStaticMeshes,
+  SUSPENSION_VIS,
+  computeRigidTumbleBlend,
 } = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
@@ -344,7 +346,8 @@ for (const kind of ['kart', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
     assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, 'kart must expose camAnchors');
     assert.equal(typeof rig.setNumber, 'function', 'kart must expose setNumber');
     rig.setNumber(21);
-    assert.ok(rig.group.children.length >= 25, `kart must have detailed procedural geometry, got ${rig.group.children.length} children`);
+    const kartBody = rig.chassisGroup || rig.group;
+    assert.ok(kartBody.children.length >= 25, `kart must have detailed procedural geometry, got ${kartBody.children.length} children`);
   }
 }
 const sc = buildSafetyCarMesh(4.8);
@@ -591,6 +594,78 @@ for (const [kind, expectedSlots, testSlot] of [
   assert.ok(gt.wheels[2].position.y !== baseY, 'closed-wheel collapsed corner must drop/raise the wheel');
   gt.updateRig({ v: 20, cornerDmg: [{}, {}, {}, {}] }, 0.05, 1, 4.6);
   assert.equal(gt.wheels[2].position.y, baseY, 'closed-wheel repair restores wheel height');
+}
+
+// 9. Visual-only suspension amplification, roll/pitch center, planted wheels, and kerb/grass jolts
+{
+  const isDescendant = (root, target) => {
+    let found = false;
+    root.traverse(n => { if (n === target) found = true; });
+    return found;
+  };
+
+  const results = {};
+  for (const kind of ['gp', 'formula', 'gt']) {
+    const L = kind === 'gp' ? 5.5 : kind === 'formula' ? 4.8 : 4.6;
+    const rig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    const cfg = SUSPENSION_VIS[kind];
+    assert.ok(rig.chassisPivot && rig.chassisGroup, `${kind} must expose chassisPivot and chassisGroup`);
+    assert.ok(rig.chassisPivot.position.y > 0, `${kind} roll/pitch center must sit above ground`);
+    assert.ok(Math.abs(rig.chassisGroup.position.y + rig.chassisPivot.position.y) < 1e-9, `${kind} chassisGroup must cancel pivot offset`);
+    // Wheels must NOT be inside chassisPivot (planted on road plane, independent of body roll/pitch)
+    assert.equal(isDescendant(rig.chassisPivot, rig.slots.wheels), false, `${kind} wheels must not inherit chassis roll/pitch`);
+    assert.equal(rig.group.children.includes(rig.slots.wheels), true, `${kind} wheels must mount on unsprung root group`);
+
+    // Moderate cornering + heavy braking: check per-class amplification and correct signs
+    rig.updateRig({ v: 55, roll: 0.03, pitch: -0.015, heave: -0.006, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    const visRoll = -rig.chassisPivot.rotation.x;
+    const visPitch = rig.chassisPivot.rotation.z;
+    assert.ok(Math.abs(visRoll - 0.03 * cfg.rollMul) < 1e-4, `${kind} visual roll must amplify by ${cfg.rollMul}x (got ${visRoll})`);
+    assert.ok(Math.abs(visPitch - (-0.015 * cfg.pitchMul)) < 1e-4, `${kind} visual brake dive must amplify by ${cfg.pitchMul}x (got ${visPitch})`);
+    // Planted wheels stay at y=0 on flat asphalt
+    for (let wi = 0; wi < 4; wi++) {
+      assert.equal(rig.wheels[wi].position.y, 0, `${kind} wheel ${wi} must stay planted on flat asphalt`);
+    }
+    results[kind] = { visRoll, visPitch };
+
+    // Extreme input: verify clamp + ground clearance guard prevents clipping
+    rig.updateRig({ v: 60, roll: 0.18, pitch: -0.12, heave: -0.08, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    const maxR = -rig.chassisPivot.rotation.x;
+    const maxP = rig.chassisPivot.rotation.z;
+    assert.ok(maxR <= cfg.maxRoll + 1e-6, `${kind} visual roll must clamp to maxRoll`);
+    assert.ok(Math.abs(maxP) <= cfg.maxPitch + 1e-6, `${kind} visual pitch must clamp to maxPitch`);
+    const heave = rig.chassisPivot.position.y - L * cfg.pivotY;
+    const W = L * (kind === 'gp' ? 0.40 : kind === 'formula' ? 0.42 : 0.47);
+    const lowestY = L * cfg.clearance + heave - W * cfg.halfBodyW * Math.abs(Math.sin(maxR)) - L * cfg.halfBodyL * Math.abs(Math.sin(maxP));
+    assert.ok(lowestY >= L * 0.0029, `${kind} bodywork must never clip into ground (lowestY=${lowestY.toFixed(5)})`);
+
+    // Single-wheel FL kerb strike: FL wheel climbs kerb, other 3 stay flat, chassis jolts FL up (+roll, +pitch, +heave)
+    const kerbRig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    kerbRig.updateRig({ v: 45, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    kerbRig.updateRig({ v: 45, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0.055, 0, 0, 0], wheelSurf: ['kerb', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    assert.ok(kerbRig.wheels[0].position.y > 0.03, `${kind} FL wheel must climb kerb height`);
+    assert.equal(kerbRig.wheels[1].position.y, 0, `${kind} FR wheel must stay flat on asphalt`);
+    assert.equal(kerbRig.wheels[2].position.y, 0, `${kind} RL wheel must stay flat on asphalt`);
+    assert.equal(kerbRig.wheels[3].position.y, 0, `${kind} RR wheel must stay flat on asphalt`);
+    assert.ok(-kerbRig.chassisPivot.rotation.x > 0.004, `${kind} FL kerb hit must jolt chassis roll (+roll / left up)`);
+    assert.ok(kerbRig.chassisPivot.rotation.z > 0.001, `${kind} FL kerb hit must jolt chassis pitch (+pitch / nose up)`);
+    assert.ok(kerbRig.chassisPivot.position.y > L * cfg.pivotY, `${kind} FL kerb hit must jolt chassis heave upward`);
+
+    // Grass transition on FR wheel jolts corresponding corner
+    const grassRig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    grassRig.updateRig({ v: 40, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    grassRig.updateRig({ v: 40, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'grass', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    assert.ok(Math.abs(grassRig.chassisPivot.rotation.x) > 0.002, `${kind} FR grass transition must jolt chassis roll`);
+  }
+
+  // Class stiffness hierarchy: GT3 > F4 > GP for identical physics input
+  assert.ok(results.gt.visRoll > results.formula.visRoll && results.formula.visRoll > results.gp.visRoll,
+    `visual roll must follow GT3 > F4 > GP (got gt=${results.gt.visRoll}, f4=${results.formula.visRoll}, gp=${results.gp.visRoll})`);
+
+  // Rigid tumble blend: 0 during normal driving, 1 during flip/airborne crash
+  assert.equal(computeRigidTumbleBlend(0.08, -0.04, 0.05), 0, 'normal driving must have zero rigid tumble blend');
+  assert.equal(computeRigidTumbleBlend(1.2, 0.0, 0.0), 1, 'flipped car must have full rigid tumble blend');
+  assert.equal(computeRigidTumbleBlend(0.0, 0.0, 0.5), 1, 'airborne car must have full rigid tumble blend');
 }
 
 console.log('cars3d-test: all assertions passed');

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
-import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh } from './cars3d.js';
+import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, computeRigidTumbleBlend } from './cars3d.js';
 import { buildTrackScene } from './models3d.js';
 import {
   computeShadowFrustum,
@@ -331,10 +331,11 @@ export function makeView(cv) {
   const _tqOut = { x: 0, y: 0, a: 0 };
   const _keptX = new Float64Array(5), _keptZ = new Float64Array(5);
   const _rigState = {
-    steer: 0, v: 0, comp: null, wheelLock: null, wheelSpin: null, wheelOmega: null, cornerDmg: null, slotDmg: null,
+    steer: 0, v: 0, roll: 0, pitch: 0, heave: 0, comp: null, wheelGroundZ: null, wheelSurf: null,
+    wheelLock: null, wheelSpin: null, wheelOmega: null, cornerDmg: null, slotDmg: null,
     drsOpen: false, frontAeroLoss: 0, rearAeroLoss: 0, damage: 0, fire: 0, braking: false,
   };
-  const _scRigState = { steer: 0, v: 0 };
+  const _scRigState = { steer: 0, v: 0, roll: 0, pitch: 0, heave: 0, wheelGroundZ: null, wheelSurf: null };
   const _lx = new Float64Array(4), _ly = new Float64Array(4);
   const _wheelFxOut = { slipT: 0, mark: false, smokeRate: 0, smokeScale: 0, smokeAlpha: 0, color: 0xebedf0 };
   const _camStep = { targetX: 0, targetZ: 0, halfW: 0, halfH: 0, carL: 0, useDotAssist: false };
@@ -1138,32 +1139,30 @@ export function makeView(cv) {
           ang = Math.atan2(fa.y - ra.y, fa.x - ra.x) + (c.yaw || 0);
         }
 
-        // Compute bridge pitch (Suzuka) + 6-DOF pitch/roll/heave, and oval banking roll
+        // Compute bridge pitch (Suzuka) and oval banking roll; keep root mesh planted on road plane
+        // during normal driving so wheels stay grounded while sprung chassis rolls/pitches/heaves inside rig
         const eAhead = elevAt(c.s + R.L * 0.5), eBehind = elevAt(c.s - R.L * 0.5);
         const bridgePitch = Math.atan2(eAhead - eBehind, Math.max(0.05, R.L * scale));
         const bankRoll = G.pitSide * bankAt(c.s);
+        const physRoll = c.roll || 0;
+        const physPitch = c.pitch || 0;
         const cz = c.z || 0;
-        let wheelLift = 0;
-        if (c.wheelGroundZ) {
-          let sumGz = 0, maxGz = -Infinity;
-          for (let wi = 0; wi < 4; wi++) {
-            const gz = Math.max(-0.04, Math.min(0.25, c.wheelGroundZ[wi] || 0));
-            sumGz += gz;
-            if (gz > maxGz) maxGz = gz;
-          }
-          wheelLift = sumGz < 0 ? sumGz * 0.25 : Math.max(sumGz * 0.25, maxGz * 0.45);
-        }
-        const zOff = (cz > 0.001 ? Math.max(wheelLift, cz + wheelLift * 0.35) : wheelLift) * scale;
+        const tumble = computeRigidTumbleBlend(physRoll, physPitch, cz);
+        const airLift = (tumble > 0 ? Math.max(0, cz) * tumble : 0) * scale;
+        const rigidRoll = physRoll * tumble;
+        const rigidPitch = physPitch * tumble;
 
-        entry.mesh.position.set(w.x, w.y + zOff, w.z);
-        entry.mesh.rotation.set(bankRoll - (c.roll || 0), -ang, bridgePitch + (c.pitch || 0));
+        entry.mesh.position.set(w.x, w.y + airLift, w.z);
+        entry.mesh.rotation.set(bankRoll - rigidRoll, -ang, bridgePitch + rigidPitch);
         entry.mesh.visible = !useDotAssist;
 
         if (entry.shadow) {
           entry.shadow.visible = !useDotAssist;
-          const airFade = cz > 0.02 ? Math.max(0.35, 1 - cz * 0.18) : 1;
-          const shScale = entry.shadowBaseScale * (cz > 0.02 ? Math.max(0.65, 1 - cz * 0.1) : 1);
-          entry.shadow.position.set(w.x + SUN.dx * zOff * 0.65, w.y + 0.001, w.z + SUN.dy * zOff * 0.65);
+          const airH = cz > 0.12 ? (cz - 0.12) : 0;
+          const airFade = airH > 0.02 ? Math.max(0.35, 1 - airH * 0.22) : 1;
+          const shScale = entry.shadowBaseScale * (airH > 0.02 ? Math.max(0.65, 1 - airH * 0.12) : 1);
+          // Anchor ground contact shadow flat on the road plane so chassis roll/dive reads clearly against it
+          entry.shadow.position.set(w.x + SUN.dx * airLift * 0.65, w.y + 0.001, w.z + SUN.dy * airLift * 0.65);
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
@@ -1186,7 +1185,12 @@ export function makeView(cv) {
           );
           _rigState.steer = c.in?.str || 0;
           _rigState.v = c.v || 0;
+          _rigState.roll = physRoll;
+          _rigState.pitch = physPitch;
+          _rigState.heave = cz;
           _rigState.comp = c.comp;
+          _rigState.wheelGroundZ = c.wheelGroundZ;
+          _rigState.wheelSurf = c.wheelSurf;
           _rigState.wheelLock = c.wheelLock;
           _rigState.wheelSpin = c.wheelSpin;
           _rigState.wheelOmega = c.wheelOmega;
@@ -1480,21 +1484,30 @@ export function makeView(cv) {
         }
         const sw = toWorldInto(_sqOut.x, _sqOut.y, _sqOut.s, _sqOut.d, _wOut);
         const eA = elevAt(_sqOut.s + R.L * 0.5), eB = elevAt(_sqOut.s - R.L * 0.5);
-        const scPitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale)) + (sc ? sc.pitch || 0 : 0);
-        const scRoll = G.pitSide * bankAt(_sqOut.s) - (sc ? sc.roll || 0 : 0);
-        const scZ = sc ? (sc.z || 0) * scale : 0;
-        scMesh.position.set(sw.x, sw.y + 0.007 + scZ, sw.z);
-        scMesh.rotation.set(scRoll, -_sqOut.a, scPitch);
+        const scBridgePitch = Math.atan2(eA - eB, Math.max(0.05, R.L * scale));
+        const scBankRoll = G.pitSide * bankAt(_sqOut.s);
+        const scPhysRoll = sc ? (sc.roll || 0) : 0;
+        const scPhysPitch = sc ? (sc.pitch || 0) : 0;
+        const scPhysZ = sc ? (sc.z || 0) : 0;
+        const scTumble = computeRigidTumbleBlend(scPhysRoll, scPhysPitch, scPhysZ);
+        const scAirLift = (scTumble > 0 ? Math.max(0, scPhysZ) * scTumble : 0) * scale;
+        scMesh.position.set(sw.x, sw.y + 0.007 + scAirLift, sw.z);
+        scMesh.rotation.set(scBankRoll - scPhysRoll * scTumble, -_sqOut.a, scBridgePitch + scPhysPitch * scTumble);
         scMesh.visible = !useDotAssist;
         if (scShadow) {
           scShadow.visible = !useDotAssist;
-          scShadow.position.set(sw.x + SUN.dx * scZ * 0.65, sw.y + 0.004, sw.z + SUN.dy * scZ * 0.65);
+          scShadow.position.set(sw.x + SUN.dx * scAirLift * 0.65, sw.y + 0.004, sw.z + SUN.dy * scAirLift * 0.65);
           scShadow.renderOrder = 17;
-          scShadow.rotation.set(G.pitSide * bankAt(_sqOut.s), -_sqOut.a, Math.atan2(eA - eB, Math.max(0.05, R.L * scale)));
+          scShadow.rotation.set(scBankRoll, -_sqOut.a, scBridgePitch);
         }
         if (scUpdateRig) {
           _scRigState.steer = sc ? (sc.in?.str || 0) : 0;
           _scRigState.v = sc ? (sc.v || 0) : 0;
+          _scRigState.roll = scPhysRoll;
+          _scRigState.pitch = scPhysPitch;
+          _scRigState.heave = scPhysZ;
+          _scRigState.wheelGroundZ = sc ? sc.wheelGroundZ : null;
+          _scRigState.wheelSurf = sc ? sc.wheelSurf : null;
           scUpdateRig(_scRigState, dt, scale, (R.L || 4.8) * 1.05);
         } else {
           const scSteer = sc ? -(sc.in?.str || 0) * 0.42 : 0;

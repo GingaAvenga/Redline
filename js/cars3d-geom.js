@@ -1598,3 +1598,184 @@ export function buildDebrisGeometry(kind = 'carbon') {
 export function getDebrisGeometry(kind = 'carbon') {
   return buildDebrisGeometry(kind);
 }
+
+/* ---------- Visual-Only Chassis Suspension Amplification & Kerb/Bump Dynamics ---------- */
+export const SUSPENSION_VIS = {
+  gp:      { rollMul: 1.9, pitchMul: 2.0, heaveMul: 1.8, pivotX: -0.04, pivotY: 0.032, maxRoll: 0.075, maxPitch: 0.032, minHeave: -0.009, maxHeave: 0.022, clearance: 0.018, halfBodyW: 0.36, halfBodyL: 0.48, kerbGain: 0.85, joltFreq: 21, joltZeta: 0.48 },
+  formula: { rollMul: 2.2, pitchMul: 2.2, heaveMul: 2.1, pivotX: -0.03, pivotY: 0.035, maxRoll: 0.090, maxPitch: 0.038, minHeave: -0.010, maxHeave: 0.025, clearance: 0.018, halfBodyW: 0.32, halfBodyL: 0.48, kerbGain: 0.95, joltFreq: 20, joltZeta: 0.47 },
+  indy:    { rollMul: 2.0, pitchMul: 2.1, heaveMul: 1.9, pivotX: -0.04, pivotY: 0.035, maxRoll: 0.082, maxPitch: 0.035, minHeave: -0.010, maxHeave: 0.024, clearance: 0.018, halfBodyW: 0.33, halfBodyL: 0.48, kerbGain: 0.90, joltFreq: 20, joltZeta: 0.48 },
+  proto:   { rollMul: 2.5, pitchMul: 2.6, heaveMul: 2.4, pivotX: -0.03, pivotY: 0.040, maxRoll: 0.100, maxPitch: 0.042, minHeave: -0.012, maxHeave: 0.028, clearance: 0.022, halfBodyW: 0.44, halfBodyL: 0.46, kerbGain: 1.05, joltFreq: 18, joltZeta: 0.46 },
+  hyper:   { rollMul: 2.7, pitchMul: 2.8, heaveMul: 2.6, pivotX: -0.03, pivotY: 0.042, maxRoll: 0.105, maxPitch: 0.045, minHeave: -0.012, maxHeave: 0.030, clearance: 0.022, halfBodyW: 0.44, halfBodyL: 0.46, kerbGain: 1.08, joltFreq: 18, joltZeta: 0.46 },
+  gt:      { rollMul: 3.2, pitchMul: 3.3, heaveMul: 3.0, pivotX:  0.00, pivotY: 0.052, maxRoll: 0.125, maxPitch: 0.052, minHeave: -0.014, maxHeave: 0.034, clearance: 0.024, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.25, joltFreq: 16, joltZeta: 0.44 },
+  stock:   { rollMul: 3.6, pitchMul: 3.6, heaveMul: 3.4, pivotX:  0.03, pivotY: 0.062, maxRoll: 0.145, maxPitch: 0.060, minHeave: -0.016, maxHeave: 0.038, clearance: 0.028, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.35, joltFreq: 14, joltZeta: 0.42 },
+  truck:   { rollMul: 3.8, pitchMul: 3.7, heaveMul: 3.5, pivotX:  0.04, pivotY: 0.072, maxRoll: 0.155, maxPitch: 0.064, minHeave: -0.018, maxHeave: 0.042, clearance: 0.032, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.40, joltFreq: 13, joltZeta: 0.42 },
+  kart:    { rollMul: 1.5, pitchMul: 1.5, heaveMul: 1.6, pivotX: -0.02, pivotY: 0.045, maxRoll: 0.070, maxPitch: 0.035, minHeave: -0.008, maxHeave: 0.024, clearance: 0.020, halfBodyW: 0.40, halfBodyL: 0.44, kerbGain: 0.90, joltFreq: 24, joltZeta: 0.50 },
+};
+
+// Smooth 0..1 blend: 0 during normal suspension driving (wheels planted), 1 during flips/airborne launches.
+export function computeRigidTumbleBlend(roll = 0, pitch = 0, z = 0) {
+  const rT = (Math.abs(roll) - 0.20) / 0.16;
+  const pT = (Math.abs(pitch) - 0.16) / 0.14;
+  const zT = (z - 0.12) / 0.20;
+  const t = Math.max(rT, pT, zT);
+  return t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t));
+}
+
+export function computeWheelVisualY(wa, i, state, scale = 1) {
+  const gz = state?.wheelGroundZ && Number.isFinite(state.wheelGroundZ[i]) ? state.wheelGroundZ[i] : 0;
+  const dy = gz * scale;
+  return Math.max(-wa.r * 0.10, Math.min(wa.r * 0.36, dy));
+}
+
+function _isRoughSurface(s) {
+  return s === 'grass' || s === 'dirt' || s === 'gravel';
+}
+
+export function createChassisRig(kind, L, W) {
+  const cfg = SUSPENSION_VIS[kind] || SUSPENSION_VIS.gt;
+  const px = L * cfg.pivotX;
+  const py = L * cfg.pivotY;
+
+  const chassisPivot = new THREE.Group();
+  chassisPivot.name = 'chassisPivot';
+  chassisPivot.position.set(px, py, 0);
+  chassisPivot.rotation.order = 'YXZ';
+
+  const chassisGroup = new THREE.Group();
+  chassisGroup.name = 'chassisGroup';
+  chassisGroup.position.set(-px, -py, 0);
+  chassisPivot.add(chassisGroup);
+
+  const prevGroundZ = [0, 0, 0, 0];
+  const prevSurf = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+  let seeded = false;
+  let joltHeave = 0, vHeave = 0;
+  let joltRoll = 0, vRoll = 0;
+  let joltPitch = 0, vPitch = 0;
+  let bumpPhase = 0;
+  let curRoll = 0, curPitch = 0, curHeave = 0;
+
+  function update(state, dt = 0.016, scale = 1) {
+    const physRoll = state?.roll || 0;
+    const physPitch = state?.pitch || 0;
+    const physHeave = state?.heave || 0;
+    const tumble = computeRigidTumbleBlend(physRoll, physPitch, physHeave);
+    const sprungW = 1 - tumble;
+    const dtC = Math.min(0.05, Math.max(0.001, dt || 0.016));
+    const vAbs = Math.abs(state?.v || 0);
+    const wgz = state?.wheelGroundZ;
+    const wsf = state?.wheelSurf;
+
+    // 1. Detect single-wheel kerb hits & grass/off-track transitions -> corner jolt impulses
+    if (wgz || wsf) {
+      if (!seeded) {
+        for (let i = 0; i < 4; i++) {
+          prevGroundZ[i] = wgz ? (wgz[i] || 0) : 0;
+          prevSurf[i] = wsf ? (wsf[i] || 'asphalt') : 'asphalt';
+        }
+        seeded = true;
+      } else {
+        const spdF = Math.max(0.15, Math.min(1.35, vAbs / 28));
+        bumpPhase = (bumpPhase + vAbs * dtC * 2.4) % (Math.PI * 200);
+        for (let i = 0; i < 4; i++) {
+          const gz = wgz ? (wgz[i] || 0) : 0;
+          const surf = wsf ? (wsf[i] || 'asphalt') : 'asphalt';
+          const dGz = gz - prevGroundZ[i];
+          const wasSurf = prevSurf[i];
+          const frontSign = i < 2 ? 1 : -1;
+          const sideSign = (i % 2 === 0) ? 1 : -1;
+
+          // Kerb climb / sawtooth rib strike
+          const hitKerb = (surf === 'kerb' && wasSurf !== 'kerb');
+          if (dGz > 0.004 || hitKerb) {
+            const stepH = Math.min(0.06, Math.max(dGz, hitKerb ? 0.026 : 0));
+            const imp = stepH * spdF * cfg.kerbGain;
+            vHeave += imp * 1.1;
+            vRoll += sideSign * imp * 26;
+            vPitch += frontSign * imp * 10;
+          } else if (dGz < -0.006) {
+            const dropH = Math.min(0.05, -dGz);
+            const imp = dropH * spdF * cfg.kerbGain * 0.55;
+            vHeave -= imp * 0.9;
+            vRoll -= sideSign * imp * 18;
+            vPitch -= frontSign * imp * 7;
+          }
+
+          // Grass / dirt / gravel edge transition jolt
+          const isRough = _isRoughSurface(surf);
+          const wasRough = _isRoughSurface(wasSurf);
+          if (isRough !== wasRough && vAbs > 3) {
+            const edgeSign = isRough ? -1 : 1;
+            const imp = 0.028 * spdF * cfg.kerbGain;
+            vHeave += edgeSign * imp * 0.85;
+            vRoll += edgeSign * sideSign * imp * 22;
+            vPitch += edgeSign * frontSign * imp * 9;
+          }
+
+          // Continuous kerb rumble & rough-surface chatter
+          if (vAbs > 4 && (surf === 'kerb' || isRough)) {
+            const amp = (surf === 'kerb' ? 0.012 : 0.009) * spdF * cfg.kerbGain;
+            const wave = Math.sin(bumpPhase * (surf === 'kerb' ? 1.8 : 1.1) + i * 2.17)
+              + 0.45 * Math.sin(bumpPhase * 3.1 + i * 4.3);
+            vHeave += wave * amp * 1.4 * dtC * 60;
+            vRoll += sideSign * wave * amp * 16 * dtC * 60;
+            vPitch += frontSign * wave * amp * 6 * dtC * 60;
+          }
+
+          prevGroundZ[i] = gz;
+          prevSurf[i] = surf;
+        }
+      }
+    }
+
+    // 2. Integrate damped 3-DOF visual jolt oscillator (2 substeps for frame-rate stability)
+    const wN = cfg.joltFreq;
+    const wN2 = wN * wN;
+    const damp = 2 * cfg.joltZeta * wN;
+    const hSub = dtC * 0.5;
+    for (let s = 0; s < 2; s++) {
+      vHeave += (-wN2 * joltHeave - damp * vHeave) * hSub;
+      joltHeave += vHeave * hSub;
+      vRoll += (-wN2 * joltRoll - damp * vRoll) * hSub;
+      joltRoll += vRoll * hSub;
+      vPitch += (-wN2 * joltPitch - damp * vPitch) * hSub;
+      joltPitch += vPitch * hSub;
+    }
+    // Safety clamps on oscillator state
+    joltHeave = Math.max(-0.02, Math.min(0.025, joltHeave));
+    joltRoll = Math.max(-cfg.maxRoll * 0.65, Math.min(cfg.maxRoll * 0.65, joltRoll));
+    joltPitch = Math.max(-cfg.maxPitch * 0.65, Math.min(cfg.maxPitch * 0.65, joltPitch));
+
+    // 3. Combine amplified physics + visual jolt and clamp to prevent ground/tire clipping
+    const rawRoll = (physRoll * cfg.rollMul + joltRoll) * sprungW;
+    const rawPitch = (physPitch * cfg.pitchMul + joltPitch) * sprungW;
+    curRoll = Math.max(-cfg.maxRoll, Math.min(cfg.maxRoll, rawRoll));
+    curPitch = Math.max(-cfg.maxPitch, Math.min(cfg.maxPitch, rawPitch));
+
+    const dropRoll = (W * cfg.halfBodyW) * Math.abs(Math.sin(curRoll));
+    const dropPitch = (L * cfg.halfBodyL) * Math.abs(Math.sin(curPitch));
+    const minSafeHeave = -(L * (cfg.clearance - 0.003) - dropRoll - dropPitch);
+    const rawHeave = ((physHeave * scale) * cfg.heaveMul + joltHeave * L) * sprungW;
+    const loHeave = Math.max(L * cfg.minHeave, minSafeHeave);
+    curHeave = Math.max(loHeave, Math.min(L * cfg.maxHeave, rawHeave));
+
+    chassisPivot.position.set(px, py + curHeave, 0);
+    chassisPivot.rotation.set(-curRoll, 0, curPitch);
+    return { roll: curRoll, pitch: curPitch, heave: curHeave, tumble };
+  }
+
+  function transformPoint(pt, out) {
+    const dx = pt.x - px;
+    const dy = pt.y - py;
+    const dz = pt.z;
+    const cosZ = Math.cos(curPitch), sinZ = Math.sin(curPitch);
+    const x1 = dx * cosZ - dy * sinZ;
+    const y1 = dx * sinZ + dy * cosZ;
+    const cosX = Math.cos(-curRoll), sinX = Math.sin(-curRoll);
+    const y2 = y1 * cosX - dz * sinX;
+    const z2 = y1 * sinX + dz * cosX;
+    return out.set(x1 + px, y2 + py + curHeave, z2);
+  }
+
+  return { cfg, chassisPivot, chassisGroup, update, transformPoint };
+}
