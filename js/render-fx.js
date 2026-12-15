@@ -404,29 +404,29 @@ export function createFxSystem(scene, view) {
       float under = clamp(-wN.y * 0.8 + 0.3, 0.0, 1.0);
       vec3 col;
       if (isFire) {
-        // Smooth multi-stage fire: white-yellow core -> golden orange -> crimson -> rising dark smoke
-        float heat = clamp((1.0 - age) * 0.78 + (1.0 - sqrt(r2)) * 0.42 + (n2v - 0.5) * 0.52, 0.0, 1.0);
-        vec3 cSmoke = vec3(0.07, 0.065, 0.065) * (0.6 + lit);
-        vec3 cRed = vec3(0.76, 0.14, 0.03);
-        vec3 cOrange = vec3(1.0, 0.46, 0.07);
-        vec3 cYellow = vec3(1.0, 0.78, 0.22);
-        vec3 cCore = vec3(1.0, 0.95, 0.72);
-        col = mix(cSmoke, cRed, smoothstep(0.16, 0.36, heat));
-        col = mix(col, cOrange, smoothstep(0.36, 0.58, heat));
-        col = mix(col, cYellow, smoothstep(0.58, 0.78, heat));
-        col = mix(col, cCore, smoothstep(0.78, 0.96, heat));
-        col *= 0.94 + 0.12 * sin(uTime * 28.0 + seed * 40.0 + q.y * 8.0);
-        col = mix(col, cSmoke, smoothstep(0.72, 0.92, age));
+        // Tapered flame tongues: tight bright yellow-orange core -> deep orange/red -> dark charcoal smoke
+        float radial = sqrt(r2);
+        float coreBias = smoothstep(0.68, 0.0, radial) * smoothstep(0.55, -0.35, q.y);
+        float heat = clamp((1.0 - age) * 0.56 + coreBias * 0.46 + (n2v - 0.5) * 0.42, 0.0, 1.0);
+        vec3 cSmoke = vec3(0.09, 0.085, 0.085) * (0.55 + lit * 0.65);
+        vec3 cRed = vec3(0.58, 0.07, 0.015);
+        vec3 cOrange = vec3(0.96, 0.30, 0.03);
+        vec3 cCore = vec3(1.0, 0.68, 0.16);
+        col = mix(cSmoke, cRed, smoothstep(0.18, 0.38, heat));
+        col = mix(col, cOrange, smoothstep(0.38, 0.64, heat));
+        col = mix(col, cCore, smoothstep(0.68, 0.94, heat));
+        col *= 0.90 + 0.12 * sin(uTime * 22.0 + seed * 40.0 + q.y * 6.0);
+        col = mix(col, cSmoke, smoothstep(0.62, 0.90, age));
       } else if (isWreck) {
-        col = (base * 3.0 + 0.02) * lit;
-        col += vec3(1.0, 0.42, 0.10) * fireL * under * (1.1 + 0.6 * n);
+        col = (base * 1.35 + 0.015) * lit;
+        col += vec3(0.95, 0.34, 0.06) * fireL * under * (0.55 + 0.35 * n);
       } else {
         float rim = pow(clamp(1.0 - zz, 0.0, 1.0), 2.0) * sun * 0.16;
         col = base * (lit + rim) * (isDust ? 1.08 : 1.05);
       }
-      // Low per-puff alpha so much larger overlapping clouds stay airy and translucent
-      float maxA = isFire ? 0.84 : isWreck ? 0.22 : isDust ? 0.16 : 0.15;
-      float outA = clamp(a * (isFire ? 1.1 : 0.28) + microDither, 0.0, maxA);
+      // Low per-puff alpha: wreck smoke stays lighter than tire smoke; fire stays translucent instead of blowing out
+      float maxA = isFire ? 0.62 : isWreck ? 0.12 : isDust ? 0.16 : 0.15;
+      float outA = clamp(a * (isFire ? 0.78 : isWreck ? 0.22 : 0.28) + microDither, 0.0, maxA);
       gl_FragColor = vec4(col, outA);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -475,13 +475,13 @@ export function createFxSystem(scene, view) {
   }));
   // Flickering warm point lights around burning wrecks (always in the scene so lit materials never recompile)
   const fireLights = [0, 1].map(() => {
-    const l = new THREE.PointLight(0xff7a22, 0, 10, 2);
+    const l = new THREE.PointLight(0xff5a14, 0, 10, 2);
     fxGroup.add(l);
     return l;
   });
-  const VOL_LIFE_MUL = [11.5, 14.0, 1.0, 8.5];
-  const VOL_DEF_HEAT = [0.68, 1.15, 1.50, 0.11];
-  const VOL_R_CAP = [14.5, 16.5, 1.5, 12.5];
+  const VOL_LIFE_MUL = [11.5, 6.5, 1.0, 8.5];
+  const VOL_DEF_HEAT = [0.68, 1.25, 1.85, 0.11];
+  const VOL_R_CAP = [14.5, 6.5, 1.15, 12.5];
   const sparkPool = makeInstPool(sparkGeo, sparkMat, MAX_PARTS, { hasAlpha: true, hasColor: true });
   const sparkGlowPool = sparkGlowMat ? makeInstPool(glowGeo, sparkGlowMat, MAX_PARTS, { hasAlpha: true, hasColor: true }) : null;
   const ringPool = makeInstPool(ringGeo, ringMat, MAX_RINGS, { hasAlpha: true, hasColor: true });
@@ -889,7 +889,6 @@ export function createFxSystem(scene, view) {
       rec.t = 0;
       rec.dur = 0.12 + 0.06 * Math.min(1, intensity);
     }
-    emit(wx, wy, s, 0, 0, Math.max(0.3, intensity) * (view.getCarW ? view.getCarW() : 1.2) * 0.6, 0xfff0c0, 0.12, 'fire');
   }
 
   function emitContactSparks(wx, wy, s, nx, ny, rvx, rvy, count, spMin, spSpan, rMeters, col, life) {
@@ -977,11 +976,11 @@ export function createFxSystem(scene, view) {
         }
         emitImpactCloud(q.x, q.y, e.s, e.imp || 0.7, 0xbcb6aa, carW, (e.imp || 0) > 0.55);
         if (e.fire > 0.4) {
-          addMark({ kind: 'scorch', s: e.s, d: e.d, r: R.L * 0.9 });
-          for (let i = 0; i < 8; i++) {
-            emit(q.x + (Math.random() - 0.5) * u * 0.4, q.y + (Math.random() - 0.5) * u * 0.4, e.s,
-              (Math.random() - 0.5) * u * 1.8, (Math.random() - 0.5) * u * 1.8,
-              carW * (0.4 + Math.random() * 0.35), i < 3 ? 0xfff3a1 : 0xff6a1a, 0.42, 'fire');
+          addMark({ kind: 'scorch', s: e.s, d: e.d, r: R.L * 0.7 });
+          for (let i = 0; i < 5; i++) {
+            emit(q.x + (Math.random() - 0.5) * carW * 0.45, q.y + (Math.random() - 0.5) * carW * 0.45, e.s,
+              (Math.random() - 0.5) * carW * 0.6, (Math.random() - 0.5) * carW * 0.6,
+              carW * (0.14 + Math.random() * 0.12), i < 2 ? 0xffa030 : 0xe0400c, 0.30, 'fire', 0, { heat: 1.85, mass: 1.1, lifeSec: 0.30 });
           }
         }
         addImpactShake(q.x, q.y, Math.min(1.3, 0.3 + impW * 1.1), !!e.c.me);
@@ -1366,10 +1365,10 @@ export function createFxSystem(scene, view) {
         volFirePos[nFire].set(fw.x, fw.y + carLW * 0.2, fw.z, Math.min(1, c.fire * 2.2));
         if (nFire < 2) {
           const fl = fireLights[nFire];
-          const flick = 0.75 + 0.25 * Math.sin(volTime * 23 + nFire * 1.7) + 0.15 * Math.sin(volTime * 57 + c.id);
-          fl.position.set(fw.x, fw.y + carLW * 0.35, fw.z);
-          fl.intensity = 1.8 * carLW * carLW * Math.max(0.3, Math.min(1.4, c.fire * 3)) * flick;
-          fl.distance = carLW * 7;
+          const flick = 0.78 + 0.20 * Math.sin(volTime * 21 + nFire * 1.7) + 0.12 * Math.sin(volTime * 49 + c.id);
+          fl.position.set(fw.x, fw.y + carLW * 0.32, fw.z);
+          fl.intensity = 0.65 * carLW * carLW * Math.max(0.2, Math.min(1.1, c.fire * 1.8)) * flick;
+          fl.distance = carLW * 4.5;
         }
         nFire++;
       }
@@ -1456,27 +1455,31 @@ export function createFxSystem(scene, view) {
         const cx1 = px * curlK + volTime * 0.45, cz1 = pz * curlK - volTime * 0.32;
         const cx2 = px * curlK * 2.1 - volTime * 0.72, cz2 = pz * curlK * 1.9 + volTime * 0.51;
         const spreadAng = vpSeed[i] * 2.13;
-        const spreadSpd = k === 2 ? 0 : (0.45 + 0.85 * ageNorm) * scale;
-        const turbX = (-Math.sin(cx1) * Math.sin(cz1) - 0.5 * 1.9 * Math.sin(cx2) * Math.sin(cz2)) * curlAmp * ageTur + Math.cos(spreadAng) * spreadSpd;
-        const turbZ = (-Math.cos(cx1) * Math.cos(cz1) - 0.5 * 2.1 * Math.cos(cx2) * Math.cos(cz2)) * curlAmp * ageTur + Math.sin(spreadAng) * spreadSpd;
-        const turbY = k === 2 ? 0 : Math.sin(cx1 * 1.3 + cz2) * curlAmp * 0.30 * ageTur;
-        const airX = windWx + turbX;
-        const airZ = windWz + turbZ;
+        const spreadSpd = k === 2 ? 0 : k === 1 ? (0.18 + 0.32 * ageNorm) * scale : (0.45 + 0.85 * ageNorm) * scale;
+        const turbScale = k === 2 ? 0.32 : k === 1 ? 0.55 : 1.0;
+        const windScale = k === 2 ? 0.20 : k === 1 ? 0.55 : 1.0;
+        const turbX = ((-Math.sin(cx1) * Math.sin(cz1) - 0.5 * 1.9 * Math.sin(cx2) * Math.sin(cz2)) * curlAmp * ageTur) * turbScale + Math.cos(spreadAng) * spreadSpd;
+        const turbZ = ((-Math.cos(cx1) * Math.cos(cz1) - 0.5 * 2.1 * Math.cos(cx2) * Math.cos(cz2)) * curlAmp * ageTur) * turbScale + Math.sin(spreadAng) * spreadSpd;
+        const turbY = k === 2 ? Math.sin(cx1 * 1.8 + cz2) * curlAmp * 0.14 : Math.sin(cx1 * 1.3 + cz2) * curlAmp * (k === 1 ? 0.22 : 0.30) * ageTur;
+        const airX = windWx * windScale + turbX;
+        const airZ = windWz * windScale + turbZ;
 
-        // Exponential aerodynamic drag pulling puff velocity toward ambient air (high at spawn, decays with age)
-        const dragK = k === 2 ? 3.5 : k === 3 ? (2.8 + 5.5 * Math.exp(-3.0 * ageSec)) : (2.2 + 5.0 * Math.exp(-3.0 * ageSec));
+        // Exponential aerodynamic drag pulling puff velocity toward ambient air (high drag anchors fire & wreck smoke)
+        const dragK = k === 2 ? 6.5 : k === 1 ? (4.2 + 5.0 * Math.exp(-3.5 * ageSec)) : k === 3 ? (2.8 + 5.5 * Math.exp(-3.0 * ageSec)) : (2.2 + 5.0 * Math.exp(-3.0 * ageSec));
         const dragBlend = 1 - Math.exp(-dragK * dt);
         vx += (airX - vx) * dragBlend;
         vz += (airZ - vz) * dragBlend;
 
-        // Thermal buoyancy + gentle vertical billow: clouds rise and roll as they widen (zero-heat soil mist stays low)
+        // Thermal buoyancy + gentle vertical billow: flames & oily smoke rise briskly; zero-heat soil mist stays low
         const dustLift = (k === 3 && vpHeat[i] > 0.01) ? 0.22 * scale * Math.exp(-ageNorm * 1.1) : 0;
-        const targetVy = vpHeat[i] * 2.05 * scale * Math.exp(-ageNorm * 0.95) + dustLift + turbY;
-        vy += (targetVy - vy) * (1 - Math.exp(-2.6 * dt));
+        const heatGain = k === 2 ? 2.55 : k === 1 ? 2.25 : 2.05;
+        const heatDecay = k === 2 ? 0.55 : k === 1 ? 0.75 : 0.95;
+        const targetVy = vpHeat[i] * heatGain * scale * Math.exp(-ageNorm * heatDecay) + dustLift + turbY;
+        vy += (targetVy - vy) * (1 - Math.exp(-(k === 2 ? 4.8 : 2.6) * dt));
 
-        // Car aerodynamic wake interaction: bow wave, slipstream suction, and counter-rotating trailing vortices
+        // Car aerodynamic wake interaction: zero forward wake suction on fire (k=2) and wreck smoke (k=1)
         let wakeShear = 0;
-        if (k !== 2 && wakeCount > 0) {
+        if (k !== 1 && k !== 2 && wakeCount > 0) {
           for (let wi = 0; wi < wakeCount; wi++) {
             const wc = wakeCars[wi];
             const dx = px - wc.x, dz = pz - wc.z;
@@ -1540,7 +1543,7 @@ export function createFxSystem(scene, view) {
         // Aggressive air-entrainment billowing (tight core -> 12x-16x broad cloud) & slow wind dilution
         const relSpd = Math.hypot(vx - airX, vz - airZ) / Math.max(1e-4, scale);
         if (k === 2) {
-          r = r0 * (ageNorm < 0.38 ? 0.75 + ageNorm * 0.9 : 1.1 - (ageNorm - 0.38) * 0.75);
+          r = r0 * (ageNorm < 0.28 ? 0.85 + ageNorm * 0.65 : Math.max(0.25, 1.03 - (ageNorm - 0.28) * 0.95));
         } else {
           const entrain = (1.35 + 0.34 * Math.min(20, relSpd) + 0.20 * windMps + wakeShear / Math.max(1e-4, scale) * 0.14);
           const rCap = vpRCap[i];

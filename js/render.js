@@ -1440,16 +1440,49 @@ export function makeView(cv) {
         const prevC = entry.prevCarXY;
         const c0x = prevC ? prevC.x : wq.x, c0y = prevC ? prevC.y : wq.y;
         if (c.fire > 0) {
-          const cvx = (c.vx || 0) * 0.14, cvy = (c.vy || 0) * 0.14;
-          const rSm = carW * (0.16 + c.fire * 0.18);
-          const lifeSm = 10.0 + Math.min(4.0, c.fire * 3.5);
-          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.24, rSm * 1.4), cvx, cvy, rSm, 0x20232a, lifeSm, 'wreck', Math.min(1, c.fire * 2.2), { heat: 1.20, mass: 1.15, lifeSec: lifeSm });
-          if (c.fire > 0.25 && chance(45)) fxSys.emit(wq.x, wq.y, c.s, (c.vx || 0) * 0.08, (c.vy || 0) * 0.08, carW * (0.18 + c.fire * 0.24), Math.random() < 0.5 ? 0xff6a1a : 0xffd23f, 0.28, 'fire', 0, { heat: 1.5, mass: 1.2 });
+          const engSign = (R.carKind === 'stock' || R.carKind === 'truck' || R.carKind === 'gt') ? 0.22 : -0.22;
+          const engOff = (R.L || 4.8) * engSign;
+          const fx0 = wq.x + Math.cos(ang) * engOff, fy0 = wq.y + Math.sin(ang) * engOff;
+          const prevEng = entry.prevEngXY;
+          const e0x = prevEng ? prevEng.x : fx0, e0y = prevEng ? prevEng.y : fy0;
+          const spd = Math.hypot(c.vx || 0, c.vy || 0);
+          const trailDirX = spd > 0.5 ? -(c.vx || 0) / spd : 0;
+          const trailDirY = spd > 0.5 ? -(c.vy || 0) / spd : 0;
+          const smTrail = spd > 0.5 ? Math.min(spd * 0.14, 3.2) : 0;
+          const flTrail = spd > 0.5 ? Math.min(spd * 0.18, 4.2) : 0;
+          const rSm = carW * (0.09 + c.fire * 0.08);
+          const lifeSm = 4.2 + Math.min(2.2, c.fire * 2.2);
+          if (chance(22)) {
+            fxSys.emitTrail(e0x, e0y, fx0, fy0, c.s, Math.max(0.26, rSm * 1.8),
+              trailDirX * smTrail + (Math.random() - 0.5) * 0.35,
+              trailDirY * smTrail + (Math.random() - 0.5) * 0.35,
+              rSm, 0x1e2024, lifeSm, 'wreck', Math.min(0.85, c.fire * 1.4), { heat: 1.35, mass: 0.85, lifeSec: lifeSm });
+          }
+          if (c.fire > 0.15 && chance(38)) {
+            const jx = (Math.random() - 0.5) * carW * 0.18;
+            const jy = (Math.random() - 0.5) * carW * 0.18;
+            fxSys.emit(fx0 + jx, fy0 + jy, c.s,
+              trailDirX * flTrail + (Math.random() - 0.5) * 0.25,
+              trailDirY * flTrail + (Math.random() - 0.5) * 0.25,
+              carW * (0.10 + c.fire * 0.11), Math.random() < 0.5 ? 0xf54e0a : 0xffaa28,
+              0.24 + Math.random() * 0.12, 'fire', 0, { heat: 1.85, mass: 1.1, lifeSec: 0.24 + Math.random() * 0.12 });
+          }
+          if (!prevEng) entry.prevEngXY = { x: fx0, y: fy0 };
+          else { prevEng.x = fx0; prevEng.y = fy0; }
+        } else if (c.out && c.why === 'Mechanical' && c.v > 1.5 && c.rec !== 'done') {
+          const engSign = (R.carKind === 'stock' || R.carKind === 'truck' || R.carKind === 'gt') ? 0.22 : -0.22;
+          const fx0 = wq.x + Math.cos(ang) * (R.L || 4.8) * engSign, fy0 = wq.y + Math.sin(ang) * (R.L || 4.8) * engSign;
+          const spd = Math.hypot(c.vx || 0, c.vy || 0);
+          const trailX = spd > 0.5 ? -(c.vx || 0) / spd * Math.min(spd * 0.10, 2.2) : 0;
+          const trailY = spd > 0.5 ? -(c.vy || 0) / spd * Math.min(spd * 0.10, 2.2) : 0;
+          if (chance(14)) {
+            fxSys.emit(fx0, fy0, c.s, trailX, trailY, carW * 0.08, 0x6a7078, 3.0, 'wreck', 0, { heat: 0.90, mass: 0.55, lifeSec: 3.0 });
+          }
         } else if (!c.out && c.pitT <= 0 && (c.damage || 0) > 0.65 && c.v > 4) {
           // Heavily damaged engine/radiator smoke trail
-          const cvx = (c.vx || 0) * 0.12, cvy = (c.vy || 0) * 0.12;
-          const rEng = carW * 0.12;
-          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.0), cvx, cvy, rEng, 0x454a54, 10.5, 'wreck', 0, { heat: 0.95, mass: 0.72, lifeSec: 10.5 });
+          const cvx = -(c.vx || 0) * 0.08, cvy = -(c.vy || 0) * 0.08;
+          const rEng = carW * 0.09;
+          fxSys.emitTrail(c0x, c0y, wq.x, wq.y, c.s, Math.max(0.28, rEng * 2.2), cvx, cvy, rEng, 0x454a54, 4.5, 'wreck', 0, { heat: 0.95, mass: 0.62, lifeSec: 4.5 });
         }
         if (!prevC) entry.prevCarXY = { x: wq.x, y: wq.y };
         else { prevC.x = wq.x; prevC.y = wq.y; }

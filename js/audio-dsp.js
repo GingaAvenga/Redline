@@ -342,3 +342,44 @@ export function computeGearboxWhine(dtState, speedMps) {
   const filterQ = 2.6 + load * 2.4 - coast * 0.6;
   return { freqHz: baseHz, overtoneHz: baseHz * 2.0, gain, overtoneGain, filterHz, filterQ, coast };
 }
+
+export function createCrackleBuffer(ctx, seconds = 2.0) {
+  const sr = ctx.sampleRate;
+  const len = Math.max(1, Math.floor(sr * seconds));
+  const buf = ctx.createBuffer(1, len, sr);
+  const data = buf.getChannelData(0);
+  let seed = 135792468;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  // Sparse soft micro-pops (~18/sec) with quick exponential decay instead of continuous static
+  const pops = Math.max(8, Math.round(seconds * 18));
+  for (let p = 0; p < pops; p++) {
+    const start = Math.floor(rnd() * (len - 1));
+    const amp = 0.22 + rnd() * 0.55;
+    const decaySamples = Math.max(12, Math.floor(sr * (0.002 + rnd() * 0.005)));
+    const sign = rnd() < 0.5 ? -1 : 1;
+    for (let k = 0; k < decaySamples && start + k < len; k++) {
+      const env = Math.exp((-k / decaySamples) * 4.5);
+      data[start + k] = clamp(data[start + k] + sign * amp * env * (rnd() * 1.4 - 0.3), -1, 1);
+    }
+  }
+  return buf;
+}
+
+export function computeFireMix(fireIntensity, distMeters, speedDuck = 1) {
+  const f = clamp(Number.isFinite(fireIntensity) ? fireIntensity : 0, 0, 1.2);
+  const d = Math.max(0, Number.isFinite(distMeters) ? distMeters : 1e6);
+  const duck = clamp(Number.isFinite(speedDuck) ? speedDuck : 1, 0, 1);
+  if (f <= 0.01 || d >= 140 || duck <= 0) {
+    return { active: false, distAtten: 0, rumbleGain: 0, crackleGain: 0, rumbleHz: 115, crackleHz: 2200 };
+  }
+  const distAtten = clamp(1 / (1 + Math.pow(Math.max(0, d - 5) / 18, 1.5)), 0, 1) * clamp((140 - d) / 25, 0, 1);
+  const fNorm = clamp(f, 0, 1);
+  const rumbleGain = clamp(0.11 * Math.pow(fNorm, 0.85) * distAtten * duck, 0, 0.14);
+  const crackleGain = fNorm > 0.05 ? clamp(0.055 * Math.pow(fNorm, 1.1) * distAtten * duck, 0, 0.07) : 0;
+  const rumbleHz = 115 + fNorm * 95;
+  const crackleHz = 2200 + fNorm * 1200;
+  return { active: rumbleGain > 0.0004 || crackleGain > 0.0004, distAtten, rumbleGain, crackleGain, rumbleHz, crackleHz };
+}

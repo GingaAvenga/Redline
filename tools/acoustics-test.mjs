@@ -12,7 +12,7 @@ import {
   computeVirtualMic,
   solveCarAcoustics,
 } from '../js/acoustics.js';
-import { computeBankMix, createAudioEngine } from '../js/audio.js';
+import { computeBankMix, computeFireMix, createAudioEngine } from '../js/audio.js';
 import { createSoftLimiterCurve, createCrunchCurve, computeTireMix, computeGearboxWhine } from '../js/audio-dsp.js';
 import { createEventSfx, classifyImpact } from '../js/audio-sfx.js';
 import { resolveCarWallCollision } from '../js/collisions.js';
@@ -519,6 +519,25 @@ for (const tier of TIERS) {
   assert.equal(wRes.bKind, 'tire', 'road course outer barrier is tire');
   assert.ok(wRes.relVn > 5, `wall relVn (${wRes.relVn}) must be positive normal speed`);
   assert.ok(Number.isFinite(wRes.relVt), 'wall relVt must be finite');
+}
+
+// Fire audio mix: distance attenuation, intensity scaling, and silent shutoff
+{
+  const off = computeFireMix(0, 10, 1);
+  assert.equal(off.active, false, 'zero fire intensity must be inactive');
+  assert.equal(off.rumbleGain, 0);
+  assert.equal(off.crackleGain, 0);
+
+  const far = computeFireMix(0.9, 150, 1);
+  assert.equal(far.active, false, 'fire beyond 140m must be silent');
+  assert.equal(far.distAtten, 0);
+
+  const near = computeFireMix(0.85, 8, 1);
+  const mid = computeFireMix(0.85, 45, 1);
+  const low = computeFireMix(0.25, 8, 1);
+  assert.ok(near.active && mid.active, 'near and mid fires must be active');
+  assert.ok(near.rumbleGain > mid.rumbleGain && near.crackleGain > mid.crackleGain, 'fire audio must attenuate with distance');
+  assert.ok(near.rumbleGain > low.rumbleGain && near.rumbleHz > low.rumbleHz, 'higher fire intensity must raise rumble gain and cutoff');
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);

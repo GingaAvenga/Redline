@@ -1,9 +1,9 @@
 // Web Audio 3D spatial acoustic engine: engine voices, baked WAV banks, Doppler delay, reflections, and reverb.
 import { ENGINE_PROFILES, SPEED_OF_SOUND, createDrivetrain, stepDrivetrain, buildAcousticWorld, computeVirtualMic, solveCarAcoustics } from './acoustics.js';
-import { clamp, safeSet, WORKLET_CODE, createNoiseBuffer, createVenueIR, computeBankMix, setPannerPos, createSoftLimiterCurve, computeTireMix, computeGearboxWhine } from './audio-dsp.js';
+import { clamp, safeSet, WORKLET_CODE, createNoiseBuffer, createCrackleBuffer, createVenueIR, computeBankMix, setPannerPos, createSoftLimiterCurve, computeTireMix, computeGearboxWhine, computeFireMix } from './audio-dsp.js';
 import { createEventSfx } from './audio-sfx.js';
 
-export { computeBankMix };
+export { computeBankMix, computeFireMix };
 
 export function createAudioEngine() {
   let ctx = null;
@@ -17,6 +17,7 @@ export function createAudioEngine() {
   let reverbBus = null;
   let ambientBus = null;
   let noiseBuf = null;
+  let crackleBuf = null;
   let revBuses = null;
   let ambBed = null;
   let workletReady = false;
@@ -38,6 +39,7 @@ export function createAudioEngine() {
 
   const voices = new Map();
   const truckVoices = new Map();
+  const fireVoices = new Map();
   const customBanks = new Map();
   let lastDebug = {
     enabled: false,
@@ -215,6 +217,7 @@ export function createAudioEngine() {
       masterGain.connect(ctx.destination);
 
       noiseBuf = createNoiseBuffer(ctx, 2.0);
+      crackleBuf = createCrackleBuffer(ctx, 2.0);
       revBuses = {
         open: { conv: ctx.createConvolver(), gain: ctx.createGain() },
         forest: { conv: ctx.createConvolver(), gain: ctx.createGain() },
@@ -717,6 +720,63 @@ export function createAudioEngine() {
     } catch { }
   }
 
+  function createFireVoice(car) {
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.rolloffFactor = 0;
+    panner.connect(ambientBus);
+
+    const rumbleSrc = ctx.createBufferSource();
+    rumbleSrc.buffer = noiseBuf;
+    rumbleSrc.loop = true;
+    const rumbleLp = ctx.createBiquadFilter();
+    rumbleLp.type = 'lowpass';
+    rumbleLp.frequency.value = 140;
+    rumbleLp.Q.value = 0.85;
+    const rumbleGain = ctx.createGain();
+    rumbleGain.gain.value = 0;
+    rumbleSrc.connect(rumbleLp);
+    rumbleLp.connect(rumbleGain);
+    rumbleGain.connect(panner);
+    rumbleSrc.start(0, Math.random() * 1.4);
+
+    const crackleSrc = ctx.createBufferSource();
+    crackleSrc.buffer = crackleBuf || noiseBuf;
+    crackleSrc.loop = true;
+    const crackleBp = ctx.createBiquadFilter();
+    crackleBp.type = 'bandpass';
+    crackleBp.frequency.value = 2600;
+    crackleBp.Q.value = 1.8;
+    const crackleGain = ctx.createGain();
+    crackleGain.gain.value = 0;
+    crackleSrc.connect(crackleBp);
+    crackleBp.connect(crackleGain);
+    crackleGain.connect(panner);
+    crackleSrc.start(0, Math.random() * 1.4);
+
+    return {
+      rumbleSrc, rumbleLp, rumbleGain,
+      crackleSrc, crackleBp, crackleGain,
+      panner,
+      phase: ((car?.id || 0) * 1.91) % 6.283,
+      fadeOutT: 0,
+    };
+  }
+
+  function disposeFireVoice(fv) {
+    if (!fv) return;
+    try {
+      fv.rumbleSrc.stop();
+      fv.crackleSrc.stop();
+      fv.rumbleLp.disconnect();
+      fv.rumbleGain.disconnect();
+      fv.crackleBp.disconnect();
+      fv.crackleGain.disconnect();
+      fv.panner.disconnect();
+    } catch { }
+  }
+
   function clearVoices() {
     for (const v of voices.values()) {
       disposeSource(v.src);
@@ -736,6 +796,8 @@ export function createAudioEngine() {
     voices.clear();
     for (const tv of truckVoices.values()) disposeTruckVoice(tv);
     truckVoices.clear();
+    for (const fv of fireVoices.values()) disposeFireVoice(fv);
+    fireVoices.clear();
   }
 
   function setTrack(track, G) {
@@ -798,6 +860,8 @@ export function createAudioEngine() {
 
     // Even when muted, keep debug state and virtual drivetrain updated for the focus car if requested
     if (!R || !R.cars || !R.cars.length || !tier) {
+      for (const fv of fireVoices.values()) disposeFireVoice(fv);
+      fireVoices.clear();
       lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: null, reverbMix: { concrete: 0, forest: 0, open: 1 }, loadedBanks: Array.from(customBanks.keys()), rays: [] };
       return;
     }
@@ -1230,6 +1294,45 @@ export function createAudioEngine() {
       if (!activeTruckIds.has(tid)) {
         disposeTruckVoice(tv);
         truckVoices.delete(tid);
+      }
+    }
+
+    // Spatialized subtle fire rumble + soft crackle with distance attenuation & strict cleanup
+    if (audioActive) {
+      const now = ctx.currentTime;
+      const activeFireIds = new Set();
+      for (let i = 0; i < R.cars.length; i++) {
+        const car = R.cars[i];
+        if (!car || !(car.fire > 0.01) || car.rec === 'done') continue;
+        const cx = Number.isFinite(car.x) ? car.x : 0;
+        const cy = Number.isFinite(car.y) ? car.y : 0;
+        const cz = Math.max(0.4, (car.z || 0) + 0.5);
+        const dist = Math.hypot(cx - mic.x, cy - mic.y, cz - mic.z);
+        const fm = computeFireMix(car.fire, dist, speedDuck);
+        if (!fm.active) continue;
+        activeFireIds.add(car.id);
+        let fv = fireVoices.get(car.id);
+        if (!fv) {
+          fv = createFireVoice(car);
+          fireVoices.set(car.id, fv);
+        }
+        fv.fadeOutT = 0;
+        const flick = 0.86 + 0.14 * Math.sin(now * 5.2 + fv.phase) + 0.08 * Math.sin(now * 11.7 + fv.phase * 1.9);
+        safeSet(fv.rumbleLp.frequency, fm.rumbleHz, now, 0.10);
+        safeSet(fv.rumbleGain.gain, fm.rumbleGain * flick, now, 0.12);
+        safeSet(fv.crackleBp.frequency, fm.crackleHz, now, 0.10);
+        safeSet(fv.crackleGain.gain, fm.crackleGain * (0.85 + 0.15 * Math.sin(now * 8.3 + fv.phase)), now, 0.12);
+        setPannerPos(fv.panner, cx, cy, cz, now);
+      }
+      for (const [cid, fv] of fireVoices.entries()) {
+        if (activeFireIds.has(cid)) continue;
+        safeSet(fv.rumbleGain.gain, 0, now, 0.12);
+        safeSet(fv.crackleGain.gain, 0, now, 0.12);
+        fv.fadeOutT += dt;
+        if (fv.fadeOutT >= 0.45) {
+          disposeFireVoice(fv);
+          fireVoices.delete(cid);
+        }
       }
     }
 

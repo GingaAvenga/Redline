@@ -68,15 +68,164 @@ export function evalPolicyMode(R, c) {
 
 // One physics substep for the whole field.
 
+function pitBoxFrac(G, d) {
+  const fastD = G.pit.fastD ?? G.pit.laneD;
+  const boxD = G.pit.boxD ?? G.pit.laneD;
+  const span = boxD - fastD;
+  return Math.abs(span) > 0.2 ? clamp((d - fastD) / span, 0, 1) : 0;
+}
+
+function pitStallSlot(G, c) {
+  return c.id % G.pit.stalls.length;
+}
+
+function pitStallOccupied(R, stallIdx, excludeCar) {
+  const G = R.G;
+  const stalls = G.pit.stalls;
+  if (stallIdx < 0 || stallIdx >= stalls.length) return false;
+  const targetS = stalls[stallIdx];
+  for (const o of R.cars) {
+    if (o === excludeCar || o.out || o.done || o.pitState === 'none') continue;
+    if (pitStallSlot(G, o) !== stallIdx) continue;
+    if (o.pitState === 'box') return true;
+    const oSRel = sRelOf(G, o.s);
+    if (o.pitState === 'lane' && oSRel >= targetS - R.L * 2.4 && pitBoxFrac(G, o.d) > 0.35) return true;
+    if (o.pitState === 'exit' && oSRel <= targetS + R.L * 1.4 && pitBoxFrac(G, o.d) > 0.25) return true;
+  }
+  return false;
+}
+
+export function pitTargetD(R, c, sRelLook) {
+  const G = R.G;
+  const pit = G.pit;
+  const fastD = pit.fastD ?? pit.laneD;
+  const boxD = pit.boxD ?? pit.laneD;
+  if (c.pitState === 'entry') {
+    const edgeD = pit.side * G.hw * 0.72;
+    const blendEnd = pit.limitStartS - Math.min(10, pit.blendLen * 0.16);
+    const u = clamp((sRelLook - pit.entryStartS) / Math.max(1, blendEnd - pit.entryStartS), 0, 1);
+    const b = u * u * u * (u * (u * 6 - 15) + 10);
+    return edgeD + (fastD - edgeD) * b;
+  }
+  const slot = pitStallSlot(G, c);
+  const stallS = pit.stalls[slot];
+  if (c.pitState === 'lane') {
+    if (pitStallOccupied(R, slot, c)) return fastD;
+    const prevBusy = slot > 0 && pitStallOccupied(R, slot - 1, c);
+    const inEnd = stallS - R.L * 0.25;
+    let inStart = stallS - R.L * 3.0;
+    if (prevBusy) {
+      const prevS = pit.stalls[slot - 1];
+      inStart = Math.min(inEnd - R.L * 1.4, Math.max(stallS - R.L * 2.5, prevS + R.L * 0.65));
+    }
+    const u = clamp((sRelLook - inStart) / Math.max(1, inEnd - inStart), 0, 1);
+    const b = prevBusy
+      ? u * u * u * (u * (u * 6 - 15) + 10)
+      : 0.5 - 0.5 * Math.cos(Math.PI * u);
+    return fastD + (boxD - fastD) * b;
+  }
+  if (c.pitState === 'exit') {
+    const nextBusy = slot < pit.stalls.length - 1 && pitStallOccupied(R, slot + 1, c);
+    const outStart = nextBusy ? stallS : stallS + R.L * 0.1;
+    let outEnd = stallS + R.L * 2.8;
+    if (nextBusy) {
+      const nextS = pit.stalls[slot + 1];
+      outEnd = Math.max(outStart + R.L * 1.35, Math.min(stallS + R.L * 1.85, nextS - R.L * 1.1));
+    }
+    if (sRelLook < outEnd) {
+      const u = clamp((sRelLook - outStart) / Math.max(1, outEnd - outStart), 0, 1);
+      const b = nextBusy
+        ? 1 - Math.pow(1 - u, 2.2)
+        : 0.5 - 0.5 * Math.cos(Math.PI * u);
+      return boxD + (fastD - boxD) * b;
+    }
+    return pitOffsetAt(G, sRelLook);
+  }
+  return boxD;
+}
+
+function pitReleaseBlocked(R, c, sRel) {
+  const G = R.G;
+  const cSlot = pitStallSlot(G, c);
+  const upWin = Math.max(20, R.L * 4.2);
+  const downWin = Math.max(6, R.L * 1.3);
+  for (const o of R.cars) {
+    if (o === c || o.out || o.done || o.pitState === 'none' || o.pitState === 'box') continue;
+    const ds = sRelOf(G, o.s) - sRel;
+    if (ds < -upWin || ds > downWin) continue;
+    const oSlot = pitStallSlot(G, o);
+    // Double-stack teammate holding behind our box yields so we can leave
+    if (o.pitState === 'lane' && oSlot === cSlot && ds < 0) continue;
+    // Car already turned deep into an upstream box behind us will stop before reaching us
+    if (o.pitState === 'lane' && oSlot < cSlot && pitBoxFrac(G, o.d) > 0.55) continue;
+    return true;
+  }
+  return false;
+}
+
 function pitTrafficCap(R, c, sRel, tgtV) {
   const G = R.G;
+  const cSlot = pitStallSlot(G, c);
+  const cBoxFrac = pitBoxFrac(G, c.d);
+  const cInFast = cBoxFrac < 0.62;
+  const cTgtD = pitTargetD(R, c, sRel + R.L * 1.2);
+  const scanAhead = Math.max(28, R.L * 6.0, c.v * 1.8);
+  const minGap = R.L * 1.55;
+  const aFollow = c.pitState === 'entry' ? 6.0 : 2.4;
+  const headwayT = c.pitState === 'entry' ? 0.55 : 0.45;
+
   for (const o of R.cars) {
     if (o === c || o.out || o.done || o.pitState === 'none') continue;
-    const dsPit = sRelOf(G, o.s) - sRel;
-    const ddPit = Math.abs(o.d - c.d);
-    if (dsPit > 0 && dsPit < R.L * 4.5 && ddPit < R.W * 1.55) {
-      tgtV = Math.min(tgtV, dsPit <= R.L * 1.45 ? 0 : Math.sqrt(Math.max(0, o.v * o.v + 2 * 5.0 * (dsPit - R.L * 1.45))));
+    const oSRel = sRelOf(G, o.s);
+    const ds = oSRel - sRel;
+    if (ds < -R.L * 1.2 || ds > scanAhead) continue;
+
+    const oSlot = pitStallSlot(G, o);
+    const dd = Math.abs(o.d - c.d);
+
+    // Parked cars in other boxes stay strictly isolated in the box lane; only own-stall double-stack holds
+    if (o.pitState === 'box') {
+      if (c.pitState === 'lane' && oSlot === cSlot && ds > 0) {
+        const stopGap = R.L * 1.9;
+        const vHold = ds <= stopGap ? 0 : Math.sqrt(Math.max(0, 2 * 2.4 * (ds - stopGap)));
+        tgtV = Math.min(tgtV, vHold);
+      }
+      continue;
     }
+
+    const oBoxFrac = pitBoxFrac(G, o.d);
+    const oInFast = oBoxFrac < 0.62;
+    const oTgtD = pitTargetD(R, o, oSRel + R.L * 0.8);
+    const sameCorridor = (cInFast && oInFast)
+      || dd < R.W * 1.18
+      || Math.abs(cTgtD - o.d) < R.W * 1.12
+      || Math.abs(cTgtD - oTgtD) < R.W * 1.08;
+    if (!sameCorridor) continue;
+
+    // Fast-lane priority & deadlock tie-breaker for side-by-side or merging conflicts
+    if (ds <= 0.15) {
+      if (cInFast && !oInFast) continue; // fast lane always wins
+      if (!cInFast && oInFast && ds > -R.L * 1.2) return 0; // merging car yields to alongside fast-lane car
+      if (ds > -0.15 && (ds > 0 || (ds === 0 && o.id < c.id))) return 0; // furthest-forward proceeds
+      continue;
+    }
+
+    // Fast-lane car ignores a car still deep in a box lane ahead unless their paths overlap
+    if (cInFast && !oInFast && dd >= R.W * 1.18 && Math.abs(cTgtD - oTgtD) >= R.W * 1.08) continue;
+
+    // Smooth single-file proportional speed matching (no panic brake-slams)
+    const desGap = minGap + Math.max(0, o.v) * headwayT;
+    let vFollow;
+    if (ds <= minGap) {
+      vFollow = 0;
+    } else if (ds < desGap) {
+      const vBrake = Math.sqrt(Math.max(0, o.v * o.v + 2 * aFollow * (ds - minGap)));
+      const vMatch = Math.max(0, o.v + (ds - desGap) * 0.85);
+      vFollow = Math.min(vBrake, vMatch);
+    } else {
+      vFollow = o.v + (ds - desGap) * 0.9;
+    }
+    tgtV = Math.min(tgtV, vFollow);
   }
   return tgtV;
 }
@@ -116,7 +265,7 @@ export function pitLane(R, c, h, rng, ev) {
       c.boost = '';
     }
   }
-  if (c.pitReq && c.pitState === 'none' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
+  if (c.pitReq && c.pitState === 'none' && c.recState === 'NORMAL' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
     c.pitState = 'entry'; c.pitReq = false; c.stops++; c.pitYieldT = 0;
     const repairT = computePitRepairTime(R, c);
     c.pitRepairT = repairT;
@@ -166,12 +315,20 @@ export function pitLane(R, c, h, rng, ev) {
       c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2.5, 0, 0.95) : 0;
       if (sRel >= G.pit.limitStartS) c.pitState = 'lane';
     } else if (c.pitState === 'lane') {
+      const slot = pitStallSlot(G, c);
+      const ownBusy = pitStallOccupied(R, slot, c);
       const distToStall = stallS - sRel;
-      const baseV = distToStall > 0.15 ? Math.min(pitLimit * 0.92, Math.sqrt(2 * 3.2 * Math.max(0, distToStall - 0.15))) : 0;
+      const baseV = distToStall > 0.15 ? Math.min(pitLimit * 0.92, Math.sqrt(2 * 3.0 * Math.max(0, distToStall - 0.15))) : 0;
       const tgtV = pitTrafficCap(R, c, sRel, baseV);
-      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 3, 0, 0.6) : 0;
-      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 2, 0, 1.0) : 0;
-      if ((Math.abs(distToStall) < 0.9 && c.v < 1.2) || sRel > stallS + 1.2) {
+      if (tgtV <= 0.1) {
+        c.inCmd.thr = 0;
+        c.inCmd.brk = clamp(c.v / 2.2 + 0.25, 0.3, 1.0);
+      } else {
+        const dv = tgtV - c.v;
+        c.inCmd.thr = dv > 0.15 ? clamp(dv / 3.5, 0, 0.55) : 0;
+        c.inCmd.brk = dv < -0.15 ? clamp((-dv) / 3.5, 0, 0.75) : 0;
+      }
+      if (!ownBusy && ((Math.abs(distToStall) < 0.9 && c.v < 1.2) || sRel > stallS + 1.2)) {
         c.pitState = 'box'; c.pitYieldT = 0;
         c.inCmd.thr = 0; c.inCmd.brk = 1; c.inCmd.str = 0;
       }
@@ -179,14 +336,7 @@ export function pitLane(R, c, h, rng, ev) {
       c.inCmd.thr = 0; c.inCmd.brk = 1; c.inCmd.str = 0;
       c.pitT = Math.max(0, c.pitT - h);
       if (c.pitT <= 0) {
-        const blocked = R.cars.some(o => {
-          if (o === c || o.out || o.done) return false;
-          if (o.pitState !== 'entry' && o.pitState !== 'lane' && o.pitState !== 'exit') return false;
-          if (o.v <= 2.0) return false;
-          const ds = sRelOf(G, o.s) - sRel;
-          return ds >= -R.L * 4.2 && ds <= R.L * 1.2;
-        });
-        if (blocked && c.pitYieldT < 3.5) {
+        if (pitReleaseBlocked(R, c, sRel)) {
           c.pitYieldT += h;
           c.inCmd.thr = 0;
           c.inCmd.brk = 1;
@@ -233,11 +383,21 @@ export function pitLane(R, c, h, rng, ev) {
     } else if (c.pitState === 'exit') {
       const tgtV = pitTrafficCap(R, c, sRel, pitLimit * 0.95);
       const maxExitThr = Math.abs(c.in.str || 0) > 0.35 || Math.abs(c.yaw || 0) > 0.35 ? 0.35 : 0.65;
-      c.inCmd.thr = c.v < tgtV ? clamp((tgtV - c.v) / 4, 0, maxExitThr) : 0;
-      if (c.inCmd.thr > 0 && (c.rearSat || 0) > 0.92) c.inCmd.thr *= 0.4;
-      c.inCmd.brk = c.v > tgtV ? clamp((c.v - tgtV) / 4, 0, 0.8) : 0;
+      if (tgtV <= 0.1) {
+        c.inCmd.thr = 0;
+        c.inCmd.brk = clamp(c.v / 2.2 + 0.25, 0.3, 0.95);
+      } else {
+        const dv = tgtV - c.v;
+        c.inCmd.thr = dv > 0.15 ? clamp(dv / 4.0, 0, maxExitThr) : 0;
+        if (c.inCmd.thr > 0 && (c.rearSat || 0) > 0.92) c.inCmd.thr *= 0.4;
+        c.inCmd.brk = dv < -0.15 ? clamp((-dv) / 3.8, 0, 0.8) : 0;
+      }
       if (sRel >= G.pit.exitEndS || (sRel < G.pit.entryStartS && sRel > -G.L * 0.25)) {
         c.pitState = 'none';
+        c.recState = 'NORMAL';
+        c.stallT = 0;
+        c.stuckT = 0;
+        c.aiT = 0;
         if (!c.me && (c.tireTemp ?? 0.5) < 0.72 && c.wear < 0.75) {
           c.mode = 'push';
           c.pitOutPush = true;
@@ -682,7 +842,7 @@ export function retire(R, c, why, rng, ev) {
     c.cornerDmg[0].tethered = false;
   }
   c.rec = 'wait';
-  if (!stranded) c.fire = 0.22;
+  if (why === 'Mechanical' && rng && rng() < 0.18) c.fire = 0.48 + rng() * 0.32;
   ev.push({ type: 'dnf', c, why });
   maybeCaution(R, why === 'Beached' ? 0.65 : stranded ? 1 : 0.35, rng, ev, c);
   checkEnd(R, ev);
@@ -1027,7 +1187,7 @@ export function clearWreck(R, c) {
   c.d = Math.sign(c.d || 1) * wall * 1.08;
   const cp = pose(G, c.s, c.d); c.x = cp.x; c.y = cp.y;
   c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0; c.yawV = 0;
-  c.fire = Math.min(c.fire, 0.12); c.rec = 'done';
+  c.fire = 0; c.rec = 'done';
 }
 
 function dispatchRecoveryTruck(R, G, pit, pitD, truckHalfL, modL, shortDir, headingFor, isIncomingInPitThroat, ev) {
@@ -2052,6 +2212,7 @@ export function marshalsTick(R, act, h, ev) {
       const left = moveToward(m, px, py, MARSHAL_JOG_OUT, h);
       if (left < 0.3) m.arrived = true;
       if (m.arrived && marshals.filter(o => o.targetCarId === c.id && o.state === 'jog_out').every(o => o.arrived)) {
+        if (c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.75);
         if ((m.prepT || 0) > 0) {
           m.prepT = Math.max(0, m.prepT - h);
         } else {
@@ -2063,6 +2224,7 @@ export function marshalsTick(R, act, h, ev) {
       const crew = marshals.filter(o => o.targetCarId === c.id && o.state === 'pulling');
       const pushSpeed = R.incidentResponseMode === 'marshals' ? MARSHAL_PUSH_SPEED : 1.6;
       if (crew[0] === m) {
+        if (c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.85);
         // First marshal of the crew drives the car, the others walk with it
         const side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : post.side;
         const wallLocal = (side >= 0 ? G.wallPos?.[c.segIdx] : G.wallNeg?.[c.segIdx]) ?? R.wall;
@@ -2078,7 +2240,9 @@ export function marshalsTick(R, act, h, ev) {
         c.p += ds / G.L;
         c.yaw = wrapA(c.theta - proj.heading);
         if (Math.abs(c.d) >= wallLocal + R.W * 0.85 || dist - st < 0.2) {
+          c.fire = 0;
           c.rec = 'done';
+          c.v = 0; c.vx = 0; c.vy = 0; c.omega = 0; c.yawV = 0;
           ev.push({ type: 'marshalClear', c });
           ev.push({ type: 'truckClear', c });
           for (const o of crew) o.state = 'jog_back';

@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { TIER, getPartSpec } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
-import { newRace, grid, step, applySlotImpulseDamage } from '../js/sim.js';
+import { newRace, grid, step, applySlotImpulseDamage, retire } from '../js/sim.js';
+import { clearWreck } from '../js/sim-control.js';
 import { pose } from '../js/geometry.js';
 import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
 import { stepVehicle } from '../js/physics.js';
@@ -299,6 +300,34 @@ test('11. Pit entry/exit cars collide with on-track traffic while lane/box cars 
     const hitEv = ev.some(e => e.type === 'contact' || e.type === 'rub' || e.type === 'wheelRub' || e.type === 'interlock');
     assert.ok(!hitEv, `pitState='${isolatedState}' car must remain isolated from on-track cars`);
   }
+});
+
+test('12. Fire spawn gating (rare blowups, zero on routine DNFs) and clean recovery extinguishment', () => {
+  let seed = 101;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(TIER.f4, {});
+  const ai = Array.from({ length: 11 }, (_, i) => ({ name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st, drv: driverTraits(TIER.f4, st, 'Balanced', rng) }));
+  const R = newRace(TIER.f4, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.f4, st, 'Balanced', rng), mode: 'normal' }, ai, rng);
+  grid(R, rng); R.state = 'racing';
+
+  // Routine Detached wheel and Beached retirements must never ignite fire
+  retire(R, R.cars[1], 'Detached wheel', rng, []);
+  retire(R, R.cars[2], 'Beached', rng, []);
+  assert.equal(R.cars[1].fire, 0, 'Detached wheel retirement must not trigger fire');
+  assert.equal(R.cars[2].fire, 0, 'Beached retirement must not trigger fire');
+
+  // Mechanical retirements only rarely ignite catastrophic engine-bay fire
+  let mechFires = 0;
+  for (let i = 3; i < 12; i++) {
+    retire(R, R.cars[i], 'Mechanical', rng, []);
+    if (R.cars[i].fire > 0) mechFires++;
+  }
+  assert.ok(mechFires < 6, `Mechanical DNFs must rarely catch fire (got ${mechFires}/9)`);
+
+  // clearWreck must completely extinguish fire
+  R.cars[1].fire = 0.85;
+  clearWreck(R, R.cars[1]);
+  assert.equal(R.cars[1].fire, 0, 'clearWreck must extinguish fire to 0');
 });
 
 console.log(`crash-physics-test: ${passed} tests passed`);

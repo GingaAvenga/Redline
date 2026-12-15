@@ -341,64 +341,78 @@ function sub(R, h, rng, ev) {
     if (c.intentT > 0) c.intentT = Math.max(0, c.intentT - h);
     if (c.reactT > 0) c.reactT = Math.max(0, c.reactT - h);
     if (c.tgt !== c._lastTgt) syncExtTgt(R, c);
-    if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
+    if (c.pitState === 'none') {
+      if ((c.think -= h) <= 0) { c.think = .07 + (1 - c.drv.skill) * .07 + rng() * .03; think(R, c, act, rng, lim); }
+    } else {
+      c.intent = 'CRUISING'; c.intentT = 0; c.ahead = null; c.aheadGap = 1e9; c.threat = false; c.back = 0;
+    }
 
     if (c.me && c.policy && !c.done && c.pitState === 'none') c.mode = evalPolicyMode(R, c);
     const pace = paceAndBoosts(R, c, act, h);
   if (c.back > 0) c.back -= h;
   if (c.lockT > 0) c.lockT = Math.max(0, c.lockT - h);
   const isStalled = c.recState === 'NORMAL' ? c.vLon < 2.0 : (c.recState === 'REJOINING' && c.v < 1.2);
-  if (isStalled && R.t > 3.0 && (R.sc <= 0 || c.in.thr > 0.15) && c.pitState !== 'box') {
+  const pitWedged = c.pitState !== 'none' && c.pitState !== 'box' && ((c.in.thr > 0.15 && c.vLon < 1.0) || Math.abs(c.yaw || 0) > 1.05);
+  if (R.t > 3.0 && ((c.pitState === 'none' && isStalled && (R.sc <= 0 || c.in.thr > 0.15)) || pitWedged)) {
     c.stallT += h;
   } else {
     c.stallT = 0;
   }
 
-    // the driver updates speed/tactics at 20 Hz, steering & actuators at 100 Hz
+    // the driver updates speed/tactics at 20 Hz, steering & actuators at 100 Hz; pit lane runs every substep
     c.aiT -= h;
-    if (c.aiT <= 0 || c.pitState === 'box') {
-      c.aiT = 0.05;
-      updateCornerAdapt(R, c);
-      const vd = planSpeed(R, c, act, pace, lim, rng);
-      pedals(R, c, vd, pace, rng);
-      recover(R, c, act, vd, rng, ev);
-      pitLane(R, c, h, rng, ev);
-    }
-    if (c.tgt !== c._lastTgt) {
-      syncExtTgt(R, c);
-    } else {
-      const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
-      const activeMove = c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'PEEKING' || c.intent === 'DEFENDING' || c.intent === 'SWITCHBACK';
-      const blendDist = urgent ? Math.max(8, c.v * 0.28) : activeMove ? Math.max(12, c.v * 0.42) : Math.max(20, c.v * 0.78);
-      const maxSlope = urgent ? Math.min(0.22, 5.5 / Math.max(c.v, 10)) : activeMove ? Math.min(0.18, 4.4 / Math.max(c.v, 10)) : Math.min(0.12, 3.0 / Math.max(c.v, 10));
-      const diff = c.laneOffTgt - c.laneOff;
-      const wantSlope = clamp(diff / blendDist, -maxSlope, maxSlope);
-      const reversing = (c.laneSlope || 0) * wantSlope < 0;
-      const maxSlopeRate = (urgent || reversing) ? 1.8 : activeMove ? 1.45 : 0.85;
-      c.laneSlope += clamp(wantSlope - (c.laneSlope || 0), -maxSlopeRate * h, maxSlopeRate * h);
-      const stepOff = c.laneSlope * Math.max(c.v, 5) * h;
-      if (Math.abs(diff) < 0.02 && Math.abs(c.laneSlope) < 0.01) {
-        c.laneOff = c.laneOffTgt;
-        c.laneSlope = 0;
-      } else if (Math.sign(stepOff) === Math.sign(diff) && Math.abs(stepOff) >= Math.abs(diff)) {
-        c.laneOff = c.laneOffTgt;
-        c.laneSlope *= 0.5;
-      } else {
-        c.laneOff += stepOff;
-      }
-      const lineNow = refLineAt(R, c.s);
-      const loLim = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
-      const hiLim = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
-      const rawTgt = lineNow + c.laneOff;
-      c.tgt = clamp(rawTgt, loLim, hiLim);
-      if (c.tgt !== rawTgt) {
-        c.laneOff = c.tgt - lineNow;
-        if ((c.tgt <= loLim + 1e-4 && c.laneSlope < 0) || (c.tgt >= hiLim - 1e-4 && c.laneSlope > 0)) {
-          c.laneSlope = 0;
+    const inPit = c.pitState !== 'none';
+    if (c.aiT <= 0 || inPit) {
+      if (c.aiT <= 0) {
+        c.aiT = 0.05;
+        if (!inPit) {
+          updateCornerAdapt(R, c);
+          const vd = planSpeed(R, c, act, pace, lim, rng);
+          pedals(R, c, vd, pace, rng);
+          recover(R, c, act, vd, rng, ev);
+        } else if (c.recState !== 'NORMAL' || c.stallT > 0.8) {
+          recover(R, c, act, 8, rng, ev);
         }
       }
-      c.tgtSmooth = c.tgt;
-      c._lastTgt = c.tgt;
+      pitLane(R, c, h, rng, ev);
+    }
+    if (c.pitState === 'none') {
+      if (c.tgt !== c._lastTgt) {
+        syncExtTgt(R, c);
+      } else {
+        const urgent = c.intent === 'AVOIDING' || c.intent === 'SIDE_BY_SIDE';
+        const activeMove = c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'PEEKING' || c.intent === 'DEFENDING' || c.intent === 'SWITCHBACK';
+        const blendDist = urgent ? Math.max(8, c.v * 0.28) : activeMove ? Math.max(12, c.v * 0.42) : Math.max(20, c.v * 0.78);
+        const maxSlope = urgent ? Math.min(0.22, 5.5 / Math.max(c.v, 10)) : activeMove ? Math.min(0.18, 4.4 / Math.max(c.v, 10)) : Math.min(0.12, 3.0 / Math.max(c.v, 10));
+        const diff = c.laneOffTgt - c.laneOff;
+        const wantSlope = clamp(diff / blendDist, -maxSlope, maxSlope);
+        const reversing = (c.laneSlope || 0) * wantSlope < 0;
+        const maxSlopeRate = (urgent || reversing) ? 1.8 : activeMove ? 1.45 : 0.85;
+        c.laneSlope += clamp(wantSlope - (c.laneSlope || 0), -maxSlopeRate * h, maxSlopeRate * h);
+        const stepOff = c.laneSlope * Math.max(c.v, 5) * h;
+        if (Math.abs(diff) < 0.02 && Math.abs(c.laneSlope) < 0.01) {
+          c.laneOff = c.laneOffTgt;
+          c.laneSlope = 0;
+        } else if (Math.sign(stepOff) === Math.sign(diff) && Math.abs(stepOff) >= Math.abs(diff)) {
+          c.laneOff = c.laneOffTgt;
+          c.laneSlope *= 0.5;
+        } else {
+          c.laneOff += stepOff;
+        }
+        const lineNow = refLineAt(R, c.s);
+        const loLim = R.corridorLo ? R.corridorLo[c.segIdx] : -lim;
+        const hiLim = R.corridorHi ? R.corridorHi[c.segIdx] : lim;
+        const rawTgt = lineNow + c.laneOff;
+        c.tgt = clamp(rawTgt, loLim, hiLim);
+        if (c.tgt !== rawTgt) {
+          c.laneOff = c.tgt - lineNow;
+          if ((c.tgt <= loLim + 1e-4 && c.laneSlope < 0) || (c.tgt >= hiLim - 1e-4 && c.laneSlope > 0)) {
+            c.laneSlope = 0;
+          }
+        }
+        c.tgtSmooth = c.tgt;
+        c._lastTgt = c.tgt;
+      }
     }
     steerControl(R, c);
     applyActuators(c, h);
@@ -500,7 +514,10 @@ function tickTimers(c, h) {
 function stepRetired(R, c, h, ev) {
   if (c.rec === 'towed' || c.rec === 'marshal_pull') return;
   const G = R.G;
-  if (c.why !== 'Crash' && c.fire > 0) c.fire = Math.max(0, c.fire - h * 0.03);
+  if (c.fire > 0) {
+    const coolRate = c.rec === 'done' ? 0.65 : (c.why === 'Crash' ? 0.025 : 0.055);
+    c.fire = Math.max(0, c.fire - h * coolRate);
+  }
   if (c.v >= 0.05) {
     let str = 0;
     if (c.why === 'Mechanical') {
@@ -510,7 +527,7 @@ function stepRetired(R, c, h, ev) {
       const wantYaw = clamp((pullD - c.d) * 0.14, -0.35, 0.35);
       str = clamp((wantYaw - (c.yaw || 0)) * 2.2, -0.75, 0.75);
     }
-    c.in.thr = 0; c.in.brk = c.why === 'Mechanical' ? 0.25 : 0.35; c.in.str = str; c.in.rev = false;
+    c.in.thr = 0; c.in.brk = c.fire > 0 ? 0.58 : (c.why === 'Mechanical' ? 0.25 : 0.35); c.in.str = str; c.in.rev = false;
     const surf = surfaceAt(G, c.s, c.d, c.segIdx, false);
     stepVehicle(c, R.veh, h, {
       surface: surf,
@@ -883,8 +900,12 @@ function stepCar(R, c, pace, act, h, rng, ev) {
     c.damage = Math.min(0.2, c.damage + imp * 0.08);
     // Big hits usually end the race; tougher cars (stock, GT) shrug off more of them.
     const fatal = imp > 0.65 && rng() < clamp((imp - 0.65) / 0.35, 0, 1) ** 2 / R.dur;
-    if (fatal && c.fire === 0) c.fire = 0.7 + rng() * 0.3;
-    if (fatal && !c.out) retire(R, c, 'Crash', rng, ev);
+    if (fatal && !c.out) {
+      retire(R, c, 'Crash', rng, ev);
+      if (imp > 0.78 && c.fire === 0 && rng() < 0.22 * clamp((imp - 0.78) / 0.22, 0.35, 1)) {
+        c.fire = 0.62 + rng() * 0.38;
+      }
+    }
     ev.push({ type: 'wall', c, imp, s: c.s, d: c.d, fire: c.fire, px: wRes.px, py: wRes.py, nx: wRes.nx, ny: wRes.ny, rvx: c.vx, rvy: c.vy, material: wRes.bKind, barrierKind: wRes.barrierKind, relV: wRes.relVn, scrapeV: wRes.relVt, jn: wRes.jn, jt: wRes.jt });
   }
 
@@ -1649,6 +1670,7 @@ function resolve(R, act, rng, ev) {
         ev.push({ type: 'contact', a: x, b: y, sev, tier, kind: 'impact', material: 'car', ...cPt });
         if (tier === 'shunt' && sev > 0.75 && rng() < 0.4 * Math.sqrt(y.st.safe) / R.dur ** 2) { // stock cars are built to rub
           retire(R, y, 'Crash', rng, ev);
+          if (sev > 0.88 && y.fire === 0 && rng() < 0.14) y.fire = 0.55 + rng() * 0.35;
         } else if (sev > 0.5) {
           maybeCaution(R, 0.25, rng, ev);
         }
