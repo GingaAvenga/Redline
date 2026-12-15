@@ -42,6 +42,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
         theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,
         v: c.v || 0, braking: !!c.braking, boost: c.boost || '', fire: c.fire || 0,
+        done: !!c.done, ghost: !!c.ghost, laps: c.laps, lastLap: c.lastLap, mode: c.mode, stops: c.stops, wear: c.wear, tireTemp: c.tireTemp,
+        intent: c.intent, rec: c.rec, recState: c.recState, spinT: c.spinT, vx: c.vx, vy: c.vy,
         out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
         str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
         frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
@@ -53,7 +55,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   function recordReplayStep(race, evs) {
     if (!race) return;
-    if (!replay.frames.length || race.t - replay.frames[replay.frames.length - 1].t >= REPLAY_DT) {
+    if (!replay.frames.length || race.state === 'done' || race.t - replay.frames[replay.frames.length - 1].t >= REPLAY_DT) {
       captureReplayFrame(race);
     }
     if (!evs || !evs.length) return;
@@ -78,7 +80,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     if (!frames.length || !R) return R;
     const tEnd = frames[frames.length - 1].t;
     const tc = Math.max(frames[0].t, Math.min(tEnd, t));
-    let lo = 0, hi = frames.length - 1;
+    let hi = frames.length - 1, lo = tc === tEnd ? hi : 0;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >> 1;
       if (frames[mid].t <= tc) lo = mid; else hi = mid;
@@ -96,6 +98,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       const cornerDmg = c0.det ? c0.det.map(v => ({ detached: v > 0, tethered: v !== 2 })) : null;
       return {
         ...base,
+        done: c0.done, ghost: c0.ghost, laps: c0.laps, lastLap: c0.lastLap, mode: c0.mode, stops: c0.stops, wear: c0.wear, tireTemp: c0.tireTemp,
+        intent: c0.intent, rec: c0.rec, recState: c0.recState, spinT: c0.spinT, vx: c0.vx, vy: c0.vy,
         p: c0.p + (c1.p - c0.p) * k,
         s: ((c0.s + ds * k) % L + L) % L,
         d: c0.d + (c1.d - c0.d) * k,
@@ -128,7 +132,9 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         in: { str: s0.str + (s1.str - s0.str) * k },
       };
     }
-    return { ...R, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
+    // standings() needs the frame's car objects, in classification order.
+    const order = (R.order || []).map(c => cars[c.id]).filter(c => c.done);
+    return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {
@@ -137,6 +143,9 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const tStart = frames[0].t;
     const tEnd = frames[frames.length - 1].t;
     const span = Math.max(0.01, tEnd - tStart);
+    const lbl = $('rep-label');
+    const label = focusedIncident()?.label || 'Full race replay';
+    if (lbl && lbl.textContent !== label) lbl.textContent = label;
     const rngEl = $('rep-range');
     if (rngEl) rngEl.value = String(Math.round(((replay.t - tStart) / span) * 1000));
     const tmEl = $('rep-time');
@@ -145,6 +154,12 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     if (plEl) plEl.textContent = replay.playing ? 'Pause' : 'Play';
     const spEl = $('rep-spd');
     if (spEl) spEl.textContent = replay.spd + '×';
+  }
+
+  // Keep a selected incident in shot through the impact, even with TV enabled.
+  function focusedIncident() {
+    const inc = replay.incidents[replay.incIdx];
+    return inc && replay.t >= inc.t - 2.5 && replay.t <= inc.t + 2 ? inc : null;
   }
 
   function jumpToIncident(idx) {
@@ -156,7 +171,6 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     replay.t = Math.max(tStart, inc.t - 2.5);
     replay.playing = true;
     if (Number.isFinite(inc.carId)) { view.cutTo(inc.carId); view.setFollow(true); }
-    const lbl = $('rep-label'); if (lbl) lbl.textContent = inc.label;
     updateReplayUI();
   }
 
@@ -175,9 +189,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         `<button class="rep-pin ${inc.type}" data-inc="${i}" style="left:${Math.min(100, Math.max(0, ((inc.t - tStart) / span) * 100)).toFixed(1)}%" title="${esc(inc.label)} (${fmtClock(inc.t)})"></button>`
       ).join('');
     }
-    const lbl = $('rep-label');
     if (replay.incidents.length) jumpToIncident(0);
-    else { replay.t = tStart; replay.playing = true; if (lbl) lbl.textContent = 'Full race replay'; updateReplayUI(); }
+    else { replay.t = tStart; replay.playing = true; updateReplayUI(); }
   }
 
   function exitReplay() {
@@ -221,6 +234,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     prevIncident: () => jumpToIncident(replay.incIdx - 1),
     nextIncident: () => jumpToIncident(replay.incIdx + 1),
     jumpToIncident,
+    focusedIncident,
     getViewRace: () => replay.viewR,
     getSpeed: () => replay.spd,
     getSummary: () => ({ frames: replay.frames.length, incidents: replay.incidents }),

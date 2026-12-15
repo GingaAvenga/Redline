@@ -34,6 +34,14 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 - **Goals and race story:** a next-goals strip (upgrade to save for, promotion progress, championship fight), a championship rival tagged in every race, a post-race story (grid to finish, laps led, fastest lap, clean race, rival result) and a fastest-lap bonus (cash, fame and a championship point for a top-10 finisher).
 - **Progression:** Per-series Car, Driver, and Team Operations skill trees; real-world-scale budgets ($40K Kart Club to $140M Grand Prix, 1.6× cost growth per level); position, lap, and sector payouts; persistent 10-car seasons with championship bonuses; 10-race sponsor contracts (lap, podium, or clean-race bonuses); browser `localStorage` saves (`redline-v3`); and offline progression at half rate for up to 8 hours. Promotion requires both enough feeder-series fame and a completed feeder garage.
 
+### Reading a race
+
+The timing panel follows your car even when TV cuts away. The arrows show places gained or lost since the grid. The driving mode reflects pit-wall overrides. After each lap the panel compares your time with your previous best in this series at this track. With sound enabled, two rising notes mark an improvement. During a stop, the panel shows service time and any wait for a safe release.
+
+TV captions identify both drivers in a battle and show their separation along the circuit. Replay restores the running order and race-control messages at the selected time. Jumping to an incident holds the camera on the selected car through the impact.
+
+Race earnings include sector payments already credited during the race, the finish prize, eligible fastest-lap cash and sponsor payments. Season bonuses appear separately.
+
 ## Project layout
 
 | Path | Role |
@@ -83,6 +91,7 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 | `npm run build` | Bundle `redline-standalone.html` (`tools/build-html.mjs`) |
 | `npm start` | Serve `index.html` locally on port `8000` |
 | `npm run check` | Core assertions across economy, skill trees, pit policy, seasons, sponsors, offline catch-up, collisions, and all 18 circuits (`tools/check.mjs`) |
+| `node tools/replay-director-test.mjs` | Replay timing, classification, incident navigation and TV shot selection |
 | `node tools/physics-unit-test.mjs` | Unit tests for vehicle dynamics, tires, and OBB collisions |
 | `node tools/force-physics-test.mjs` | Integration tests for force physics, drivable pit lane, and track completion |
 | `npm run pacing:test` | Lap time, sector event, and `isExciting` auto-slow checks (`tools/pacing-test.mjs`) |

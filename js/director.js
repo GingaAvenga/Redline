@@ -54,9 +54,14 @@ function updateTimers(d, R, order, dt) {
     const pos = i + 1;
     const pit = c.pitState || 'none';
     if (!c.out && !c.done && pit === 'none' && scNow <= 0 && d.prevPos.has(c.id)) {
-      if (pos < d.prevPos.get(c.id)) d.swapTimers.set(c.id, SWAP_WINDOW_S);
+      const prev = d.prevPos.get(c.id);
+      // A retirement or pit entry can lift everyone behind without an on-track pass.
+      if (pos < prev && order.slice(pos, prev).some(o =>
+        !o.out && !o.done && (o.pitState || 'none') === 'none' &&
+        d.prevPos.get(o.id) < prev && Math.abs(o.p - c.p) * (R.base || 60) < 1.25
+      )) d.swapTimers.set(c.id, SWAP_WINDOW_S);
+      else if (pos > prev) d.swapTimers.delete(c.id);
     }
-    if (!c.out) d.prevPos.set(c.id, pos);
 
     const inInc = !c.out && !c.done && (c.spinT > 0 || (c.recState && c.recState !== 'NORMAL'));
     if (inInc) d.incAge.set(c.id, (d.incAge.get(c.id) || 0) + dt);
@@ -66,6 +71,7 @@ function updateTimers(d, R, order, dt) {
     if (prevP === 'exit' && pit === 'none') d.pitExitT.set(c.id, PIT_EXIT_WINDOW_S);
     d.prevPit.set(c.id, pit);
   }
+  for (let i = 0; i < order.length; i++) d.prevPos.set(order[i].id, i + 1);
 }
 
 function scoreCar(d, R, order, i, n) {
@@ -78,7 +84,10 @@ function scoreCar(d, R, order, i, n) {
   const pitExitActive = pit === 'exit' || (d.pitExitT.get(c.id) || 0) > 0;
 
   if (pit !== 'none' && !pitExitActive) {
-    return c.me ? { s: 6.5, why: 'pit', urgent: false } : { s: 0, why: '', urgent: false };
+    if (!c.me) return { s: 0, why: '', urgent: false };
+    // Service can be over before a normal shot ends at 5× or 10×.
+    if (pit === 'box') return { s: 25, why: 'pit', urgent: true };
+    return { s: 6.5, why: 'pit', urgent: false };
   }
 
   let s = 0, why = '', urgent = false;
@@ -120,9 +129,13 @@ function scoreCar(d, R, order, i, n) {
     if (d.restartT > RESTART_WINDOW_S - 2.0) urgent = true;
   }
 
+  if (R.t < 3 && !inInc && !R.sc && !R.vsc) {
+    return c.me ? { s: 10, why: 'start', urgent: false } : { s: 0, why: '', urgent: false };
+  }
+
   // Active battle with car ahead (within ~1.2s, extended for final-lap lead fight)
   let inBattleWithO = false;
-  if (o && !o.out && !o.done && (o.pitState || 'none') === 'none') {
+  if (!R.sc && !R.vsc && o && !o.out && !o.done && (o.pitState || 'none') === 'none') {
     const gap = Math.max(0, (o.p - c.p) * base);
     const onFinalLap = (R.laps - o.p) < 1.0;
     const maxGap = (pos === 2 && onFinalLap) ? 1.8 : 1.25;
@@ -147,7 +160,6 @@ function scoreCar(d, R, order, i, n) {
       }
       b += Math.min(2, extraPack) * 1.5;
 
-      if (R.sc > 0 && R.scPhase !== 'RETURNING_TO_PITS') b *= 0.1;
       if (b > s) why = (pos === 2 && onFinalLap) ? 'finalLead' : (pos === 2 ? 'lead' : 'battle');
       s += b;
     }
@@ -155,7 +167,7 @@ function scoreCar(d, R, order, i, n) {
 
   // Recent position swap
   const swT = d.swapTimers.get(c.id) || 0;
-  if (swT > 0) {
+  if (swT > 0 && !R.sc && !R.vsc) {
     const swScore = 5.0 * (swT / SWAP_WINDOW_S) * (1 + ((n - pos) / Math.max(1, n)) * 0.5);
     if (swScore > s) why = pos === 1 ? 'leadSwap' : 'swap';
     s += swScore;
@@ -184,6 +196,9 @@ function scoreCar(d, R, order, i, n) {
 
 // Advance the director by dt seconds of real time; returns the id of the car to follow.
 export function directShot(d, R, dt) {
+  // A replay seek invalidates position changes and incident timers.
+  if (R.t < d.lastT || R.t - d.lastT > 2) Object.assign(d, createDirector());
+  d.lastT = R.t;
   const order = standings(R), n = order.length;
   updateTimers(d, R, order, dt);
 
@@ -203,7 +218,9 @@ export function directShot(d, R, dt) {
   const cur = R.cars[d.id];
   const lost = !cur || cur.out || cur.done;
   const clearMargin = best && best.id !== d.id && bestS > curS * CUT_MARGIN + 0.8;
-  const urgentCut = best && best.id !== d.id && bestUrgent && !curUrgent && d.shotT >= INCIDENT_MIN_SHOT && bestS > curS * CUT_MARGIN;
+  const service = bestWhy === 'pit' && bestUrgent;
+  const urgentCut = best && best.id !== d.id && bestUrgent && !curUrgent &&
+    d.shotT >= (service ? 0.75 : INCIDENT_MIN_SHOT) && bestS > curS * (service ? 1 : CUT_MARGIN);
   const canSwitch = lost || urgentCut || (clearMargin && d.evalT >= EVAL_INTERVAL && (d.shotT >= MIN_SHOT || d.dullT >= STALE_SHOT));
 
   if (canSwitch) {
@@ -223,14 +240,14 @@ export function directShot(d, R, dt) {
   }
 
   const focusCar = R.cars[d.id];
-  d.label = shotLabel(order, focusCar, d.curWhy);
+  d.label = shotLabel(R, order, focusCar, d.curWhy);
 
   const focusIds = [];
   const base = R.base || 60;
   if (focusCar) {
     focusIds.push(focusCar.id);
     const idx = order.indexOf(focusCar);
-    if (idx >= 0) {
+    if (idx >= 0 && focusCar.pitState !== 'box') {
       for (let step = 1; step < n && focusIds.length < 4; step++) {
         for (const j of [idx - step, idx + step]) {
           if (j < 0 || j >= n || focusIds.length >= 4) continue;
@@ -246,17 +263,24 @@ export function directShot(d, R, dt) {
   return d.id;
 }
 
-function shotLabel(order, c, why) {
+function shotLabel(R, order, c, why) {
   if (!c) return '';
   const pos = order.indexOf(c) + 1, name = `#${c.num} ${c.name}`;
+  if (why === 'start') return `Lights out · ${name} · P${pos}`;
   if (why === 'incident') return `Trouble for ${name}`;
   if (why === 'restart') return `Safety Car restart · ${name}`;
   if (why === 'pitMerge') return `Pit exit merge · ${name}`;
   if (why === 'pit') return `Pit stop · ${name}`;
-  if (why === 'finalLead') return `Final lap lead battle · ${name}`;
+  if (R.vsc) return `Virtual Safety Car · ${name}`;
+  if (R.sc) return `${R.scName || 'Safety Car'} · ${name}`;
+  const ahead = order[pos - 2];
+  if (ahead && (why === 'lead' || why === 'battle' || why === 'finalLead')) {
+    const title = why === 'finalLead' ? 'Final lap lead battle' : why === 'lead' ? 'Battle for the lead' : `Battle for P${pos - 1}`;
+    const gap = (ahead.p - c.p) * R.G?.L;
+    const distance = Number.isFinite(gap) ? (gap < R.L ? ' · Alongside' : ` · ${Math.round(gap)} m`) : '';
+    return `${title} · #${ahead.num} ${ahead.name} vs ${name}${distance}`;
+  }
   if (why === 'leadSwap') return `Lead change · ${name}`;
   if (why === 'swap') return `Overtake for P${pos} · ${name}`;
-  if (why === 'lead') return `Battle for the lead · ${name} chasing`;
-  if (why === 'battle') return `Battle for P${pos - 1} · ${name} chasing`;
   return `Following ${name} · P${pos}`;
 }

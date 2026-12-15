@@ -138,6 +138,8 @@ function setTv(on) {
 if (S.tvCam) tv = createDirector();
 const SPEEDS = [1, 2, 5, 10];
 let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, pendingAwaySec = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
+const newRaceReport = () => ({ sectors: 0, sponsor: 0, split: '' });
+let report = newRaceReport();
 const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv });
 function aiField() {
   return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
@@ -153,7 +155,7 @@ function setupRace() {
   R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: telemetryEnabled() });
   grid(R, Math.random);
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
-  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = []; replayCtl.reset();
+  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; report = newRaceReport(); feed = []; floaters = []; replayCtl.reset();
   view.setTrack(tr); view.resetFx();
   audio.setTrack(tr, geo(tr));
   showOv('grid'); renderGrid(); hud();
@@ -163,18 +165,29 @@ function showOv(which) { for (const k of ['grid', 'lights', 'res']) $('ov-' + k)
 
 function log(text, mine) {
   const lead = R ? standings(R)[0] : null;
-  feed.unshift({ lap: lead ? Math.min(R.laps, lead.laps + 1) : 1, text, mine });
-  feed.length = Math.min(feed.length, 7);
+  feed.unshift({ t: R?.t || 0, lap: lead ? Math.min(R.laps, lead.laps + 1) : 1, text, mine });
+  feed.length = Math.min(feed.length, 500);
 }
 function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
     if ((e.type === 'sector' || e.type === 'lap') && me) {
       const base = sectorMoney(tier(), R.laps, mult()), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
+      report.sectors += base;
+      report.sponsor += sb;
       if (sb > 0) renderSponsor();
       const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: (e.type === 'sector' ? `S${e.sector} ` : '') + '+' + usd(g), t: 0 });
-      if (e.type === 'lap') { const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt; }
-    } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
+      if (e.type === 'lap') {
+        const k = S.tier + ':' + R.track, best = S.best[k];
+        const improved = !best || e.lt < best;
+        if (improved) S.best[k] = e.lt;
+        const delta = best ? ` · ${improved ? '−' : '+'}${Math.abs(e.lt - best).toFixed(2)}s` : '';
+        report.split = `${improved ? 'Personal best' : 'Last vs best'} ${secs(e.lt)}${delta}`;
+        if (improved && best) { log(report.split, true); audio.personalBest(); }
+      }
+    } else if (e.type === 'pitIn') log(`${me ? 'Boxing' : e.c.name + ' pits'}${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
+    else if (e.type === 'pitRepair' && me) log(`Repairs complete · ${e.repairT.toFixed(1)}s added to service`, true);
+    else if (e.type === 'pitOut' && me) log(`Rejoined P${standings(R).indexOf(e.c) + 1} · ${e.c.pitDur.toFixed(1)}s service`, true);
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
       if (mine) raceClean = false;
@@ -323,11 +336,15 @@ function renderResults(order, pos, cash, fm, note, sponBonus = 0, seasonNote = n
     const gap = c.out ? `DNF · ${c.why}` : i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
-  const spLine = sponBonus > 0 ? ` · <b class="up">+${usd(sponBonus)}</b> sponsor` : '';
+  const sponsor = sponBonus + report.sponsor, fastest = story?.fastest?.cash || 0;
+  const total = cash + report.sectors + sponsor;
+  const breakdown = [`${usd(cash - fastest)} finish`, `${usd(report.sectors)} sectors`];
+  if (fastest) breakdown.push(`${usd(fastest)} fastest lap`);
+  if (sponsor) breakdown.push(`${usd(sponsor)} sponsor`);
   const ssLine = seasonNote ? `<p class="hint"><b>${seasonNote.isTitle ? '🏆 Champion!' : `Season ${seasonNote.num} finished P${seasonNote.champPos}`}</b> · <b class="up">+${usd(seasonNote.bonusCash)}</b> · <b class="up">+${fmt(seasonNote.bonusFame)}</b> fame</p>` : '';
   const repSum = replayCtl.getSummary(); const repBtn = repSum.frames ? `<button class="btn" id="watch-replay">Watch Replay${repSum.incidents.length ? ` (${repSum.incidents.length} inc)` : ''}</button>` : '';
   $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
-  <p class="num"><b class="up">+${usd(cash)}</b> prize money${spLine} · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>${ssLine}
+  <p class="num"><b class="up">+${usd(total)}</b> race earnings · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}<small>${breakdown.join(' · ')}</small></p>${ssLine}
   ${story ? `<ul class="story-list">${storyLines(story).map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button>${repBtn}<span class="kh" id="cd"></span></div></div>`;
@@ -602,9 +619,34 @@ const _camTvBtn = document.querySelector('[data-cam="tv"]');
 const _camIsoBtn = document.querySelector('[data-cam="iso"]');
 const _camGroundBtn = document.querySelector('[data-cam="ground"]');
 const _camTopBtn = document.querySelector('[data-cam="top"]');
+function liveTiming(me, pos, racing) {
+  $('timing').hidden = !racing;
+  if (!racing) return;
+  const gain = me.gridPos - pos, sponsor = S.sponsor.active;
+  setText($('live-pos'), me.out ? 'DNF' : `P${pos}`);
+  setText($('live-gain'), me.out || !gain ? '' : (gain > 0 ? '▲' : '▼') + Math.abs(gain));
+  $('live-gain').style.color = gain > 0 ? 'var(--green)' : 'var(--red)';
+  setText($('live-lap'), `Lap ${Math.min(R.laps, me.laps + 1)}/${R.laps}`);
+  setText($('live-mode'), me.out ? '' : me.done ? 'Finish' : me.pitState !== 'none' ? 'Pit' : me.mode);
+  let detail = report.split || 'Opening lap';
+  if (!me.out && !me.done) {
+    if (me.pitState === 'box') detail = me.pitT > 0 ? `Service · ${me.pitT.toFixed(1)}s left` : 'Waiting for a safe release';
+    else if (me.pitState === 'exit') detail = 'Service complete · Pit exit';
+    else if (me.pitState !== 'none') detail = `${me.twoStop ? 2 : 4} tires · ${me.pitDur.toFixed(1)}s service`;
+    else if (me.pitReq) detail = 'Box this lap';
+  }
+  setText($('live-split'), detail);
+  let target = '';
+  if (sponsor?.type === 'lap') target = report.sponsor ? ` incl. ${usd(report.sponsor)} sponsor` : ' · Lap sponsor';
+  if (sponsor?.type === 'clean') target = raceClean && !me.out ? ' · Clean so far' : ' · Clean bonus lost';
+  if (sponsor?.type === 'podium') target = !me.out && pos <= 3 ? ' · In podium places' : ' · Target P3';
+  setText($('live-income'), `+${usd(report.sectors + report.sponsor)}${target || ' on track'}`);
+}
+
 function hud() {
   if (!R) return;
-  const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
+  const shown = phase === 'replay' ? replayCtl.getViewRace() || R : R;
+  const t = tier(), me = shown.cars[0], order = standings(shown), lead = order[0], racing = phase === 'racing';
   setText($('money'), usd(S.money)); setText($('fame'), fmt(fame())); setText($('fan'), '×' + fanMult().toFixed(2));
   setText($('sname'), `${t.n} · ${TRACKS[R.track].n}`);
   const life = 1 - me.wear;
@@ -632,7 +674,7 @@ function hud() {
   const inPits = me.pitState !== 'none';
   const boxDis = !t.pits || !racing || inPits || me.done || me.out;
   if (box.disabled !== boxDis) box.disabled = boxDis;
-  setText(box, !t.pits ? 'No pit stops here' : me.pitState === 'box' ? `Pit stop ${me.pitT.toFixed(1)}s` : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap');
+  setText(box, !t.pits ? 'No pit stops here' : me.pitState === 'box' ? (me.pitT > 0 ? `Pit stop ${me.pitT.toFixed(1)}s` : 'Waiting for traffic') : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap');
   const pitReqStr = String(!!me.pitReq);
   if (box.getAttribute('aria-pressed') !== pitReqStr) box.setAttribute('aria-pressed', pitReqStr);
   if ($('autorow').hidden !== !t.pits) $('autorow').hidden = !t.pits;
@@ -645,6 +687,7 @@ function hud() {
   if (ovr) setText(pn, `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`);
   updateStratSummary();
   const pos = order.indexOf(me) + 1;
+  liveTiming(me, pos, racing);
   setText($('s-pos'), phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`);
   setText($('s-lap'), `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`);
   setText($('s-last'), secs(me.lastLap));
@@ -692,7 +735,9 @@ function hud() {
   if ($('scflag').hidden !== hideSc) $('scflag').hidden = hideSc;
   $('scflag').classList.toggle('vsc-end', R.sc <= 0 && R.vsc === 2);
   setText($('scflag'), R.sc > 0 ? R.scName : (R.vsc === 2 ? 'VSC ENDING' : 'VIRTUAL SAFETY CAR'));
-  const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  const start = phase === 'replay' ? feed.findIndex(f => f.t <= shown.t) : 0;
+  const visible = start < 0 ? [] : feed.slice(start, start + 7);
+  const feedHtml = visible.length ? visible.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
   const cd = $('cd'); if (cd) setText(cd, S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space');
   if (DEV) setText($('devspeed'), speed + '×');
@@ -727,7 +772,7 @@ function loop(now) {
       const post = isExciting(R, evs);
       if (post) { slowHold = 2.5; slowReason = post; }
     }
-    handle(evs); view.onEvents(evs, R); audio.onEvents(evs, R); replayCtl.recordStep(R, evs);
+    replayCtl.recordStep(R, evs); handle(evs); view.onEvents(evs, R); audio.onEvents(evs, R);
   }
   if (phase === 'replay') replayCtl.tick(rawDt);
   const drawR = phase === 'replay' && replayCtl.getViewRace() ? replayCtl.getViewRace() : R;
@@ -738,15 +783,20 @@ function loop(now) {
   }
   if (tv && drawR && (phase === 'racing' || phase === 'replay')) {
     if (tv.id !== null && !view.getCam().follow) setTv(false); // the viewer grabbed the camera
-    else {
+    else if (phase === 'replay' && replayCtl.focusedIncident()) {
+      view.setFocusGroup([]);
+      view.cutTo(replayCtl.focusedIncident().carId);
+      $('tvcap').hidden = true;
+    } else {
       const nextId = directShot(tv, drawR, rawDt);
       view.setFocusGroup(tv.focusIds);
       view.cutTo(nextId);
       const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;
     }
   } else if (tv) $('tvcap').hidden = true;
-  view.draw(drawR, tier().car, phase === 'replay' ? [] : floaters, rawDt);
-  audio.update(drawR, tier(), view.getListener(), phase === 'replay' ? 'racing' : phase, lightT, phase === 'replay' ? replayCtl.getSpeed() : effSpeed, rawDt);
+  const playbackRate = phase === 'replay' ? replayCtl.getSpeed() : effSpeed;
+  view.draw(drawR, tier().car, phase === 'replay' ? [] : floaters, rawDt, playbackRate);
+  audio.update(drawR, tier(), view.getListener(), phase === 'replay' ? 'racing' : phase, lightT, playbackRate, rawDt);
   if (S.acousticRays) view.setAudioDebug(audio.getDebugState());
   if (drawR) {
     const tgt = drawR.cars[view.getCam().targetId] || drawR.cars[0];
@@ -797,7 +847,7 @@ window.__redlineDebug = {
     const st = stats(), pol = policyOf(t.id);
     R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: tel });
     grid(R, Math.random);
-    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = []; replayCtl.reset();
+    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; report = newRaceReport(); feed = []; floaters = []; replayCtl.reset();
     if (opts.speed) speed = opts.speed;
     view.setTrack(tr); view.resetFx(); view.setFollow(true); audio.setTrack(tr, geo(tr)); showOv(null); hud();
     return R;

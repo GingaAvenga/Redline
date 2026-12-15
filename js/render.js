@@ -431,9 +431,10 @@ export function makeView(cv) {
   function wantFollowZoom() {
     if (!G) return 3.2;
     const carL = lastCarL || (T?.type === 'kart' ? 2.0 : 5.0);
-    const spanM = Math.max(120, Math.min(260, carL * 32));
+    // Keep the cars readable even in karting. Pack framing can still widen the shot.
+    const spanM = Math.max(48, carL * 21);
     const worldPerPxAt1 = (baseHalfH * 2) / Math.max(1, H);
-    const desired = (W * worldPerPxAt1) / Math.max(1, spanM * scale);
+    const desired = (Math.min(W, H * 1.65) * worldPerPxAt1) / Math.max(1, spanM * scale);
     return Math.max(2.2, Math.min(maxZoom(), desired));
   }
 
@@ -774,7 +775,7 @@ export function makeView(cv) {
     sun.updateMatrixWorld();
   }
 
-  function updateCameraAndShadows(R, tgt, dt) {
+  function updateCameraAndShadows(R, tgt, dt, playbackRate) {
     const needPitch = Math.abs(targetPitch - camPitch) > 1e-4;
     const needYaw = Math.abs(targetYaw - camYaw) > 1e-4;
     if (needPitch || needYaw) {
@@ -912,8 +913,10 @@ export function makeView(cv) {
       } else if (!didCleanCut) {
         if (panTransT > 0) panTransT = Math.max(0, panTransT - dt);
         const tauPos = panTransT > 0 ? 0.34 : Math.max(0.14, 0.24 - Math.min(0.08, (cam.zoom - 1) * 0.004));
-        const sx = dampSpring(focusX, focusVx, wantX, tauPos, dt);
-        const sz = dampSpring(focusZ, focusVz, wantZ, tauPos, dt);
+        // At fast forward a real-time spring can trail by an entire screen.
+        const followDt = dt * Math.max(1, playbackRate);
+        const sx = dampSpring(focusX, focusVx, wantX, tauPos, followDt);
+        const sz = dampSpring(focusZ, focusVz, wantZ, tauPos, followDt);
         focusX = sx.v; focusVx = sx.dv;
         focusZ = sz.v; focusVz = sz.dv;
       }
@@ -1675,7 +1678,7 @@ export function makeView(cv) {
       }
   }
 
-  function draw(R, kind, floaters, dt = 0.016) {
+  function draw(R, kind, floaters, dt = 0.016, playbackRate = 1) {
     fxT += dt;
     if (R?.L) lastCarL = R.L;
     fxSys.tickShakeFlash(dt, calm);
@@ -1711,7 +1714,7 @@ export function makeView(cv) {
 
     lastRaceRef = R || null;
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
-    const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt);
+    const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt, playbackRate);
     syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;

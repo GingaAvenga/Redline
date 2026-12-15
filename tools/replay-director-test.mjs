@@ -38,6 +38,7 @@ import { createDirector, directShot } from '../js/director.js';
   });
 
   // Record 2 frames across lap + angle wrap-around
+  race.cars[0].intent = 'ATTACK_INSIDE';
   race.t = 0;
   ctl.recordStep(race, []);
   race.t = 0.2;
@@ -48,6 +49,8 @@ import { createDirector, directShot } from '../js/director.js';
   ctl.recordStep(race, []);
 
   // Also record beyond 400s (e.g. 850s) with a late incident
+  race.order = [race.cars[0]];
+  Object.assign(race.cars[0], { done: true, ghost: true, intent: 'CRUISE' });
   race.t = 850.0;
   race.cars[0].p = 9.0;
   race.cars[0].s = 100;
@@ -63,14 +66,25 @@ import { createDirector, directShot } from '../js/director.js';
   assert.equal(ov, null);
   assert.equal(els.replaybar.hidden, false);
   assert.equal(lastCut, 1);
+  assert.equal(ctl.focusedIncident().carId, 1);
   assert.equal(followOn, true);
 
   // Interpolate midpoint between t=0 and t=0.2 (s=995 -> s=5 wraps through 0; theta wraps through pi)
   ctl.scrub(0);
+  assert.equal(ctl.focusedIncident(), null);
+  assert.equal(els['rep-label'].textContent, 'Full race replay');
   ctl.togglePlay(); // start playing from t=0
   const midR = ctl.tick(0.1);
   assert.ok(midR, 'tick should return interpolated race state');
   const c0 = midR.cars[0];
+  assert.deepEqual(midR.order, []);
+  assert.equal(c0.done, false);
+  assert.equal(c0.ghost, false);
+  assert.equal(c0.intent, 'ATTACK_INSIDE');
+  ctl.scrub(1);
+  const finish = ctl.tick(0);
+  assert.equal(finish.order[0], finish.cars[0], 'finish order must reference replay cars');
+  assert.equal(finish.cars[0].done, true);
   assert.ok(c0.s < 1 || c0.s > 999, `s should wrap through 0/1000, got ${c0.s}`);
   assert.ok(Math.abs(Math.abs(c0.theta) - Math.PI) < 0.05, `theta should wrap near +/-pi, got ${c0.theta}`);
   assert.ok(Math.abs(c0.x - 5) < 1e-6, `x should interpolate to 5, got ${c0.x}`);
@@ -110,6 +124,34 @@ import { createDirector, directShot } from '../js/director.js';
     id, num: id + 1, name: `Car${id}`, me: id === 0, p, out: false, done: false,
     pitState: 'none', spinT: 0, recState: 'NORMAL', intent: 'CRUISE', ...extra,
   });
+
+  const start = createDirector();
+  const pack = { t: 1, laps: 5, base: 60, G: { L: 1200 }, L: 4, order: [], cars: [mkCar(0, .01), mkCar(1, .02)] };
+  assert.equal(directShot(start, pack, .1), 0);
+  assert.match(start.label, /Lights out/);
+  pack.t = 4;
+  directShot(start, pack, .3);
+  assert.match(start.label, /Car1 vs #1 Car0 · 12 m/);
+  pack.vsc = 1;
+  directShot(start, pack, .3);
+  assert.match(start.label, /Virtual Safety Car/);
+  pack.t = 1;
+  pack.vsc = 0;
+  directShot(start, pack, .1);
+  assert.match(start.label, /Lights out/, 'seek clears restart timers');
+
+  for (const cause of ['pass', 'retirement', 'pit']) {
+    const shot = createDirector();
+    const field = { t: 10, laps: 5, base: 60, order: [], cars: [mkCar(0, .5), mkCar(1, .51)] };
+    directShot(shot, field, .3);
+    if (cause === 'retirement') field.cars[1].out = true;
+    else {
+      if (cause === 'pit') field.cars[1].pitState = 'entry';
+      field.cars[0].p = .515;
+    }
+    directShot(shot, field, .3);
+    assert.equal(shot.swapTimers.has(0), cause === 'pass', cause);
+  }
 
   // 3a. Anti-ping-pong dwell time (6s) and +30% margin
   const d = createDirector();
@@ -166,6 +208,13 @@ import { createDirector, directShot } from '../js/director.js';
   };
   assert.equal(directShot(dPit, Rpit, 0.25), 1, 'pit-exit merge into traffic should be prioritized');
   assert.ok(dPit.label.includes('Pit exit merge'), `expected pit merge label, got "${dPit.label}"`);
+
+  const pitShot = createDirector();
+  const stop = { laps: 10, base: 60, order: [], cars: [mkCar(0, 3), mkCar(1, 3.502), mkCar(2, 3.5)] };
+  assert.equal(directShot(pitShot, stop, .2), 2);
+  stop.cars[0].pitState = 'box';
+  assert.equal(directShot(pitShot, stop, .8), 0, 'show player service during a routine battle');
+  assert.deepEqual(pitShot.focusIds, [0]);
 
   // 3d. Final lap lead battle beats midfield battle
   const dFin = createDirector();

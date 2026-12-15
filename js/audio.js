@@ -853,6 +853,25 @@ export function createAudioEngine() {
 
   const { onEvents } = createEventSfx(() => ({ enabled, ctx, masterGain, impactsBus, noiseBuf, revBuses, world, mic }));
 
+  // Short non-spatial timing cue, through the same limiter and volume as the race.
+  function personalBest() {
+    if (!enabled || ctx?.state !== 'running' || !limiterComp) return;
+    let at = ctx.currentTime;
+    for (const hz of [660, 990]) {
+      const tone = ctx.createOscillator(), env = ctx.createGain();
+      tone.frequency.value = hz;
+      env.gain.setValueAtTime(0, at);
+      env.gain.linearRampToValueAtTime(0.055, at + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, at + 0.24);
+      tone.connect(env);
+      env.connect(limiterComp);
+      tone.onended = () => { tone.disconnect(); env.disconnect(); };
+      tone.start(at);
+      tone.stop(at + 0.25);
+      at += 0.11;
+    }
+  }
+
   function update(R, tier, listenerPose, phase, lightT, effSpeed, rawDt) {
     mic = computeVirtualMic(listenerPose);
     const dt = clamp(rawDt || 0.016, 0.001, 0.1);
@@ -1388,6 +1407,7 @@ export function createAudioEngine() {
     setSuspended,
     loadEngineBank,
     onEvents,
+    personalBest,
     update,
     getDebugState: () => lastDebug,
   };

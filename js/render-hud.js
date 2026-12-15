@@ -14,7 +14,8 @@ export function createHudOverlay(hg, view) {
   const _labelWCache = new Map();
   let _cmpTargetId = 0;
   const cmpDot = (a, b) => (a.me - b.me) || (a.id === _cmpTargetId ? 1 : 0);
-  const cmpRank = (a, b) => (a.out - b.out) || (b.p - a.p);
+  const cmpRank = (a, b) => (a.out - b.out) || (b.done - a.done) ||
+    (a.done && b.done ? b.laps - a.laps || a.finT - b.finT : b.p - a.p);
 
   function fillSorted(cars, cmp) {
     _sorted.length = cars.length;
