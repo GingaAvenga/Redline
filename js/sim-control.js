@@ -112,8 +112,8 @@ export function pitTargetD(R, c, sRelLook) {
   if (c.pitState === 'lane') {
     if (pitStallOccupied(R, slot, c)) return fastD;
     const prevBusy = slot > 0 && pitStallOccupied(R, slot - 1, c);
-    const inEnd = stallS - R.L * 0.25;
-    let inStart = stallS - R.L * 3.0;
+    const inEnd = stallS - R.L * (prevBusy ? 0.25 : 0.9);
+    let inStart = stallS - R.L * (prevBusy ? 3.0 : 4.0);
     if (prevBusy) {
       const prevS = pit.stalls[slot - 1];
       inStart = Math.min(inEnd - R.L * 1.4, Math.max(stallS - R.L * 2.5, prevS + R.L * 0.65));
