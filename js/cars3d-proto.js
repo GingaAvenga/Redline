@@ -164,7 +164,7 @@ export function registerProtoParts() {
     const span = W * 0.92;
 
     // Wide cambered airfoil blade
-    const bladeGeo = buildWingBladeGeo(span, L * 0.105, L * 0.016, 0.12);
+    const bladeGeo = buildWingBladeGeo(span, L * 0.105, L * 0.105, L * 0.016, 0, 0.08, 0.12);
     const blade = setShadow(new THREE.Mesh(bladeGeo, mats.carbon));
     blade.position.set(wingX, wingY, 0);
     g.add(blade);
@@ -222,7 +222,7 @@ export function registerProtoParts() {
 
     // Rear exhaust outlets
     for (const sgn of [-1, 1]) {
-      const ex = addCyl(g, L * 0.016, L * 0.018, L * 0.045, mats.exhaust, -L * 0.475, L * 0.064, sgn * W * 0.075, 0, 0, Math.PI / 2);
+      const ex = addCyl(g, L * 0.016, L * 0.018, L * 0.045, 10, mats.exhaust, -L * 0.475, L * 0.064, sgn * W * 0.075, 0, 0, Math.PI / 2);
       ex.userData.exhaust = true;
     }
 

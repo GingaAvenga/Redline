@@ -42,6 +42,7 @@ function disposeObject(obj) {
   const seenGeo = new Set(), seenMat = new Set(), seenTex = new Set();
   obj.traverse(child => {
     if (child.userData && child.userData.shared) return;
+    if (child.isInstancedMesh) child.dispose?.();
     if (child.geometry && !child.geometry.userData?.shared && !seenGeo.has(child.geometry)) {
       seenGeo.add(child.geometry);
       child.geometry.dispose();
@@ -226,7 +227,7 @@ export function makeView(cv) {
   let camMode = 'iso', post = null, lensZoom = 1;
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
-    if (qCam === 'trackside') camMode = 'trackside';
+    if (qCam === 'trackside' || qCam === 'onboard') camMode = qCam;
     else if (qCam === 'ground' || qCam === 'orbit') camMode = 'ground';
     else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
@@ -236,7 +237,8 @@ export function makeView(cv) {
   let orbitPitch = ORBIT_DEF_PITCH, targetOrbitPitch = ORBIT_DEF_PITCH;
   let orbitDist = ORBIT_DEF_DIST, targetOrbitDist = ORBIT_DEF_DIST;
   let orbitInit = false, orbitIdleT = 99;
-  let activeCamera = camMode === 'ground' || camMode === 'trackside' ? perspCamera : camera;
+  const mountedView = () => camMode === 'trackside' || camMode === 'onboard';
+  let activeCamera = camMode === 'ground' || mountedView() ? perspCamera : camera;
   let shadowExtent = 0;
   let camPitch = ELEVATION, targetPitch = ELEVATION;
   let camYaw = AZIMUTH, targetYaw = AZIMUTH;
@@ -261,7 +263,7 @@ export function makeView(cv) {
   const ovLightEls = ovLights ? Array.from(ovLights.querySelectorAll('i')) : null;
   let fxT = 0;
   let lastShExtent = 0, lastShNear = 0, lastShFar = 0, lastCamHalfW = 0, lastCamHalfH = 0;
-  let cam = { zoom: 1, panX: 0, panY: 0, follow: false, targetId: 0 };
+  let cam = { zoom: 1, panX: 0, panY: 0, follow: mountedView(), targetId: 0 };
   let focusGroupIds = [];
   let targetZoom = 1, manualZoom = false, focusX = 0, focusZ = 0, focusVx = 0, focusVz = 0, focusInit = false;
   let lookDirX = 1, lookDirZ = 0, lookDirInit = false;
@@ -470,7 +472,7 @@ export function makeView(cv) {
   }
 
   function resetCam() {
-    if (camMode === 'trackside') camMode = 'iso';
+    if (mountedView()) camMode = 'iso';
     post = null; lensZoom = 1;
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
     cam.follow = false; cam.targetId = 0; manualZoom = false;
@@ -496,7 +498,7 @@ export function makeView(cv) {
       if (calm) cam.zoom = targetZoom;
     }
     if (!cam.follow) {
-      if (camMode === 'trackside') camMode = 'iso';
+      if (mountedView()) camMode = 'iso';
       focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
       pendingSwitch = false; panTransT = 0;
       gFocusInit = false; gCamInit = false;
@@ -528,7 +530,7 @@ export function makeView(cv) {
   }
 
   function zoomBy(f) {
-    if (camMode === 'trackside') {
+    if (mountedView()) {
       lensZoom = Math.max(0.7, Math.min(1.8, lensZoom * f));
       return;
     }
@@ -554,7 +556,7 @@ export function makeView(cv) {
   cv.addEventListener('wheel', e => {
     e.preventDefault();
     const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-    if (camMode === 'trackside') return zoomBy(f);
+    if (mountedView()) return zoomBy(f);
     if (camMode === 'ground') {
       targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
       if (calm) orbitDist = targetOrbitDist;
@@ -609,14 +611,14 @@ export function makeView(cv) {
           const mx = (px - miniRect.mox) / miniRect.mk;
           const my = (py - miniRect.moy) / miniRect.mk;
           const w = toWorld(mx, my);
-          if (camMode === 'trackside') camMode = 'iso';
+          if (mountedView()) camMode = 'iso';
           cam.follow = false; focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0; pendingSwitch = false; panTransT = 0; targetZoom = cam.zoom;
           cam.panX = w.x; cam.panY = w.z;
         }
         return;
       }
     }
-    if (camMode === 'trackside') return;
+    if (mountedView()) return;
     drag = { kind: 'pan', x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY, pointerId: e.pointerId };
     cv.setPointerCapture(e.pointerId);
   });
@@ -785,6 +787,28 @@ export function makeView(cv) {
     sun.updateMatrixWorld();
   }
 
+  function mountOnboard(entry, carL) {
+    const lens = entry.camAnchors.tcam;
+    const kart = carKind === 'kart';
+    const m = entry.motion;
+    const jolt = calm ? 0 : m.buzz;
+    const pitch = calm ? 0 : m.pitch, roll = calm ? 0 : m.roll;
+    const speed = Math.min(1, m.speed / (kart ? 32 : 85));
+    const down = kart ? .69 : entry.open ? .34 : .16;
+    const pos = perspCamera.position;
+    lens.localToWorld(pos.set(-pitch * carL * .02, jolt * scale * .004, roll * carL * .035));
+    lens.localToWorld(postAim.set(carL, carL * (-down + pitch * .14 + jolt * .004), -roll * carL * .04));
+    lens.localToWorld(perspCamera.up.set(0, carL, roll * carL * .13));
+    perspCamera.up.subVectors(perspCamera.up, pos).normalize();
+    perspCamera.lookAt(postAim);
+    perspCamera.up.set(0, 1, 0);
+    perspCamera.aspect = W / H;
+    perspCamera.fov = Math.min(98, (kart ? 94 : entry.open ? 76 : 65) / lensZoom + speed * 6);
+    perspCamera.near = Math.max(.0002, .05 * scale);
+    perspCamera.updateProjectionMatrix();
+    updateDynamicShadows(pos.x, pos.z, 36, 36, pos.y);
+  }
+
   function updateCameraAndShadows(R, tgt, dt, playbackRate) {
     const needPitch = Math.abs(targetPitch - camPitch) > 1e-4;
     const needYaw = Math.abs(targetYaw - camYaw) > 1e-4;
@@ -829,7 +853,7 @@ export function makeView(cv) {
 
       // Battle centroid & pack velocity lead for 2-4 car battles
       let baseX = w.x, baseZ = w.z, leadWeight = 1.0;
-      if (focusGroupIds.length > 1 && camMode !== 'ground') {
+      if (focusGroupIds.length > 1 && camMode !== 'ground' && camMode !== 'onboard') {
         const aspect = W / Math.max(1, H);
         const curZ = manualZoom ? targetZoom : cam.zoom;
         const visHalfH = baseHalfH / Math.max(1, curZ);
@@ -963,8 +987,17 @@ export function makeView(cv) {
     const halfW = halfH * aspect;
 
     const carL = (R?.L || 4.8) * scale;
-    const targetX = cam.panX + sx, targetZ = cam.panY + sz;
-    if (camMode === 'trackside' && G && tgt) {
+    let targetX = cam.panX + sx, targetZ = cam.panY + sz;
+    if (camMode === 'onboard' && G && tgt) {
+      scene.fog = horizonFog;
+      activeCamera = perspCamera;
+      if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+      skyMesh.visible = true;
+      const entry = carMeshes.get(tgt.id);
+      mountOnboard(entry, carL);
+      targetX = entry.mesh.position.x;
+      targetZ = entry.mesh.position.z;
+    } else if (camMode === 'trackside' && G && tgt) {
       scene.fog = horizonFog;
       activeCamera = perspCamera;
       const last = post;
@@ -1148,10 +1181,59 @@ export function makeView(cv) {
     return _camStep;
   }
 
+  // Use race time so pauses, slow motion and replay seeks never integrate wall time.
+  function updateMotion(m, c, R, idx, ang) {
+    const t = R.t, dt = t - m.time;
+    if (dt === 0) return;
+    const continuous = m.time >= 0 && dt > 0 && dt < .25;
+    const v = c.v || 0, steer = c.in?.str || 0;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const slip = ((c.vy || 0) * ca - (c.vx || 0) * sa) / Math.max(v, 5);
+    const latG = v * (c.omega || 0) / 9.81;
+    const longG = continuous ? (v - m.speed) / (9.81 * dt) : (c.in?.thr || 0) - 2 * (c.in?.brk || 0);
+    const snap = continuous ? (steer - m.steer) / dt : 0;
+    const drive = c.drivetrain;
+    const kick = drive?.lastShiftDir === 1 ? (drive.shiftCutT > 0 ? -.085 : .08 * (drive.pop || 0)) : 0;
+    const lag = continuous ? expAlpha(dt, .085) : 1;
+    const pitch = Math.max(-.15, Math.min(.09, .042 * longG - .035 * (c.in?.brk || 0)));
+    const roll = Math.max(-.16, Math.min(.16, -.047 * latG - .08 * slip - .004 * snap));
+    m.pitch = (1 - lag) * m.pitch + lag * (pitch + kick);
+    m.roll = (1 - lag) * m.roll + lag * roll;
+    const ahead = Math.round((R.L + v * .45) / G.ds);
+    const bend = G.signedK?.[(idx + ahead) % G.N] || 0;
+    let gaze = Math.max(-.46, Math.min(.46, -bend * (R.L + v * .42) - slip * .45));
+    let nearest = 2.5 * R.L, mirror = 0;
+    for (const other of R.cars) {
+      if (other === c || other.out || other.ghost || v < 4) continue;
+      const x = other.x - c.x, y = other.y - c.y;
+      const along = ca * x + sa * y, across = ca * y - sa * x;
+      if (along > .35 * R.L || Math.abs(across) < .4 * R.W || Math.abs(across) > 2.4 * R.W) continue;
+      const gap = Math.abs(along) + .5 * Math.abs(across);
+      if (!(gap < nearest)) continue;
+      nearest = gap;
+      mirror = -Math.sign(across);
+    }
+    // A short check on overlap, then eyes forward even if the battle continues.
+    if (!continuous || !mirror) m.mirror = 0;
+    if (mirror && mirror !== m.mirror) {
+      m.mirror = mirror;
+      m.glanceEnd = t + .23;
+    }
+    if (mirror && t < m.glanceEnd) gaze = mirror * .68;
+    m.gaze = continuous ? m.gaze + (gaze - m.gaze) * expAlpha(dt, .075) : gaze;
+    let rough = false;
+    for (const s of c.wheelSurf || []) {
+      if (s === 'kerb' || s === 'grass' || s === 'gravel' || s === 'dirt') rough = true;
+    }
+    m.buzz = Math.min(v / 24, 1) * (rough ? 1 : .07) * (.65 * Math.sin(t * 109) + .35 * Math.sin(t * 157));
+    m.speed = v; m.steer = steer; m.time = t;
+  }
+
   function syncVehicles(R, kind, carL, useDotAssist, dt) {
     if (!R || !G) return;
     if (carKind !== kind) { clearCars(); carKind = kind; }
     const u = G.hw, carW = R.W || R.L * 0.42;
+    const onboardCar = camMode === 'onboard' ? R.cars[cam.targetId] || R.cars[0] : null;
     const chance = rate => Math.random() < (1 - Math.exp(-rate * dt));
 
       for (const c of R.cars) {
@@ -1189,6 +1271,8 @@ export function makeView(cv) {
             updateRig: built.updateRig || null,
             setNumber: built.setNumber || null,
             camAnchors: built.camAnchors || null,
+            open: kind === 'kart' || !!built.slots?.cockpit?.children[0]?.userData.driver,
+            motion: { time: -1, speed: 0, steer: 0, pitch: 0, roll: 0, gaze: 0, buzz: 0 },
           };
           carMeshes.set(c.id, entry);
         }
@@ -1249,6 +1333,17 @@ export function makeView(cv) {
             kind === 'gp' && !!R.feat?.aa && R.sc <= 0 && c.pitT <= 0 && !c.out && !c.braking &&
             G.cn[sIdx] < 0.08 && (c.v || 0) > 45
           );
+          const mounted = c === onboardCar;
+          const close = onboardCar ? Math.hypot(c.x - onboardCar.x, c.y - onboardCar.y) < 35
+            : activeCamera === perspCamera ? entry.mesh.position.distanceTo(perspCamera.position) < 65 * scale
+            : carL * H * cam.zoom > 32 * baseHalfH;
+          _rigState.skipDriver = useDotAssist || (!mounted && !close);
+          _rigState.motion = null;
+          if (mounted || (entry.open && !_rigState.skipDriver)) {
+            updateMotion(entry.motion, c, R, sIdx, ang);
+            _rigState.motion = entry.motion;
+          }
+          _rigState.gear = c.drivetrain?.gear || 0;
           _rigState.steer = c.in?.str || 0;
           _rigState.v = c.v || 0;
           _rigState.time = R.t;
@@ -1729,8 +1824,11 @@ export function makeView(cv) {
 
     lastRaceRef = R || null;
     const tgt = R && R.cars[0] ? (R.cars[cam.targetId] || R.cars[0]) : null;
+    // The live anchor must include this frame's banking, suspension and steering.
+    const onboard = camMode === 'onboard' && G && tgt;
+    if (onboard) syncVehicles(R, kind, R.L * scale, false, dt);
     const { targetX, targetZ, halfW, halfH, carL, useDotAssist } = updateCameraAndShadows(R, tgt, dt, playbackRate);
-    syncVehicles(R, kind, carL, useDotAssist, dt);
+    if (!onboard) syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
       trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null, !!(R?.sc || R?.vsc));
@@ -1795,11 +1893,11 @@ export function makeView(cv) {
     resetAngle,
     resetCam,
     setCamMode: mode => {
-      const next = mode === 'trackside' ? 'trackside' : (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      const next = mode === 'trackside' || mode === 'onboard' ? mode : (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
       if (next === camMode) return;
       camMode = next;
       post = null;
-      if (next === 'trackside') setFollow(true);
+      if (mountedView()) { lensZoom = 1; setFollow(true); }
       if (next === 'ground') orbitInit = false;
       layout();
     },

@@ -177,12 +177,12 @@ export function registerHyperParts() {
     const span = W * 0.94;
 
     // Main lower plane + upper DRS/flap element
-    const mainGeo = buildWingBladeGeo(span, L * 0.085, L * 0.075, L * 0.011, 0.02, 0.09, 0.10, 0);
+    const mainGeo = buildWingBladeGeo(span, L * 0.085, L * 0.075, L * 0.011, L * 0.004, 0.09, 0.10, 0);
     const mainWing = setShadow(new THREE.Mesh(mainGeo, mats.carbon));
     mainWing.position.set(wingX, wingY, 0);
     g.add(mainWing);
 
-    const flapGeo = buildWingBladeGeo(span * 0.98, L * 0.048, L * 0.044, L * 0.008, 0.02, 0.12, 0.26, 0);
+    const flapGeo = buildWingBladeGeo(span * 0.98, L * 0.048, L * 0.044, L * 0.008, L * 0.004, 0.12, 0.26, 0);
     const flapWing = setShadow(new THREE.Mesh(flapGeo, mat2));
     flapWing.position.set(wingX - L * 0.042, wingY + L * 0.024, 0);
     g.add(flapWing);

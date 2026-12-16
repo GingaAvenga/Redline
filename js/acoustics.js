@@ -532,7 +532,7 @@ export function computeVirtualMic(camPose) {
   const uy = Number.isFinite(camPose.uy) ? camPose.uy : 0;
   const uz = Number.isFinite(camPose.uz) ? camPose.uz : 1;
 
-  if (mode === 'ground' || mode === 'trackside') {
+  if (mode === 'ground' || mode === 'trackside' || mode === 'onboard') {
     return {
       x: camPose.camX || 0,
       y: camPose.camY || 0,

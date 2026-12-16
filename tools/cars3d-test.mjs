@@ -13,10 +13,12 @@ class Vector3 {
   addVectors(a, b) { this.x = a.x + b.x; this.y = a.y + b.y; this.z = a.z + b.z; return this; }
   subVectors(a, b) { this.x = a.x - b.x; this.y = a.y - b.y; this.z = a.z - b.z; return this; }
   multiplyScalar(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
+  lerpVectors(a, b, t) { return this.set(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z)); }
   length() { return Math.hypot(this.x, this.y, this.z); }
 }
 class Quaternion {
   constructor() { this.x = 0; this.y = 0; this.z = 0; this.w = 1; }
+  copy(q) { return Object.assign(this, q); }
   setFromUnitVectors(u, v) {
     const r = u.x * v.x + u.y * v.y + u.z * v.z + 1;
     if (r < 1e-6) {
@@ -140,6 +142,7 @@ class Object3D {
     this.userData = {};
     this.name = '';
   }
+  updateMatrix() { this.matrix = this; }
   add(...objs) { for (const o of objs) { if (o) this.children.push(o); } return this; }
   remove(o) { const i = this.children.indexOf(o); if (i >= 0) this.children.splice(i, 1); return this; }
   traverse(fn) { fn(this); for (const c of this.children) c.traverse(fn); }
@@ -149,7 +152,25 @@ class Mesh extends Object3D {
   constructor(geometry, material) { super(); this.geometry = geometry; this.material = material; }
 }
 
+class InstancedMesh extends Mesh {
+  constructor(geometry, material, count) {
+    super(geometry, material);
+    this.isInstancedMesh = true;
+    this.count = count;
+    this.instanceMatrix = {};
+    this.instanceColor = {};
+  }
+  setMatrixAt(i, obj) {
+    assert.ok(i < this.count);
+    for (const v of [obj.position, obj.scale, obj.rotation, obj.quaternion])
+      for (const k of ['x', 'y', 'z']) assert.ok(Number.isFinite(v[k]));
+    assert.ok(Number.isFinite(obj.quaternion.w));
+  }
+  setColorAt() {}
+}
+
 const THREE_MOCK = {
+  InstancedMesh,
   Vector2, Vector3, Quaternion, Euler, Color, BufferAttribute, BufferGeometry,
   BoxGeometry, CylinderGeometry, SphereGeometry, ConeGeometry, PlaneGeometry,
   RingGeometry, TorusGeometry, LatheGeometry, ExtrudeGeometry, TubeGeometry,
@@ -347,7 +368,56 @@ for (const kind of ['kart', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
     assert.equal(typeof rig.setNumber, 'function', 'kart must expose setNumber');
     rig.setNumber(21);
     const kartBody = rig.chassisGroup || rig.group;
-    assert.ok(kartBody.children.length >= 25, `kart must have detailed procedural geometry, got ${kartBody.children.length} children`);
+    const driver = kartBody.children.find(c => c.name === 'driver');
+    assert.ok(driver?.children.some(c => c.isInstancedMesh), 'kart must have an articulated suit');
+    assert.ok(kartBody.children.length + driver.children.length >= 25, 'kart must retain detailed geometry');
+  }
+}
+// Check the actual grip, elbow bend and clearance at both scale extremes and on a lock reversal.
+for (const kind of ['gp', 'formula', 'indy', 'kart']) {
+  const kart = kind === 'kart';
+  for (const L of [.06, 5]) {
+    const rig = buildCarMesh(kind, L, '#c10010', '#ffffff');
+    const cockpit = kart ? rig.chassisGroup : rig.slots.cockpit.children[0];
+    const { arms, head, wheel } = cockpit.userData.driver;
+    const grip = L * (kart ? .056 : .013);
+    const bone = L * (kart ? .108 : .031);
+    const length = (a, b) => new Vector3().subVectors(a, b).length();
+    assert.equal(wheel.rotation.order, 'ZXY');
+    for (const steer of [-1, 1, -.96, -.7, -.4, 0, .4, .7, .96, 1]) {
+      const motion = { pitch: -.18, roll: .16 * steer, gaze: -.68 * steer, buzz: -1 };
+      rig.updateRig({ steer, motion, gear: 4, v: 50 });
+      assert.ok(Math.abs(head.rotation.y - motion.gaze) < 1e-8);
+      assert.ok(head.rotation.z < -.18);
+      for (const { side, shoulder, elbow, hand } of arms) {
+        const w = hand.position, a = wheel.rotation.x, tilt = wheel.rotation.z;
+        const d = new Vector3().subVectors(w, wheel.position);
+        const dy = d.y * Math.cos(tilt) - d.x * Math.sin(tilt);
+        assert.ok(Math.abs(d.x * Math.cos(tilt) + d.y * Math.sin(tilt)) < 1e-8);
+        assert.ok(Math.abs(dy * Math.cos(a) + d.z * Math.sin(a)) < 1e-8);
+        assert.ok(Math.abs(d.z * Math.cos(a) - dy * Math.sin(a) - side * grip) < 1e-8);
+        assert.ok(elbow.z * side > 0);
+        for (const end of [shoulder, w]) {
+          assert.ok(Math.abs(length(end, elbow) - bone) < 1e-8, kind + ' fixed bone length');
+        }
+        if (kart) {
+          assert.ok(w.x + hand.scale.y < .12 * L || w.y - hand.scale.y > .19 * L, 'glove clear of Nassau panel');
+        } else {
+          assert.ok(w.y - hand.scale.y > .114 * L, 'glove above cockpit floor');
+          assert.ok(w.y + hand.scale.y < .156 * L, 'glove below halo');
+          assert.ok(Math.abs(elbow.z) < .038 * L, 'elbow inside coaming');
+        }
+      }
+    }
+    const before = head.rotation.y;
+    rig.updateRig({ steer: 0, skipDriver: true });
+    assert.equal(head.rotation.y, before);
+    assert.equal(wheel.rotation.x, 1.15);
+    if (!kart) {
+      rig.setPart('cockpit', 'default');
+      rig.updateRig({ steer: -.5 });
+      assert.equal(rig.slots.cockpit.children[0].userData.driver.wheel.rotation.x, -.575);
+    }
   }
 }
 const sc = buildSafetyCarMesh(4.8);
@@ -465,6 +535,24 @@ for (const [kind, expectedSlots, testSlot] of [
     assert.equal(rig.slots[testSlot].children[0], customPart);
     assert.equal(rig.setPart(testSlot, 'default'), true, `${kind} setPart must restore default`);
   }
+}
+
+// A rival's rear wing must keep the same silhouette on short and long circuits.
+for (const kind of ['proto', 'hyper']) {
+  const wing = L => {
+    const points = [];
+    const rig = buildCarMesh(kind, L, '#2266cc', '#ffffff');
+    rig.group.traverse(mesh => {
+      if (mesh.material) assert.equal(typeof mesh.material.dispose, 'function', kind + ' material must support class changes');
+    });
+    rig.slots.rearWing.traverse(mesh => {
+      const positions = mesh.geometry?.attributes.position?.array;
+      if (positions) for (const p of positions) points.push(p / L);
+    });
+    return points;
+  };
+  const short = wing(4), long = wing(.15);
+  assert.ok(short.length && short.every((p, i) => Math.abs(p - long[i]) < 1e-5), kind + ' wing scale');
 }
 
 // 8. Verify PART_SPECS export, multi-stage slot deformation/stubs, and real-part debris meshes

@@ -42,6 +42,8 @@ Press **S** or click **Send it** when your driver is closing on another car. The
 
 On road courses, drivers can show the nose to invite a defensive move, leave space to accelerate earlier or take the outside to gain the inside at the next turn. Each driver remembers how often individual rivals covered the line or locked up or went off in those encounters. TV (**T**) looks for the setup and holds close pairs through a counterattack. Cycle cameras with **V**.
 
+**Onboard** (**O**) puts the camera and microphone above the driver or on the roof. Select a car on the leaderboard to ride with it in a race or replay. Use **+** and **−** to adjust the field of view.
+
 **Trackside** follows the cars from fixed barrier and tower positions with a microphone at each lens. Overlapping sectors let the camera pan and zoom through a corner or a close battle before handing off. TV usually holds each shot for 3–6 seconds of race time and can cut early for incidents or pit stops. Try it at 1× with sound (**M**) for a flyby.
 
 Hover over the tire temperature to see wear, heat and flat spots by wheel. Traffic puts down rubber and scatters marbles. These affect grip and the choice of line. A two-tire stop replaces the more worn or flat-spotted side and keeps the other pair.

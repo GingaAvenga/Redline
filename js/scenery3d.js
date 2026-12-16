@@ -875,7 +875,7 @@ export function createOccluderGhoster(mask, scale) {
       uniforms.uOccCamDir.value.set(camOffset.x - fx, camOffset.y - fy, camOffset.z - fz).normalize();
       return;
     }
-    if (camMode === 'ground') {
+    if (camMode === 'ground' || camMode === 'onboard') {
       uniforms.uOccCam.value.set(0, 0, 0, 0.06);
       uniforms.uOccFocus.value.set(0, 0, 0, 0);
       return;

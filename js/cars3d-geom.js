@@ -491,6 +491,24 @@ export function mergeStaticMeshes(root, opts = {}) {
   return root;
 }
 
+export function gearDisplay(gear) {
+  return getPooledMat('gear-' + gear, () => {
+    const map = makeCanvasTexture(128, 64, ctx => {
+      ctx.fillStyle = '#0a1118';
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 50px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(gear || 'N', 64, 56);
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i < gear ? '#55ffc5' : '#203f51';
+        ctx.fillRect(5 + i * 15, 4, 12, 6);
+      }
+    });
+    return new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  });
+}
+
 export function makeNumberDecalMaterial(num, bgColor) {
   if (typeof document === 'undefined') {
     return makeStdMat(colorLuma(bgColor) > 0.45 ? 0x11151d : 0xf6f8fc, 0.35, 0.1, {
@@ -1629,6 +1647,105 @@ export function computeWheelVisualY(wa, i, state, scale = 1) {
 
 function _isRoughSurface(s) {
   return s === 'grass' || s === 'dirt' || s === 'gravel';
+}
+
+// Work in the sprung chassis frame (+X forward, +Z right). Spin about the tilted column.
+export function createDriver(parent, wheel, L, mat1, mat2, kart = false) {
+  const driver = new THREE.Group();
+  driver.name = 'driver';
+  driver.userData.noMerge = true;
+  parent.add(driver);
+  wheel.rotation.order = 'ZXY';
+  const baseY = wheel.position.y;
+  const tilt = wheel.rotation.z;
+  const grip = L * (kart ? .056 : .013);
+  const radius = L * (kart ? .019 : .0058);
+  const bone = L * (kart ? .108 : .031);
+  const headR = L * (kart ? .076 : .028);
+  const head = setShadow(new THREE.Mesh(new THREE.SphereGeometry(headR, 16, 12), mat2));
+  head.name = 'helmet';
+  const glass = new THREE.CylinderGeometry(headR * 1.025, headR * 1.04, headR * .54, 16, 1, true, -1.24, 2.48);
+  glass.rotateY(Math.PI / 2);
+  const visor = new THREE.Mesh(glass, getSharedAssets().mats.glass);
+  visor.position.y = headR * .07;
+  head.add(visor);
+
+  // One draw for the suit, sleeves, elbows, gloves and thumbs.
+  const fabric = getPooledMat('driver', () => makeStdMat(0xffffff, .62, .06));
+  const suit = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), fabric, 13);
+  suit.receiveShadow = true;
+  driver.add(head, suit);
+  const torso = new THREE.Object3D();
+  torso.scale.set(kart ? .064 * L : .026 * L, kart ? .092 * L : .013 * L, kart ? .072 * L : .024 * L);
+  const arms = [-1, 1].map(side => ({
+    side, shoulder: new THREE.Vector3(), elbow: new THREE.Vector3(),
+    upper: new THREE.Object3D(), lower: new THREE.Object3D(), joint: new THREE.Object3D(),
+    cuff: new THREE.Object3D(), hand: new THREE.Object3D(), thumb: new THREE.Object3D(),
+  }));
+  const axis = new THREE.Vector3();
+  const glove = new THREE.Color(0xf2f4fa);
+  let index = 0;
+  function draw(part, color) {
+    part.updateMatrix();
+    suit.setMatrixAt(index, part.matrix);
+    suit.setColorAt(index++, color);
+  }
+  function sleeve(part, a, b) {
+    aimStrut(part, a, b);
+    part.scale.set(radius, part.scale.y * .5 + radius * .65, radius);
+    draw(part, mat1.color);
+  }
+  function update(state) {
+    const motion = state?.motion;
+    const pitch = motion?.pitch || 0, roll = motion?.roll || 0;
+    const buzz = motion?.buzz || 0, gaze = motion?.gaze || 0;
+    const dx = -headR * pitch * .8, dz = headR * (roll * .55 - gaze * .12);
+    torso.position.set(L * (kart ? -.065 : -.012) + dx * .55, baseY - L * (kart ? .063 : .008), dz * .45);
+    torso.rotation.set(roll * .38, gaze * .16, (kart ? .22 : 0) + pitch * .42);
+    head.position.set(L * (kart ? -.055 : -.014) + dx, baseY + L * (kart ? .067 : .009) + headR * buzz * .035, dz);
+    head.rotation.set(roll + buzz * .014, gaze, pitch + buzz * .023);
+    wheel.position.y = baseY + radius * buzz * .11;
+    const angle = wheel.rotation.x;
+    index = 0;
+    draw(torso, mat1.color);
+    for (const { side, shoulder, elbow, upper, lower, joint, cuff, hand, thumb } of arms) {
+      shoulder.set(torso.position.x + L * (kart ? .007 : .009),
+        baseY + radius * (side * roll - .2), torso.position.z + side * L * (kart ? .055 : .019));
+      const wrist = hand.position;
+      const rise = -side * grip * Math.sin(angle);
+      wrist.set(wheel.position.x - rise * Math.sin(tilt), wheel.position.y + rise * Math.cos(tilt), side * grip * Math.cos(angle));
+
+      // Equal bone lengths put the elbow on a circle halfway along the reach.
+      axis.subVectors(wrist, shoulder);
+      const reach = axis.length();
+      axis.multiplyScalar(1 / reach);
+      const down = kart ? -.85 : -.32;
+      const dot = down * axis.y + side * axis.z;
+      elbow.set(-dot * axis.x, down - dot * axis.y, side - dot * axis.z);
+      elbow.multiplyScalar(Math.sqrt(Math.max(0, bone * bone - reach * reach * .25)) / elbow.length());
+      elbow.x += (shoulder.x + wrist.x) * .5;
+      elbow.y += (shoulder.y + wrist.y) * .5;
+      elbow.z += (shoulder.z + wrist.z) * .5;
+      sleeve(upper, shoulder, elbow);
+      sleeve(lower, elbow, wrist);
+      joint.position.copy(elbow);
+      joint.scale.set(radius, radius, radius);
+      draw(joint, mat1.color);
+      cuff.quaternion.copy(lower.quaternion);
+      cuff.position.lerpVectors(wrist, elbow, .22);
+      cuff.scale.set(radius * 1.04, radius * .64, radius * 1.04);
+      draw(cuff, mat2.color);
+      hand.rotation.order = 'ZXY';
+      hand.rotation.set(angle, 0, tilt);
+      hand.scale.set(radius * 1.1, radius * 1.36, radius);
+      draw(hand, glove);
+      thumb.position.set(wrist.x - radius * .62, wrist.y - rise * .22, wrist.z * .78);
+      thumb.scale.set(radius * .68, radius * .6, radius * .65);
+      draw(thumb, glove);
+    }
+    suit.instanceMatrix.needsUpdate = suit.instanceColor.needsUpdate = true;
+  }
+  return { update, arms, head, wheel };
 }
 
 export function createChassisRig(kind, L, W) {

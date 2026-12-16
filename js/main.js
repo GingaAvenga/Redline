@@ -123,10 +123,11 @@ function setAcousticRays(on) {
   $('rays-btn')?.setAttribute('aria-pressed', S.acousticRays);
   save();
 }
+const cameraModes = ['iso', 'ground', 'trackside', 'onboard', 'top'];
 function setCamMode(mode) {
-  const m = mode === 'trackside' ? 'trackside' : (mode === 'top' || mode === '2d') ? 'top' : mode === 'ground' ? 'ground' : 'iso';
-  view.setCamMode(m);
-  if (m !== 'ground' && m !== 'trackside') { S.camMode = m; save(); }
+  view.setCamMode(mode);
+  const m = view.getCam().mode;
+  if (m === 'iso' || m === 'top') { S.camMode = m; save(); }
 }
 if (!new URLSearchParams(location.search).get('cam') && S.camMode === 'top') view.setCamMode('top');
 // TV camera: a director follows the most exciting battle on track (js/director.js).
@@ -437,7 +438,7 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
-    else if (a === 'iso' || a === 'top' || a === 'ground' || a === 'trackside') setCamMode(a);
+    else if (cameraModes.includes(a)) setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
     else if (a === 'reset-angle') view.resetAngle();
@@ -464,7 +465,8 @@ document.addEventListener('keydown', e => {
   else if (k === 'b') toggleBox();
   else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
   else if (k === 't') setTv(!tv);
-  else if (k === 'v') { const m = view.getCam().mode; setCamMode(m === 'iso' ? 'ground' : m === 'ground' ? 'trackside' : m === 'trackside' ? 'top' : 'iso'); }
+  else if (k === 'v') setCamMode(cameraModes[(cameraModes.indexOf(view.getCam().mode) + 1) % cameraModes.length]);
+  else if (k === 'o') setCamMode('onboard');
   else if (k === 'm') setAudioOn(!audioOn);
   else if (k === 'a') setAcousticRays(!S.acousticRays);
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
@@ -629,10 +631,7 @@ const _speedBtns = Array.from(document.querySelectorAll('[data-speed]'));
 const _tireBtns = Array.from(document.querySelectorAll('[data-tires]'));
 const _camFollowBtn = document.querySelector('[data-cam="follow"]');
 const _camTvBtn = document.querySelector('[data-cam="tv"]');
-const _camIsoBtn = document.querySelector('[data-cam="iso"]');
-const _camGroundBtn = document.querySelector('[data-cam="ground"]');
-const _camPostBtn = document.querySelector('[data-cam="trackside"]');
-const _camTopBtn = document.querySelector('[data-cam="top"]');
+const _cameraButtons = cameraModes.map(mode => document.querySelector('[data-cam="' + mode + '"]'));
 function liveTiming(me, pos, racing) {
   $('timing').hidden = !racing;
   if (!racing) return;
@@ -743,10 +742,7 @@ function hud() {
   const setPressed = (el, on) => { if (!el) return; const v = String(!!on); if (el.getAttribute('aria-pressed') !== v) el.setAttribute('aria-pressed', v); };
   setPressed(_camFollowBtn, cm.follow && !tv);
   setPressed(_camTvBtn, !!tv);
-  setPressed(_camIsoBtn, cm.mode === 'iso');
-  setPressed(_camGroundBtn, cm.mode === 'ground');
-  setPressed(_camPostBtn, cm.mode === 'trackside');
-  setPressed(_camTopBtn, cm.mode === 'top');
+  for (const button of _cameraButtons) setPressed(button, cm.mode === button.dataset.cam);
   const tiltBox = $('camtilt');
   if (tiltBox) {
     if (tiltBox.hidden !== (cm.mode !== 'iso')) tiltBox.hidden = cm.mode !== 'iso';

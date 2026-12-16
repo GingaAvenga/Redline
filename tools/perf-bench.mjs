@@ -95,6 +95,7 @@ function createThreeBenchMock() {
     normalize() { const l = this.length() || 1; this.x /= l; this.y /= l; this.z /= l; return this; }
     clone() { return new Vector3(this.x, this.y, this.z); }
     distanceTo(v) { return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z); }
+    lerpVectors(a, b, t) { return this.copy(a).lerp(b, t); }
     lerp(v, t) { return this.set(this.x + (v.x - this.x) * t, this.y + (v.y - this.y) * t, this.z + (v.z - this.z) * t); }
     applyQuaternion(q) {
       const x = this.x, y = this.y, z = this.z;
@@ -135,6 +136,7 @@ function createThreeBenchMock() {
       this.w = c1 * c2 * c3 - s1 * s2 * s3;
       return this;
     }
+    copy(q) { return Object.assign(this, q); }
     setFromUnitVectors(u, v) {
       const r = u.x * v.x + u.y * v.y + u.z * v.z + 1;
       if (r < 1e-6) { this.x = 1; this.y = 0; this.z = 0; this.w = 0; }
@@ -428,6 +430,13 @@ function createThreeBenchMock() {
       this.rotation.y = Math.atan2(dx, dz);
       const dy = ty - this.position.y, horiz = Math.hypot(dx, dz) || 1;
       this.rotation.x = -Math.atan2(dy, horiz);
+    }
+    localToWorld(v) {
+      for (let node = this; node; node = node.parent) {
+        node.updateMatrix();
+        v.applyQuaternion(node.quaternion).addVectors(v, node.position);
+      }
+      return v;
     }
     updateMatrixWorld() { this.updateMatrix(); }
     getWorldDirection(v) { return v.set(0, 0, -1).applyQuaternion(this.quaternion); }
@@ -742,7 +751,7 @@ if (want('render')) {
   const view = mods.render.makeView(document.createElement('canvas'));
   view.setTrack(TRACKS.monza);
   view.setFollow(true);
-  for (const mode of ['iso', 'trackside']) {
+  for (const mode of ['iso', 'onboard', 'trackside']) {
     const { R, rng } = benchRace(TIER.gp, 'monza');
     view.setCamMode(mode);
     view.setFocusGroup([0, 1, 2]);
@@ -755,6 +764,12 @@ if (want('render')) {
       const t0 = performance.now();
       view.draw(R, 'gp', [], .02);
       ms += performance.now() - t0;
+      if (mode === 'onboard') {
+        const mic = view.getListener(), car = R.cars[0];
+        assert.equal(mic.mode, mode);
+        assert.ok(Math.hypot(mic.camX - car.x, mic.camY - car.y) < .2 * R.L);
+        assert.ok(counts.camera.near < .01 && counts.camera.fov > 60);
+      }
       if (mode === 'trackside') {
         assert.ok(counts.camera.fov >= 1.5 && counts.camera.fov <= 32);
         assert.equal(view.getListener().mode, mode);
@@ -762,6 +777,35 @@ if (want('render')) {
     }
     const st = countTreeStats(counts.scene);
     console.log(`${mode.padEnd(10)} | ${(ms / 120).toFixed(3)} ms/frame | main=${st.draws} | shadow=${st.shadowDraws} | hudOps/f=${((canvasStats.ctxCalls - calls) / 120).toFixed(0)} | measureText/f=${((canvasStats.measureTextCalls - meas) / 120).toFixed(1)} | projUpdates/f=${((counts.projMatrixUpdates - proj) / 120).toFixed(1)}`);
+  }
+  // Rewind to the same braking battle. Wall time must not alter the helmet or grips.
+  {
+    const { R } = benchRace(TIER.gp, 'monza');
+    const [car, rival] = R.cars;
+    view.setCamMode('onboard');
+    Object.assign(car, { theta: 0, v: 45, vx: 45, vy: 0, omega: .6, wheelSurf: ['kerb'] });
+    Object.assign(rival, { x: car.x - 1, y: car.y - 2 });
+    for (const c of R.cars.slice(2)) c.x += 100;
+    const sample = dt => {
+      const frames = [];
+      for (let i = 0; i < 24; i++) {
+        R.t = 1 + .02 * i;
+        car.in = { brk: 1, str: i < 10 ? 1 : -1 };
+        car.v = 45 - .35 * i;
+        view.draw(R, 'gp', [], dt);
+        let driver;
+        counts.scene.traverse(o => { if (!driver && o.userData?.driver) driver = o.userData.driver; });
+        const { x, y, z } = driver.head.rotation;
+        frames.push([x, y, z, driver.arms[0].hand.position.y]);
+      }
+      return frames;
+    };
+    const poses = sample(.02);
+    assert.deepEqual(sample(.01), poses);
+    assert.ok(poses[0][1] > .6 && poses.at(-1)[1] < .5, 'mirror glance must end');
+    assert.ok(poses[9][2] < -.05 && poses[9][0] < 0, 'braking pitch and cornering roll');
+    assert.ok(poses[9][3] > poses[10][3], 'countersteer must reverse the grip height');
+    view.setCamMode('trackside');
   }
   // Exercise the low lens limit on a fast flyby, outside the timed frames.
   const { R } = benchRace(TIER.gp, 'monza');

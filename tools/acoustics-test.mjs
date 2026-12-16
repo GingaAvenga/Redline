@@ -110,6 +110,8 @@ assert.ok(bristol.stats.avgConcrete > 0.3, `Bristol concrete bowl (${bristol.sta
   const barWorld = buildAcousticWorld(barTrack, null);
   assert.ok(barWorld.stats.avgConcrete > 0.02, 'Barrier-only world must register concrete reverb');
   const car = { x: 0, y: 0, z: 0, s: 0, d: 0 };
+  const onboard = computeVirtualMic({ mode: 'onboard', camX: 45, camY: -17, camZ: 1.12, rx: -.6 });
+  assert.deepEqual([onboard.x, onboard.y, onboard.z, onboard.rx], [45, -17, 1.12, -.6]);
   const isoMic = computeVirtualMic({ mode: 'iso', zoom: 2.5, targetX: 0, targetY: 0, targetZ: 0, camX: 10, camY: -50, camZ: 90 });
   const acIso = solveCarAcoustics(barWorld, car, isoMic, { maxReflections: 2 });
   assert.ok(acIso.reflections.length >= 1, `Elevated 3D iso mic (z=${isoMic.z.toFixed(1)}m) must reflect off close barrier`);

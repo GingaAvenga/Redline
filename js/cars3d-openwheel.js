@@ -1,7 +1,7 @@
 // Modular 9-slot 3D open-wheel car part registry, part builders, and articulated rig.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES, PART_SPECS, registerPartSpec, getPartSpec } from './data.js';
-import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh, mergeStaticMeshes, createChassisRig, computeWheelVisualY } from './cars3d-geom.js';
+import { setShadow, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, buildExtrudedPlateGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBoostMesh, mergeStaticMeshes, createDriver, gearDisplay, createChassisRig, computeWheelVisualY } from './cars3d-geom.js';
 
 export { PART_SPECS, registerPartSpec, getPartSpec };
 
@@ -555,40 +555,23 @@ function registerDefaultOpenWheelParts() {
       const g = new THREE.Group();
 
       // Dark recessed cockpit tub interior (sits cleanly above monocoque deck, zero z-fighting)
-      const well = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.165, L * 0.012, W * 0.140), mats.carbon));
-      well.position.set(L * 0.012, L * 0.116, 0);
+      const well = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.165, L * 0.004, W * 0.18), mats.carbon));
+      well.position.set(L * 0.012, L * 0.112, 0);
       g.add(well);
 
       // Contoured headrest padding
       const pad = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.045, L * 0.018, W * 0.132), mat2));
-      pad.position.set(-L * 0.058, L * 0.130, 0);
+      pad.position.set(-L * 0.069, L * 0.130, 0);
       g.add(pad);
-
-      // Low-tucked driver shoulders, arms, realistic helmet (r=0.031*L) & visor
-      const torso = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.07, L * 0.020, W * 0.115), mat1));
-      torso.position.set(-L * 0.018, L * 0.122, 0);
-      g.add(torso);
-      for (const sgn of [-1, 1]) {
-        const arm = setShadow(new THREE.Mesh(new THREE.BoxGeometry(L * 0.075, L * 0.011, W * 0.026), mat1));
-        arm.position.set(L * 0.036, L * 0.124, sgn * W * 0.044);
-        arm.rotation.y = sgn * 0.22;
-        g.add(arm);
-      }
-
-      const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.031, 14, 10), mat2));
-      helm.position.set(-L * 0.014, L * 0.138, 0);
-      g.add(helm);
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(L * 0.028, L * 0.012, L * 0.046), mats.glass);
-      visor.position.set(L * 0.006, L * 0.140, 0);
-      g.add(visor);
 
       // Compact rectangular steering wheel on live column pivot
       const swPivot = new THREE.Group();
-      swPivot.position.set(L * 0.075, L * 0.124, 0);
+      swPivot.position.set(L * 0.049, L * 0.134, 0);
       swPivot.rotation.z = -0.32;
-      swPivot.add(new THREE.Mesh(new THREE.BoxGeometry(L * 0.007, L * 0.016, W * 0.068), mats.carbon));
-      const dash = new THREE.Mesh(new THREE.BoxGeometry(L * 0.008, L * 0.006, W * 0.034), mats.titanium);
-      dash.position.set(-L * 0.002, L * 0.002, 0);
+      swPivot.add(new THREE.Mesh(new THREE.BoxGeometry(L * 0.007, L * 0.016, L * 0.026), mats.carbon));
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(L * .014, L * .007), gearDisplay(0));
+      dash.rotation.y = -Math.PI / 2;
+      dash.position.set(-L * .0037, L * .001, 0);
       swPivot.add(dash);
       g.add(swPivot);
 
@@ -604,18 +587,18 @@ function registerDefaultOpenWheelParts() {
 
       // Slim 3-point Halo (Formula / GP) or Aeroscreen (Indy)
       const haloMat = m.isIndy ? mats.titanium : mats.carbon;
-      const haloR = Math.max(0.0024, L * 0.0052);
+      const haloR = L * 0.0052;
       const frontPillarCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(L * 0.110, L * 0.118, 0),
         new THREE.Vector3(L * 0.090, L * 0.142, 0),
-        new THREE.Vector3(L * 0.052, L * 0.154, 0),
+        new THREE.Vector3(L * 0.071, L * 0.163, 0),
       ]);
       g.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(frontPillarCurve, 10, haloR, 6, false), haloMat)));
 
       for (const sgn of [-1, 1]) {
         const hoopCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(L * 0.052, L * 0.154, 0),
-          new THREE.Vector3(L * 0.005, L * 0.155, sgn * W * 0.105),
+          new THREE.Vector3(L * 0.071, L * 0.163, 0),
+          new THREE.Vector3(L * 0.005, L * 0.161, sgn * W * 0.117),
           new THREE.Vector3(-L * 0.065, L * 0.132, sgn * W * 0.105),
         ]);
         g.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(hoopCurve, 12, haloR, 6, false), haloMat)));
@@ -633,11 +616,14 @@ function registerDefaultOpenWheelParts() {
           Math.PI * 0.96
         );
         screenGeo.rotateY(Math.PI / 2);
+        screenGeo.scale(1.65, 1.25, 1.12);
         const screen = new THREE.Mesh(screenGeo, mats.aeroscreen);
         screen.position.set(L * 0.008, L * 0.135, 0);
         g.add(screen);
       }
 
+      g.userData.driver = createDriver(g, swPivot, L, mat1, mat2);
+      g.userData.driver.dash = dash;
       g.userData.steeringWheelPivot = swPivot;
       return g;
     });
@@ -803,7 +789,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     slots[slotName] = anchor;
   }
 
-  // Camera anchors for future on-car views
+  // Offset the lens above the helmet for a clear view of both grips.
   const camAnchors = {
     tcam: new THREE.Object3D(),
     nose: new THREE.Object3D(),
@@ -811,7 +797,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     rearWing: new THREE.Object3D(),
   };
   camAnchors.tcam.name = 'cam:tcam';
-  camAnchors.tcam.position.set(-L * 0.085, L * 0.182, 0);
+  camAnchors.tcam.position.set(-L * 0.023, L * 0.202, L * 0.018);
   camAnchors.nose.name = 'cam:nose';
   camAnchors.nose.position.set(L * 0.48, L * 0.062, 0);
   camAnchors.cockpit.name = 'cam:cockpit';
@@ -830,6 +816,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     frontEndplates: [],
     brokenWingStub: null,
     steeringWheelPivot: null,
+    driver: null,
     cornerLinks: null,
     strutInst: null,
     strutObjs: null,
@@ -855,6 +842,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     refs.brokenWingStub = fwSlot?.userData?.brokenWingStub || null;
 
     const ckSlot = slots.cockpit.children[0];
+    refs.driver = ckSlot?.userData?.driver;
     refs.steeringWheelPivot = ckSlot?.userData?.steeringWheelPivot || null;
 
     const susSlot = slots.suspension.children[0];
@@ -865,6 +853,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
 
   function disposeNonShared(obj) {
     obj.traverse(ch => {
+      if (ch.isInstancedMesh) ch.dispose?.();
       if (ch.geometry && !ch.geometry.userData?.shared) ch.geometry.dispose();
       if (ch.material) {
         const ms = Array.isArray(ch.material) ? ch.material : [ch.material];
@@ -1014,8 +1003,12 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     }
 
     // 1. Steering wheel & front uprights
-    if (refs.steeringWheelPivot) {
+    if (refs.steeringWheelPivot && !state?.skipDriver) {
       refs.steeringWheelPivot.rotation.x = steer * 1.15;
+      if (refs.driver) {
+        refs.driver.dash.material = gearDisplay(state?.gear || 0);
+        refs.driver.update(state);
+      }
     }
     for (let i = 0; i < refs.frontWheels.length; i++) {
       refs.frontWheels[i].rotation.y = steerRad;

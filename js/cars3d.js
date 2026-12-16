@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
 import { getPooledMat } from './cars3d-geom.js';
-import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes, SUSPENSION_VIS, computeRigidTumbleBlend, computeWheelVisualY, createChassisRig } from './cars3d-geom.js';
+import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes, SUSPENSION_VIS, computeRigidTumbleBlend, computeWheelVisualY, createDriver, createChassisRig } from './cars3d-geom.js';
 import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals, applyCornerStageVisual } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
@@ -171,28 +171,14 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     addBox(chassisGroup, L * 0.13, L * 0.10, W * 0.024, mats.carbon, -L * 0.06, frameY + L * 0.072, sgn * W * 0.112);
   }
 
-  // Driver suit torso, shoulder stripes, legs/boots, arms & helmet
-  addBox(chassisGroup, L * 0.11, L * 0.155, W * 0.175, mat1, -L * 0.068, frameY + L * 0.115, 0, 0, 0, 0.22);
-  addBox(chassisGroup, L * 0.114, L * 0.155, W * 0.055, mat2, -L * 0.068, frameY + L * 0.116, 0, 0, 0, 0.22);
   for (const sgn of [-1, 1]) {
     // Seated legs reaching forward to pedals + dark racing boots
     addBox(chassisGroup, L * 0.20, L * 0.045, W * 0.062, mat1, L * 0.08, frameY + L * 0.044, sgn * W * 0.062, 0, 0, -0.06);
     addBox(chassisGroup, L * 0.065, L * 0.048, W * 0.052, mats.carbon, L * 0.22, frameY + L * 0.042, sgn * W * 0.068);
-    // Arms reaching forward to steering wheel
-    addBox(chassisGroup, L * 0.15, L * 0.036, W * 0.048, mat1, L * 0.025, frameY + L * 0.162, sgn * W * 0.092, 0, sgn * 0.18, 0.12);
   }
-  const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.076, 16, 12), mat2));
-  helm.position.set(-L * 0.055, frameY + L * 0.245, 0);
-  chassisGroup.add(helm);
-  // Curved wrap-around dark visor
-  const visorGeo = new THREE.CylinderGeometry(L * 0.079, L * 0.079, L * 0.044, 14, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
-  visorGeo.rotateY(Math.PI / 2);
-  const visor = new THREE.Mesh(visorGeo, mats.glass);
-  visor.position.set(-L * 0.052, frameY + L * 0.250, 0);
-  chassisGroup.add(visor);
 
   // Angled steering column + live turning round kart steering wheel
-  addCyl(chassisGroup, L * 0.008, L * 0.008, L * 0.20, 8, mats.titanium, L * 0.155, frameY + L * 0.105, 0, 0, 0, -0.68);
+  addCyl(chassisGroup, L * 0.008, L * 0.008, L * 0.20, 8, mats.titanium, L * 0.155, frameY + L * 0.105, 0, 0, 0, 0.72);
   const swPivot = new THREE.Group();
   swPivot.position.set(L * 0.090, frameY + L * 0.178, 0);
   swPivot.rotation.z = -0.58;
@@ -206,7 +192,9 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     sp.rotation.x = -sa + Math.PI / 2;
     swPivot.add(sp);
   }
+  mergeStaticMeshes(swPivot);
   chassisGroup.add(swPivot);
+  chassisGroup.userData.driver = createDriver(chassisGroup, swPivot, L, mat1, mat2, true);
 
   // Live front steering tie-rods
   const tieRods = [-1, 1].map(sgn => {
@@ -236,7 +224,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     cockpit: new THREE.Object3D(),
     rearWing: new THREE.Object3D(),
   };
-  camAnchors.tcam.position.set(-L * 0.08, frameY + L * 0.36, 0);
+  camAnchors.tcam.position.set(-L * 0.007, frameY + L * 0.376, L * 0.038);
   camAnchors.nose.position.set(L * 0.46, rF * 1.25, 0);
   camAnchors.cockpit.position.set(-L * 0.04, frameY + L * 0.28, 0);
   camAnchors.rearWing.position.set(-L * 0.46, rR * 1.35, 0);
@@ -264,7 +252,10 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     applySlotDamageVisuals(slots, state?.slotDmg, 'kart', L, W, state);
     chassisRig.update(state, dt, scale);
 
-    swPivot.rotation.x = steer * 1.15;
+    if (!state?.skipDriver) {
+      swPivot.rotation.x = steer * 1.15;
+      chassisGroup.userData.driver.update(state);
+    }
     for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
     for (let i = 0; i < wheels.length; i++) {
       const wa = wheels[i];
@@ -411,7 +402,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     rearWing: new THREE.Object3D(),
   };
   const roofH = kind === 'truck' ? L * 0.28 : (kind === 'proto' || kind === 'hyper' ? L * 0.21 : L * 0.25);
-  camAnchors.tcam.position.set(-L * 0.04, roofH + L * 0.04, 0);
+  camAnchors.tcam.position.set(L * 0.045, roofH + L * 0.045, 0);
   camAnchors.nose.position.set(L * 0.46, rF * 1.15, 0);
   camAnchors.cockpit.position.set(0, roofH - L * 0.04, 0);
   camAnchors.rearWing.position.set(-L * 0.46, roofH, 0);
