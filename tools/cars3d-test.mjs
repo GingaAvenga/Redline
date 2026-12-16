@@ -13,10 +13,12 @@ class Vector3 {
   addVectors(a, b) { this.x = a.x + b.x; this.y = a.y + b.y; this.z = a.z + b.z; return this; }
   subVectors(a, b) { this.x = a.x - b.x; this.y = a.y - b.y; this.z = a.z - b.z; return this; }
   multiplyScalar(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
+  lerpVectors(a, b, t) { return this.set(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z)); }
   length() { return Math.hypot(this.x, this.y, this.z); }
 }
 class Quaternion {
   constructor() { this.x = 0; this.y = 0; this.z = 0; this.w = 1; }
+  copy(q) { return Object.assign(this, q); }
   setFromUnitVectors(u, v) {
     const r = u.x * v.x + u.y * v.y + u.z * v.z + 1;
     if (r < 1e-6) {
@@ -140,6 +142,7 @@ class Object3D {
     this.userData = {};
     this.name = '';
   }
+  updateMatrix() { this.matrix = this; }
   add(...objs) { for (const o of objs) { if (o) this.children.push(o); } return this; }
   remove(o) { const i = this.children.indexOf(o); if (i >= 0) this.children.splice(i, 1); return this; }
   traverse(fn) { fn(this); for (const c of this.children) c.traverse(fn); }
@@ -149,7 +152,25 @@ class Mesh extends Object3D {
   constructor(geometry, material) { super(); this.geometry = geometry; this.material = material; }
 }
 
+class InstancedMesh extends Mesh {
+  constructor(geometry, material, count) {
+    super(geometry, material);
+    this.isInstancedMesh = true;
+    this.count = count;
+    this.instanceMatrix = {};
+    this.instanceColor = {};
+  }
+  setMatrixAt(i, obj) {
+    assert.ok(i < this.count);
+    for (const v of [obj.position, obj.scale, obj.rotation, obj.quaternion])
+      for (const k of ['x', 'y', 'z']) assert.ok(Number.isFinite(v[k]));
+    assert.ok(Number.isFinite(obj.quaternion.w));
+  }
+  setColorAt() {}
+}
+
 const THREE_MOCK = {
+  InstancedMesh,
   Vector2, Vector3, Quaternion, Euler, Color, BufferAttribute, BufferGeometry,
   BoxGeometry, CylinderGeometry, SphereGeometry, ConeGeometry, PlaneGeometry,
   RingGeometry, TorusGeometry, LatheGeometry, ExtrudeGeometry, TubeGeometry,
@@ -192,6 +213,7 @@ function loadCarModules() {
 }
 
 const {
+  createVehicleLights,
   OPEN_WHEEL_SLOTS,
   CLOSED_AERO_SLOTS,
   OVAL_SLOTS,
@@ -210,6 +232,8 @@ const {
   getDebrisGeometry,
   buildDebrisPartMesh,
   mergeStaticMeshes,
+  SUSPENSION_VIS,
+  computeRigidTumbleBlend,
 } = loadCarModules();
 
 // 1. Verify buildLoftedHull produces finite geometry and outward CCW normals
@@ -344,7 +368,57 @@ for (const kind of ['kart', 'gt', 'proto', 'hyper', 'stock', 'truck']) {
     assert.ok(rig.camAnchors?.tcam && rig.camAnchors?.cockpit, 'kart must expose camAnchors');
     assert.equal(typeof rig.setNumber, 'function', 'kart must expose setNumber');
     rig.setNumber(21);
-    assert.ok(rig.group.children.length >= 25, `kart must have detailed procedural geometry, got ${rig.group.children.length} children`);
+    const kartBody = rig.chassisGroup || rig.group;
+    const driver = kartBody.children.find(c => c.name === 'driver');
+    assert.ok(driver?.children.some(c => c.isInstancedMesh), 'kart must have an articulated suit');
+    assert.ok(kartBody.children.length + driver.children.length >= 25, 'kart must retain detailed geometry');
+  }
+}
+// Check the actual grip, elbow bend and clearance at both scale extremes and on a lock reversal.
+for (const kind of ['gp', 'formula', 'indy', 'kart']) {
+  const kart = kind === 'kart';
+  for (const L of [.06, 5]) {
+    const rig = buildCarMesh(kind, L, '#c10010', '#ffffff');
+    const cockpit = kart ? rig.chassisGroup : rig.slots.cockpit.children[0];
+    const { arms, head, wheel } = cockpit.userData.driver;
+    const grip = L * (kart ? .056 : .013);
+    const bone = L * (kart ? .108 : .031);
+    const length = (a, b) => new Vector3().subVectors(a, b).length();
+    assert.equal(wheel.rotation.order, 'ZXY');
+    for (const steer of [-1, 1, -.96, -.7, -.4, 0, .4, .7, .96, 1]) {
+      const motion = { pitch: -.18, roll: .16 * steer, gaze: -.68 * steer, buzz: -1 };
+      rig.updateRig({ steer, motion, gear: 4, v: 50 });
+      assert.ok(Math.abs(head.rotation.y - motion.gaze) < 1e-8);
+      assert.ok(head.rotation.z < -.18);
+      for (const { side, shoulder, elbow, hand } of arms) {
+        const w = hand.position, a = wheel.rotation.x, tilt = wheel.rotation.z;
+        const d = new Vector3().subVectors(w, wheel.position);
+        const dy = d.y * Math.cos(tilt) - d.x * Math.sin(tilt);
+        assert.ok(Math.abs(d.x * Math.cos(tilt) + d.y * Math.sin(tilt)) < 1e-8);
+        assert.ok(Math.abs(dy * Math.cos(a) + d.z * Math.sin(a)) < 1e-8);
+        assert.ok(Math.abs(d.z * Math.cos(a) - dy * Math.sin(a) - side * grip) < 1e-8);
+        assert.ok(elbow.z * side > 0);
+        for (const end of [shoulder, w]) {
+          assert.ok(Math.abs(length(end, elbow) - bone) < 1e-8, kind + ' fixed bone length');
+        }
+        if (kart) {
+          assert.ok(w.x + hand.scale.y < .12 * L || w.y - hand.scale.y > .19 * L, 'glove clear of Nassau panel');
+        } else {
+          assert.ok(w.y - hand.scale.y > .114 * L, 'glove above cockpit floor');
+          assert.ok(w.y + hand.scale.y < .156 * L, 'glove below halo');
+          assert.ok(Math.abs(elbow.z) < .038 * L, 'elbow inside coaming');
+        }
+      }
+    }
+    const before = head.rotation.y;
+    rig.updateRig({ steer: 0, skipDriver: true });
+    assert.equal(head.rotation.y, before);
+    assert.equal(wheel.rotation.x, 1.15);
+    if (!kart) {
+      rig.setPart('cockpit', 'default');
+      rig.updateRig({ steer: -.5 });
+      assert.equal(rig.slots.cockpit.children[0].userData.driver.wheel.rotation.x, -.575);
+    }
   }
 }
 const sc = buildSafetyCarMesh(4.8);
@@ -464,6 +538,24 @@ for (const [kind, expectedSlots, testSlot] of [
   }
 }
 
+// A rival's rear wing must keep the same silhouette on short and long circuits.
+for (const kind of ['proto', 'hyper']) {
+  const wing = L => {
+    const points = [];
+    const rig = buildCarMesh(kind, L, '#2266cc', '#ffffff');
+    rig.group.traverse(mesh => {
+      if (mesh.material) assert.equal(typeof mesh.material.dispose, 'function', kind + ' material must support class changes');
+    });
+    rig.slots.rearWing.traverse(mesh => {
+      const positions = mesh.geometry?.attributes.position?.array;
+      if (positions) for (const p of positions) points.push(p / L);
+    });
+    return points;
+  };
+  const short = wing(4), long = wing(.15);
+  assert.ok(short.length && short.every((p, i) => Math.abs(p - long[i]) < 1e-5), kind + ' wing scale');
+}
+
 // 8. Verify PART_SPECS export, multi-stage slot deformation/stubs, and real-part debris meshes
 {
   assert.ok(PART_SPECS && PART_SPECS.gp?.frontWing?.default, 'PART_SPECS must be exported alongside CAR_PART_REGISTRY');
@@ -491,6 +583,15 @@ for (const [kind, expectedSlots, testSlot] of [
   assert.equal(spAnchor.visible, true);
   assert.equal(spPart.userData.crumpledStub.visible, true, 'crumpledStub must show at D >= 0.5');
   assert.equal(spPart.userData.intactChildren[0].visible, false, 'intact geometry must hide at D >= 0.5 on detachable slot');
+  const flutter = (time, v, jolt = 0) => {
+    gt.updateRig({ time, v, jolt, slotDmg: { splitter: { D: 0.7, loose: true } } });
+    return spAnchor.rotation.z;
+  };
+  const rest = flutter(0, 0), fast = flutter(0.01, 60);
+  assert(Math.abs(fast - rest) > 3.9 * Math.abs(flutter(0.01, 30) - rest));
+  assert.equal(flutter(0.01, 0, 1), fast);
+  assert.equal(flutter(0, 60), rest);
+  assert(spPart.userData.intactChildren[0].visible);
   // Detached (D >= 1): anchor hidden
   gt.updateRig({ v: 30, slotDmg: { splitter: { D: 1, intact: false, detached: true, biasSign: 1 } } }, 0.016, 1, 4.6);
   assert.equal(spAnchor.visible, false, 'detached slot anchor must hide');
@@ -502,6 +603,9 @@ for (const [kind, expectedSlots, testSlot] of [
   }
   const mShard = buildDebrisPartMesh('gp', 'frontWing', 'default', 4.8, '#e3261b', '#ffffff', 'carbon', true);
   assert.ok(mShard && mShard.geometry, 'shattered debris must use shared shard geometry');
+  const scaled = buildDebrisPartMesh('gp', 'frontWing', 'default', 0.24, '#e3261b', '#ffffff', 'carbon', true);
+  assert.ok(Math.abs(scaled.scale.x * 20 - mShard.scale.x) < 1e-6, 'shards scale with circuit world units');
+  assert.equal(mShard.material, buildDebrisPartMesh('gp', 'rearWing', 'default', 4.8, '#ffffff', '#000000', 'carbon', true).material);
 }
 
 // 9. Verify mergeStaticMeshes batches matching materials, bakes transforms, and respects skip/numDecal/visibility
@@ -593,4 +697,98 @@ for (const [kind, expectedSlots, testSlot] of [
   assert.equal(gt.wheels[2].position.y, baseY, 'closed-wheel repair restores wheel height');
 }
 
+// 9. Visual-only suspension amplification, roll/pitch center, planted wheels, and kerb/grass jolts
+{
+  const isDescendant = (root, target) => {
+    let found = false;
+    root.traverse(n => { if (n === target) found = true; });
+    return found;
+  };
+
+  const results = {};
+  for (const kind of ['gp', 'formula', 'gt']) {
+    const L = kind === 'gp' ? 5.5 : kind === 'formula' ? 4.8 : 4.6;
+    const rig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    const cfg = SUSPENSION_VIS[kind];
+    assert.ok(rig.chassisPivot && rig.chassisGroup, `${kind} must expose chassisPivot and chassisGroup`);
+    assert.ok(rig.chassisPivot.position.y > 0, `${kind} roll/pitch center must sit above ground`);
+    assert.ok(Math.abs(rig.chassisGroup.position.y + rig.chassisPivot.position.y) < 1e-9, `${kind} chassisGroup must cancel pivot offset`);
+    // Wheels must NOT be inside chassisPivot (planted on road plane, independent of body roll/pitch)
+    assert.equal(isDescendant(rig.chassisPivot, rig.slots.wheels), false, `${kind} wheels must not inherit chassis roll/pitch`);
+    assert.equal(rig.group.children.includes(rig.slots.wheels), true, `${kind} wheels must mount on unsprung root group`);
+
+    // Moderate cornering + heavy braking: check per-class amplification and correct signs
+    rig.updateRig({ v: 55, roll: 0.03, pitch: -0.015, heave: -0.006, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    const visRoll = -rig.chassisPivot.rotation.x;
+    const visPitch = rig.chassisPivot.rotation.z;
+    assert.ok(Math.abs(visRoll - 0.03 * cfg.rollMul) < 1e-4, `${kind} visual roll must amplify by ${cfg.rollMul}x (got ${visRoll})`);
+    assert.ok(Math.abs(visPitch - (-0.015 * cfg.pitchMul)) < 1e-4, `${kind} visual brake dive must amplify by ${cfg.pitchMul}x (got ${visPitch})`);
+    // Planted wheels stay at y=0 on flat asphalt
+    for (let wi = 0; wi < 4; wi++) {
+      assert.equal(rig.wheels[wi].position.y, 0, `${kind} wheel ${wi} must stay planted on flat asphalt`);
+    }
+    results[kind] = { visRoll, visPitch };
+
+    // Extreme input: verify clamp + ground clearance guard prevents clipping
+    rig.updateRig({ v: 60, roll: 0.18, pitch: -0.12, heave: -0.08, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    const maxR = -rig.chassisPivot.rotation.x;
+    const maxP = rig.chassisPivot.rotation.z;
+    assert.ok(maxR <= cfg.maxRoll + 1e-6, `${kind} visual roll must clamp to maxRoll`);
+    assert.ok(Math.abs(maxP) <= cfg.maxPitch + 1e-6, `${kind} visual pitch must clamp to maxPitch`);
+    const heave = rig.chassisPivot.position.y - L * cfg.pivotY;
+    const W = L * (kind === 'gp' ? 0.40 : kind === 'formula' ? 0.42 : 0.47);
+    const lowestY = L * cfg.clearance + heave - W * cfg.halfBodyW * Math.abs(Math.sin(maxR)) - L * cfg.halfBodyL * Math.abs(Math.sin(maxP));
+    assert.ok(lowestY >= L * 0.0029, `${kind} bodywork must never clip into ground (lowestY=${lowestY.toFixed(5)})`);
+
+    // Single-wheel FL kerb strike: FL wheel climbs kerb, other 3 stay flat, chassis jolts FL up (+roll, +pitch, +heave)
+    const kerbRig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    kerbRig.updateRig({ v: 45, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    kerbRig.updateRig({ v: 45, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0.055, 0, 0, 0], wheelSurf: ['kerb', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    assert.ok(kerbRig.wheels[0].position.y > 0.03, `${kind} FL wheel must climb kerb height`);
+    assert.equal(kerbRig.wheels[1].position.y, 0, `${kind} FR wheel must stay flat on asphalt`);
+    assert.equal(kerbRig.wheels[2].position.y, 0, `${kind} RL wheel must stay flat on asphalt`);
+    assert.equal(kerbRig.wheels[3].position.y, 0, `${kind} RR wheel must stay flat on asphalt`);
+    assert.ok(-kerbRig.chassisPivot.rotation.x > 0.004, `${kind} FL kerb hit must jolt chassis roll (+roll / left up)`);
+    assert.ok(kerbRig.chassisPivot.rotation.z > 0.001, `${kind} FL kerb hit must jolt chassis pitch (+pitch / nose up)`);
+    assert.ok(kerbRig.chassisPivot.position.y > L * cfg.pivotY, `${kind} FL kerb hit must jolt chassis heave upward`);
+
+    // Grass transition on FR wheel jolts corresponding corner
+    const grassRig = buildCarMesh(kind, L, '#e10600', '#ffffff');
+    grassRig.updateRig({ v: 40, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'asphalt', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    grassRig.updateRig({ v: 40, roll: 0, pitch: 0, heave: 0, wheelGroundZ: [0, 0, 0, 0], wheelSurf: ['asphalt', 'grass', 'asphalt', 'asphalt'] }, 0.016, 1, L);
+    assert.ok(Math.abs(grassRig.chassisPivot.rotation.x) > 0.002, `${kind} FR grass transition must jolt chassis roll`);
+  }
+
+  // Class stiffness hierarchy: GT3 > F4 > GP for identical physics input
+  assert.ok(results.gt.visRoll > results.formula.visRoll && results.formula.visRoll > results.gp.visRoll,
+    `visual roll must follow GT3 > F4 > GP (got gt=${results.gt.visRoll}, f4=${results.formula.visRoll}, gp=${results.gp.visRoll})`);
+
+  // Rigid tumble blend: 0 during normal driving, 1 during flip/airborne crash
+  assert.equal(computeRigidTumbleBlend(0.08, -0.04, 0.05), 0, 'normal driving must have zero rigid tumble blend');
+  assert.equal(computeRigidTumbleBlend(1.2, 0.0, 0.0), 1, 'flipped car must have full rigid tumble blend');
+  assert.equal(computeRigidTumbleBlend(0.0, 0.0, 0.5), 1, 'airborne car must have full rigid tumble blend');
+}
+
 console.log('cars3d-test: all assertions passed');
+
+for (const kind of ['gp', 'formula', 'indy', 'gt', 'proto', 'hyper', 'stock', 'truck', 'kart']) {
+  const rig = buildCarMesh(kind, 5, '#abcdef', '#ff0000');
+  const light = createVehicleLights(rig);
+  const car = { v: 65, in: { brk: 1, thr: 0 }, drivetrain: { shiftCount: 0, lastShiftDir: 1 } };
+  const discs = rig.wheels.map(w => w.userData.disc);
+  let tip;
+  rig.group.traverse(o => { if (o.material?.userData?.hotTip) tip = o.material; });
+  assert.ok(tip, kind);
+  light(car, 0, 0);
+  light(car, 0.9, 0);
+  const peak = discs[0].emissiveIntensity;
+  assert.ok(peak > discs[3].emissiveIntensity && peak > 0);
+  car.in = { brk: 0, thr: 1 };
+  car.drivetrain.shiftCount++;
+  light(car, 1.2, 1);
+  assert.ok(tip.emissiveIntensity > 8 && discs[0].emissiveIntensity < peak);
+  light(car, 1.4, 1);
+  assert.ok(tip.emissiveIntensity > 0 && tip.emissiveIntensity < 3);
+  light(car, 0, 0);
+  assert.equal(tip.emissiveIntensity + discs[0].emissiveIntensity, 0);
+}

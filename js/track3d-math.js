@@ -32,7 +32,8 @@ export function makeTrackProfile(G, T, scale) {
         if (N - (j - i) < minGap) continue;
         const dx = G.cx[i] - G.cx[j], dy = G.cy[i] - G.cy[j];
         const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) { bestD2 = d2; overIdx = i; underIdx = j; }
+        // Real Suzuka: Degner 2 -> Hairpin (earlier i) passes underneath Spoon -> 130R (later j)
+        if (d2 < bestD2) { bestD2 = d2; underIdx = i; overIdx = j; }
       }
     }
   }
@@ -179,8 +180,11 @@ export function makeTrackClearance(G) {
     return best2;
   };
 
-  const isPolyClear = (outer, marginM) => {
+  const isPolyClear = (outer, marginM, holes) => {
     if (!outer || outer.length < 3) return false;
+    // Some stadium outlines enclose the entire course. Their edges and
+    // centroid clear the road but a solid roof would cover every car.
+    if (inPoly(G.cx[0], G.cy[0], outer, holes)) return false;
     let cx = 0, cy = 0;
     for (let i = 0; i < outer.length; i++) {
       const a = outer[i], b = outer[(i + 1) % outer.length];
@@ -634,11 +638,11 @@ export function buildVisualTrackSamples(G, targetDs = 2.0) {
   return { N: vN, ds: vDs, sub, cx, cy, nx, ny, s, line, cn, wallPos, wallNeg };
 }
 
-export const ISO_DEFAULT_YAW_DEG = 28;
+const ISO_DEFAULT_YAW_DEG = 28;
 export const ISO_DEFAULT_YAW = (ISO_DEFAULT_YAW_DEG * Math.PI) / 180;
-export const ISO_DEFAULT_PITCH_DEG = 52;
-export const ISO_MIN_PITCH_DEG = 7;
-export const ISO_MAX_PITCH_DEG = 80;
+const ISO_DEFAULT_PITCH_DEG = 52;
+const ISO_MIN_PITCH_DEG = 7;
+const ISO_MAX_PITCH_DEG = 80;
 export const ISO_DEFAULT_PITCH = (ISO_DEFAULT_PITCH_DEG * Math.PI) / 180;
 export const ISO_MIN_PITCH = (ISO_MIN_PITCH_DEG * Math.PI) / 180;
 export const ISO_MAX_PITCH = (ISO_MAX_PITCH_DEG * Math.PI) / 180;
@@ -885,6 +889,7 @@ export function planBarrierBoards({ G, vTrack, profile, clearance, art, scale, i
       if (Math.hypot(tx, ty) < panelStepM * 0.5) return null;
       if (Math.max(p.cn, G.cn[p.i] || 0) >= 0.30) return null;
       if (profile.inPitCorridor(p.s, side, pitPad)) return null;
+      if (profile.elevAt(p.s) > 0.04) return null;
       if (!isStreet && G.wallFromOsm && (G.wallFromOsm[p.i] & (side > 0 ? 1 : 2))) return null;
       if (clearance.pitClearance(p.wx, p.wy) <= 1.4 || clearance.asphaltClearance(p.wx, p.wy) <= 0.25) return null;
       if (
@@ -953,4 +958,32 @@ export function computeImpactShake(norm, distM, focus, involvesTarget) {
   }
   if (involvesTarget) zoomGain *= 1.25;
   return Math.min(12, norm * 8.5 * distAtten * zoomGain);
+}
+
+// Frame-rate-independent exponential smoothing factor: 1 - exp(-dt / tau).
+export function expAlpha(dt, tau) {
+  if (!(dt > 0)) return 0;
+  if (!(tau > 1e-4)) return 1;
+  return 1 - Math.exp(-dt / tau);
+}
+
+// Exact critically damped spring step (zero overshoot, unconditionally stable for any dt > 0).
+export function dampSpring(val, vel, target, tau, dt) {
+  if (!(dt > 0)) return { v: val, dv: vel };
+  if (!(tau > 1e-4)) return { v: target, dv: 0 };
+  const omega = 2 / tau;
+  const exp = Math.exp(-omega * dt);
+  const diff = val - target;
+  const temp = (vel + omega * diff) * dt;
+  return {
+    v: target + (diff + temp) * exp,
+    dv: (vel - omega * temp) * exp,
+  };
+}
+
+// Broadcast transition rule: pan smoothly to nearby targets, clean-cut across the circuit.
+export function shouldCutCamera(distW, viewSpanW, worldSpanW = 160) {
+  if (!Number.isFinite(distW) || distW <= 0) return false;
+  const maxPan = Math.min(worldSpanW * 0.28, Math.max((viewSpanW || 24) * 2.2, 18));
+  return distW > maxPan;
 }

@@ -91,6 +91,10 @@ export function registerHyperParts() {
     // Smoked glass-lensed full-width rear LED light bar
     addTaillightCluster(g, -L * 0.460, L * 0.098, 0, L * 0.018, L * 0.016, W * 0.78, 0, 0, 0, { intensity: 2.2 });
 
+    const rain = addBox(g, L * 0.014, L * 0.021, W * 0.035,
+      makeStdMat(0x891008, 0.25, 0.1, { emissive: 0xff1100 }), -L * 0.49, L * 0.069, 0);
+    rain.userData.rainLight = true;
+
     // Nose number decal
     const noseNumGeo = new THREE.PlaneGeometry(L * 0.072, L * 0.072);
     noseNumGeo.rotateX(-Math.PI / 2);
@@ -177,12 +181,12 @@ export function registerHyperParts() {
     const span = W * 0.94;
 
     // Main lower plane + upper DRS/flap element
-    const mainGeo = buildWingBladeGeo(span, L * 0.085, L * 0.075, L * 0.011, 0.02, 0.09, 0.10, 0);
+    const mainGeo = buildWingBladeGeo(span, L * 0.085, L * 0.075, L * 0.011, L * 0.004, 0.09, 0.10, 0);
     const mainWing = setShadow(new THREE.Mesh(mainGeo, mats.carbon));
     mainWing.position.set(wingX, wingY, 0);
     g.add(mainWing);
 
-    const flapGeo = buildWingBladeGeo(span * 0.98, L * 0.048, L * 0.044, L * 0.008, 0.02, 0.12, 0.26, 0);
+    const flapGeo = buildWingBladeGeo(span * 0.98, L * 0.048, L * 0.044, L * 0.008, L * 0.004, 0.12, 0.26, 0);
     const flapWing = setShadow(new THREE.Mesh(flapGeo, mat2));
     flapWing.position.set(wingX - L * 0.042, wingY + L * 0.024, 0);
     g.add(flapWing);

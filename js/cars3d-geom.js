@@ -252,7 +252,7 @@ export function getSharedAssets() {
   return _shared;
 }
 
-function getPooledMat(key, factory) {
+export function getPooledMat(key, factory) {
   const map = getSharedAssets().extraMats;
   let m = map.get(key);
   if (!m) {
@@ -489,6 +489,24 @@ export function mergeStaticMeshes(root, opts = {}) {
   };
   prune(root);
   return root;
+}
+
+export function gearDisplay(gear) {
+  return getPooledMat('gear-' + gear, () => {
+    const map = makeCanvasTexture(128, 64, ctx => {
+      ctx.fillStyle = '#0a1118';
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 50px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(gear || 'N', 64, 56);
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i < gear ? '#55ffc5' : '#203f51';
+        ctx.fillRect(5 + i * 15, 4, 12, 6);
+      }
+    });
+    return new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  });
 }
 
 export function makeNumberDecalMaterial(num, bgColor) {
@@ -1243,6 +1261,14 @@ export function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, 
   m.position.set(x, y, z);
   if (rx || ry || rz) m.rotation.set(rx, ry, rz);
   group.add(m);
+  if (mat === _shared?.mats.exhaust) {
+    // Cylinder +Y points out of the rotated tailpipe. Keep the inset with its damage slot.
+    const inner = makeStdMat(0x190e0c, 0.5, 0.2, { emissive: 0xff3708, emissiveIntensity: 0 });
+    inner.userData.hotTip = true;
+    const depth = h * 0.51;
+    addCyl(group, rt * 0.78, rt * 0.78, h * 0.03, seg, inner,
+      x - Math.cos(ry) * depth, y, z + Math.sin(ry) * depth, rx, ry, rz).castShadow = false;
+  }
   return m;
 }
 
@@ -1388,7 +1414,9 @@ function buildWheelAssembly(opts) {
   mergeGroupInPlace([lipMesh, hubMesh, ...spinGroup.children.filter(c => c.material === mats.rim && c !== lipMesh && c !== hubMesh)]);
 
   // 5. Stationary brake rotor + caliper + open-wheel brake duct (attached to uprightGroup, NOT spinGroup)
-  const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, mats.rotor, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);
+  const disc = makeStdMat(0x8e98a6, 0.38, 0.85, { emissive: 0xff1904, emissiveIntensity: 0 });
+  uprightGroup.userData.disc = disc;
+  const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, disc, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);
   rotor.castShadow = false;
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(r * 0.24, r * 0.34, w * 0.22), mats.caliper);
   caliper.position.set(isFront ? -r * 0.34 : r * 0.34, r * 0.08, -sideSign * (hw * 0.14));
@@ -1449,7 +1477,7 @@ export function addBrakeLights(group, xRear, y, zOff, L) {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xff2222,
     emissive: 0xff1100,
-    emissiveIntensity: 3.4,
+    emissiveIntensity: 5.0,
     roughness: 0.2,
   });
   const glowMat = new THREE.MeshBasicMaterial({
@@ -1458,7 +1486,7 @@ export function addBrakeLights(group, xRear, y, zOff, L) {
     opacity: 0.42,
     depthWrite: false,
   });
-  const s = Math.max(0.025, L * 0.052);
+  const s = L * 0.041;
   for (const sgn of [-1, 1]) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(s * 0.65, s * 0.72, s * 1.6), mat);
     m.position.set(xRear, y, sgn * zOff);
@@ -1597,4 +1625,284 @@ export function buildDebrisGeometry(kind = 'carbon') {
 
 export function getDebrisGeometry(kind = 'carbon') {
   return buildDebrisGeometry(kind);
+}
+
+/* ---------- Visual-Only Chassis Suspension Amplification & Kerb/Bump Dynamics ---------- */
+export const SUSPENSION_VIS = {
+  gp:      { rollMul: 1.9, pitchMul: 2.0, heaveMul: 1.8, pivotX: -0.04, pivotY: 0.032, maxRoll: 0.075, maxPitch: 0.032, minHeave: -0.009, maxHeave: 0.022, clearance: 0.018, halfBodyW: 0.36, halfBodyL: 0.48, kerbGain: 0.85, joltFreq: 21, joltZeta: 0.48 },
+  formula: { rollMul: 2.2, pitchMul: 2.2, heaveMul: 2.1, pivotX: -0.03, pivotY: 0.035, maxRoll: 0.090, maxPitch: 0.038, minHeave: -0.010, maxHeave: 0.025, clearance: 0.018, halfBodyW: 0.32, halfBodyL: 0.48, kerbGain: 0.95, joltFreq: 20, joltZeta: 0.47 },
+  indy:    { rollMul: 2.0, pitchMul: 2.1, heaveMul: 1.9, pivotX: -0.04, pivotY: 0.035, maxRoll: 0.082, maxPitch: 0.035, minHeave: -0.010, maxHeave: 0.024, clearance: 0.018, halfBodyW: 0.33, halfBodyL: 0.48, kerbGain: 0.90, joltFreq: 20, joltZeta: 0.48 },
+  proto:   { rollMul: 2.5, pitchMul: 2.6, heaveMul: 2.4, pivotX: -0.03, pivotY: 0.040, maxRoll: 0.100, maxPitch: 0.042, minHeave: -0.012, maxHeave: 0.028, clearance: 0.022, halfBodyW: 0.44, halfBodyL: 0.46, kerbGain: 1.05, joltFreq: 18, joltZeta: 0.46 },
+  hyper:   { rollMul: 2.7, pitchMul: 2.8, heaveMul: 2.6, pivotX: -0.03, pivotY: 0.042, maxRoll: 0.105, maxPitch: 0.045, minHeave: -0.012, maxHeave: 0.030, clearance: 0.022, halfBodyW: 0.44, halfBodyL: 0.46, kerbGain: 1.08, joltFreq: 18, joltZeta: 0.46 },
+  gt:      { rollMul: 3.2, pitchMul: 3.3, heaveMul: 3.0, pivotX:  0.00, pivotY: 0.052, maxRoll: 0.125, maxPitch: 0.052, minHeave: -0.014, maxHeave: 0.034, clearance: 0.024, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.25, joltFreq: 16, joltZeta: 0.44 },
+  stock:   { rollMul: 3.6, pitchMul: 3.6, heaveMul: 3.4, pivotX:  0.03, pivotY: 0.062, maxRoll: 0.145, maxPitch: 0.060, minHeave: -0.016, maxHeave: 0.038, clearance: 0.028, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.35, joltFreq: 14, joltZeta: 0.42 },
+  truck:   { rollMul: 3.8, pitchMul: 3.7, heaveMul: 3.5, pivotX:  0.04, pivotY: 0.072, maxRoll: 0.155, maxPitch: 0.064, minHeave: -0.018, maxHeave: 0.042, clearance: 0.032, halfBodyW: 0.46, halfBodyL: 0.46, kerbGain: 1.40, joltFreq: 13, joltZeta: 0.42 },
+  kart:    { rollMul: 1.5, pitchMul: 1.5, heaveMul: 1.6, pivotX: -0.02, pivotY: 0.045, maxRoll: 0.070, maxPitch: 0.035, minHeave: -0.008, maxHeave: 0.024, clearance: 0.020, halfBodyW: 0.40, halfBodyL: 0.44, kerbGain: 0.90, joltFreq: 24, joltZeta: 0.50 },
+};
+
+// Smooth 0..1 blend: 0 during normal suspension driving (wheels planted), 1 during flips/airborne launches.
+export function computeRigidTumbleBlend(roll = 0, pitch = 0, z = 0) {
+  const rT = (Math.abs(roll) - 0.20) / 0.16;
+  const pT = (Math.abs(pitch) - 0.16) / 0.14;
+  const zT = (z - 0.12) / 0.20;
+  const t = Math.max(rT, pT, zT);
+  return t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t));
+}
+
+export function computeWheelVisualY(wa, i, state, scale = 1) {
+  const gz = state?.wheelGroundZ && Number.isFinite(state.wheelGroundZ[i]) ? state.wheelGroundZ[i] : 0;
+  const dy = gz * scale;
+  return Math.max(-wa.r * 0.10, Math.min(wa.r * 0.36, dy));
+}
+
+function _isRoughSurface(s) {
+  return s === 'grass' || s === 'dirt' || s === 'gravel';
+}
+
+// Work in the sprung chassis frame (+X forward, +Z right). Spin about the tilted column.
+export function createDriver(parent, wheel, L, mat1, mat2, kart = false) {
+  const driver = new THREE.Group();
+  driver.name = 'driver';
+  driver.userData.noMerge = true;
+  parent.add(driver);
+  wheel.rotation.order = 'ZXY';
+  const baseY = wheel.position.y;
+  const tilt = wheel.rotation.z;
+  const grip = L * (kart ? .056 : .013);
+  const radius = L * (kart ? .019 : .0058);
+  const bone = L * (kart ? .108 : .031);
+  const headR = L * (kart ? .076 : .028);
+  const head = setShadow(new THREE.Mesh(new THREE.SphereGeometry(headR, 16, 12), mat2));
+  head.name = 'helmet';
+  const glass = new THREE.CylinderGeometry(headR * 1.025, headR * 1.04, headR * .54, 16, 1, true, -1.24, 2.48);
+  glass.rotateY(Math.PI / 2);
+  const visor = new THREE.Mesh(glass, getSharedAssets().mats.glass);
+  visor.position.y = headR * .07;
+  head.add(visor);
+
+  // One draw for the suit, sleeves, elbows, gloves and thumbs.
+  const fabric = getPooledMat('driver', () => makeStdMat(0xffffff, .62, .06));
+  const suit = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), fabric, 13);
+  suit.receiveShadow = true;
+  driver.add(head, suit);
+  const torso = new THREE.Object3D();
+  torso.scale.set(kart ? .064 * L : .026 * L, kart ? .092 * L : .013 * L, kart ? .072 * L : .024 * L);
+  const arms = [-1, 1].map(side => ({
+    side, shoulder: new THREE.Vector3(), elbow: new THREE.Vector3(),
+    upper: new THREE.Object3D(), lower: new THREE.Object3D(), joint: new THREE.Object3D(),
+    cuff: new THREE.Object3D(), hand: new THREE.Object3D(), thumb: new THREE.Object3D(),
+  }));
+  const axis = new THREE.Vector3();
+  const glove = new THREE.Color(0xf2f4fa);
+  let index = 0;
+  function draw(part, color) {
+    part.updateMatrix();
+    suit.setMatrixAt(index, part.matrix);
+    suit.setColorAt(index++, color);
+  }
+  function sleeve(part, a, b) {
+    aimStrut(part, a, b);
+    part.scale.set(radius, part.scale.y * .5 + radius * .65, radius);
+    draw(part, mat1.color);
+  }
+  function update(state) {
+    const motion = state?.motion;
+    const pitch = motion?.pitch || 0, roll = motion?.roll || 0;
+    const buzz = motion?.buzz || 0, gaze = motion?.gaze || 0;
+    const dx = -headR * pitch * .8, dz = headR * (roll * .55 - gaze * .12);
+    torso.position.set(L * (kart ? -.065 : -.012) + dx * .55, baseY - L * (kart ? .063 : .008), dz * .45);
+    torso.rotation.set(roll * .38, gaze * .16, (kart ? .22 : 0) + pitch * .42);
+    head.position.set(L * (kart ? -.055 : -.014) + dx, baseY + L * (kart ? .067 : .009) + headR * buzz * .035, dz);
+    head.rotation.set(roll + buzz * .014, gaze, pitch + buzz * .023);
+    wheel.position.y = baseY + radius * buzz * .11;
+    const angle = wheel.rotation.x;
+    index = 0;
+    draw(torso, mat1.color);
+    for (const { side, shoulder, elbow, upper, lower, joint, cuff, hand, thumb } of arms) {
+      shoulder.set(torso.position.x + L * (kart ? .007 : .009),
+        baseY + radius * (side * roll - .2), torso.position.z + side * L * (kart ? .055 : .019));
+      const wrist = hand.position;
+      const rise = -side * grip * Math.sin(angle);
+      wrist.set(wheel.position.x - rise * Math.sin(tilt), wheel.position.y + rise * Math.cos(tilt), side * grip * Math.cos(angle));
+
+      // Equal bone lengths put the elbow on a circle halfway along the reach.
+      axis.subVectors(wrist, shoulder);
+      const reach = axis.length();
+      axis.multiplyScalar(1 / reach);
+      const down = kart ? -.85 : -.32;
+      const dot = down * axis.y + side * axis.z;
+      elbow.set(-dot * axis.x, down - dot * axis.y, side - dot * axis.z);
+      elbow.multiplyScalar(Math.sqrt(Math.max(0, bone * bone - reach * reach * .25)) / elbow.length());
+      elbow.x += (shoulder.x + wrist.x) * .5;
+      elbow.y += (shoulder.y + wrist.y) * .5;
+      elbow.z += (shoulder.z + wrist.z) * .5;
+      sleeve(upper, shoulder, elbow);
+      sleeve(lower, elbow, wrist);
+      joint.position.copy(elbow);
+      joint.scale.set(radius, radius, radius);
+      draw(joint, mat1.color);
+      cuff.quaternion.copy(lower.quaternion);
+      cuff.position.lerpVectors(wrist, elbow, .22);
+      cuff.scale.set(radius * 1.04, radius * .64, radius * 1.04);
+      draw(cuff, mat2.color);
+      hand.rotation.order = 'ZXY';
+      hand.rotation.set(angle, 0, tilt);
+      hand.scale.set(radius * 1.1, radius * 1.36, radius);
+      draw(hand, glove);
+      thumb.position.set(wrist.x - radius * .62, wrist.y - rise * .22, wrist.z * .78);
+      thumb.scale.set(radius * .68, radius * .6, radius * .65);
+      draw(thumb, glove);
+    }
+    suit.instanceMatrix.needsUpdate = suit.instanceColor.needsUpdate = true;
+  }
+  return { update, arms, head, wheel };
+}
+
+export function createChassisRig(kind, L, W) {
+  const cfg = SUSPENSION_VIS[kind] || SUSPENSION_VIS.gt;
+  const px = L * cfg.pivotX;
+  const py = L * cfg.pivotY;
+
+  const chassisPivot = new THREE.Group();
+  chassisPivot.name = 'chassisPivot';
+  chassisPivot.position.set(px, py, 0);
+  chassisPivot.rotation.order = 'YXZ';
+
+  const chassisGroup = new THREE.Group();
+  chassisGroup.name = 'chassisGroup';
+  chassisGroup.position.set(-px, -py, 0);
+  chassisPivot.add(chassisGroup);
+
+  const prevGroundZ = [0, 0, 0, 0];
+  const prevSurf = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+  let seeded = false;
+  let joltHeave = 0, vHeave = 0;
+  let joltRoll = 0, vRoll = 0;
+  let joltPitch = 0, vPitch = 0;
+  let bumpPhase = 0;
+  let curRoll = 0, curPitch = 0, curHeave = 0;
+
+  function update(state, dt = 0.016, scale = 1) {
+    const physRoll = state?.roll || 0;
+    const physPitch = state?.pitch || 0;
+    const physHeave = state?.heave || 0;
+    const tumble = computeRigidTumbleBlend(physRoll, physPitch, physHeave);
+    const sprungW = 1 - tumble;
+    const dtC = Math.min(0.05, Math.max(0.001, dt || 0.016));
+    const vAbs = Math.abs(state?.v || 0);
+    const wgz = state?.wheelGroundZ;
+    const wsf = state?.wheelSurf;
+
+    // 1. Detect single-wheel kerb hits & grass/off-track transitions -> corner jolt impulses
+    if (wgz || wsf) {
+      if (!seeded) {
+        for (let i = 0; i < 4; i++) {
+          prevGroundZ[i] = wgz ? (wgz[i] || 0) : 0;
+          prevSurf[i] = wsf ? (wsf[i] || 'asphalt') : 'asphalt';
+        }
+        seeded = true;
+      } else {
+        const spdF = Math.max(0.15, Math.min(1.35, vAbs / 28));
+        bumpPhase = (bumpPhase + vAbs * dtC * 2.4) % (Math.PI * 200);
+        for (let i = 0; i < 4; i++) {
+          const gz = wgz ? (wgz[i] || 0) : 0;
+          const surf = wsf ? (wsf[i] || 'asphalt') : 'asphalt';
+          const dGz = gz - prevGroundZ[i];
+          const wasSurf = prevSurf[i];
+          const frontSign = i < 2 ? 1 : -1;
+          const sideSign = (i % 2 === 0) ? 1 : -1;
+
+          // Kerb climb / sawtooth rib strike
+          const hitKerb = (surf === 'kerb' && wasSurf !== 'kerb');
+          if (dGz > 0.004 || hitKerb) {
+            const stepH = Math.min(0.06, Math.max(dGz, hitKerb ? 0.026 : 0));
+            const imp = stepH * spdF * cfg.kerbGain;
+            vHeave += imp * 1.1;
+            vRoll += sideSign * imp * 26;
+            vPitch += frontSign * imp * 10;
+          } else if (dGz < -0.006) {
+            const dropH = Math.min(0.05, -dGz);
+            const imp = dropH * spdF * cfg.kerbGain * 0.55;
+            vHeave -= imp * 0.9;
+            vRoll -= sideSign * imp * 18;
+            vPitch -= frontSign * imp * 7;
+          }
+
+          // Grass / dirt / gravel edge transition jolt
+          const isRough = _isRoughSurface(surf);
+          const wasRough = _isRoughSurface(wasSurf);
+          if (isRough !== wasRough && vAbs > 3) {
+            const edgeSign = isRough ? -1 : 1;
+            const imp = 0.028 * spdF * cfg.kerbGain;
+            vHeave += edgeSign * imp * 0.85;
+            vRoll += edgeSign * sideSign * imp * 22;
+            vPitch += edgeSign * frontSign * imp * 9;
+          }
+
+          // Continuous kerb rumble & rough-surface chatter
+          if (vAbs > 4 && (surf === 'kerb' || isRough)) {
+            const amp = (surf === 'kerb' ? 0.012 : 0.009) * spdF * cfg.kerbGain;
+            const wave = Math.sin(bumpPhase * (surf === 'kerb' ? 1.8 : 1.1) + i * 2.17)
+              + 0.45 * Math.sin(bumpPhase * 3.1 + i * 4.3);
+            vHeave += wave * amp * 1.4 * dtC * 60;
+            vRoll += sideSign * wave * amp * 16 * dtC * 60;
+            vPitch += frontSign * wave * amp * 6 * dtC * 60;
+          }
+
+          prevGroundZ[i] = gz;
+          prevSurf[i] = surf;
+        }
+      }
+    }
+
+    // 2. Integrate damped 3-DOF visual jolt oscillator (2 substeps for frame-rate stability)
+    const wN = cfg.joltFreq;
+    const wN2 = wN * wN;
+    const damp = 2 * cfg.joltZeta * wN;
+    const hSub = dtC * 0.5;
+    for (let s = 0; s < 2; s++) {
+      vHeave += (-wN2 * joltHeave - damp * vHeave) * hSub;
+      joltHeave += vHeave * hSub;
+      vRoll += (-wN2 * joltRoll - damp * vRoll) * hSub;
+      joltRoll += vRoll * hSub;
+      vPitch += (-wN2 * joltPitch - damp * vPitch) * hSub;
+      joltPitch += vPitch * hSub;
+    }
+    // Safety clamps on oscillator state
+    joltHeave = Math.max(-0.02, Math.min(0.025, joltHeave));
+    joltRoll = Math.max(-cfg.maxRoll * 0.65, Math.min(cfg.maxRoll * 0.65, joltRoll));
+    joltPitch = Math.max(-cfg.maxPitch * 0.65, Math.min(cfg.maxPitch * 0.65, joltPitch));
+
+    // 3. Combine amplified physics + visual jolt and clamp to prevent ground/tire clipping
+    const rawRoll = (physRoll * cfg.rollMul + joltRoll) * sprungW;
+    const rawPitch = (physPitch * cfg.pitchMul + joltPitch) * sprungW;
+    curRoll = Math.max(-cfg.maxRoll, Math.min(cfg.maxRoll, rawRoll));
+    curPitch = Math.max(-cfg.maxPitch, Math.min(cfg.maxPitch, rawPitch));
+
+    const dropRoll = (W * cfg.halfBodyW) * Math.abs(Math.sin(curRoll));
+    const dropPitch = (L * cfg.halfBodyL) * Math.abs(Math.sin(curPitch));
+    const minSafeHeave = -(L * (cfg.clearance - 0.003) - dropRoll - dropPitch);
+    const rawHeave = ((physHeave * scale) * cfg.heaveMul + joltHeave * L) * sprungW;
+    const loHeave = Math.max(L * cfg.minHeave, minSafeHeave);
+    curHeave = Math.max(loHeave, Math.min(L * cfg.maxHeave, rawHeave));
+
+    chassisPivot.position.set(px, py + curHeave, 0);
+    chassisPivot.rotation.set(-curRoll, 0, curPitch);
+    return { roll: curRoll, pitch: curPitch, heave: curHeave, tumble };
+  }
+
+  function transformPoint(pt, out) {
+    const dx = pt.x - px;
+    const dy = pt.y - py;
+    const dz = pt.z;
+    const cosZ = Math.cos(curPitch), sinZ = Math.sin(curPitch);
+    const x1 = dx * cosZ - dy * sinZ;
+    const y1 = dx * sinZ + dy * cosZ;
+    const cosX = Math.cos(-curRoll), sinX = Math.sin(-curRoll);
+    const y2 = y1 * cosX - dz * sinX;
+    const z2 = y1 * sinX + dz * cosX;
+    return out.set(x1 + px, y2 + py + curHeave, z2);
+  }
+
+  return { cfg, chassisPivot, chassisGroup, update, transformPoint };
 }

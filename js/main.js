@@ -2,10 +2,11 @@
 import { TIERS, TIER, BRANCHES, PTS } from './data.js';
 import { TRACKS } from './tracks.js';
 import { newRace, grid, step, standings, raceLaps, lapTime, isExciting, deploySafetyCar, addSpill } from './sim.js';
+import { mayAttack, callAttack } from './pit-call.js';
 import { makeView } from './render.js';
 import { drawCar } from './render-art.js';
 import { geo } from './geometry.js';
-import { treeFor, reqMet, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
+import { treeFor, playerStats, RULES, BRANCH_NAMES, treeProgress, driverTraits } from './skills.js';
 import { nodeCost, lapMoney, finishMoney, sectorMoney, fastestLapMoney } from './economy.js';
 import { DEFAULT_POLICY, createSeason, seasonStandings, seasonRival, recordSeasonRace, generateOffers, signOffer, sponsorLapBonus, settleSponsorRace, advanceOffline } from './season.js';
 import { flavor } from './flavor.js';
@@ -34,7 +35,7 @@ const fresh = () => ({ v: 3, money: 0, tf: {}, tier: 'kart', trackSel: {}, unloc
   team: { name: 'Redline Racing', driver: 'You', num: 7, c1: '#e3261b', c2: '#f3f3f1' },
   mode: 'normal', autoStart: false, simSpeed: 1, autoSlow: true, tvCam: false, camMode: 'iso', audioVol: 0.7, acousticRays: false, best: {}, races: 0, wins: 0, journal: [], last: Date.now() });
 const RENAMED_TRACKS = { riverside: 'newcastle', hillcrest: 'southgarda' }; // ids changed when the kart circuits became real venues
-let S = fresh(), migrated = false;
+let S = fresh(), migrated = false, loadFailed = false, saveWarned = false;
 try {
   const d = JSON.parse(localStorage.getItem(KEY));
   if (d && d.v === 3) {
@@ -58,14 +59,20 @@ try {
     }
   }
   if (!TIER[S.tier]) S.tier = 'kart';
-} catch (e) { }
+} catch (e) { loadFailed = true; S = fresh(); }
 if (DEV) {
   const qTier = new URLSearchParams(location.search).get('tier');
   if (qTier && TIER[qTier]) { if (!S.unlocked.includes(qTier)) S.unlocked.push(qTier); S.tier = qTier; }
 }
 S.simSpeed = [1, 2, 5, 10].includes(S.simSpeed) ? S.simSpeed : 1; S.autoSlow = S.autoSlow !== false;
 let debugSession = false;
-const save = () => { if (debugSession) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
+const save = () => {
+  if (debugSession || loadFailed) return;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) {
+    if (!saveWarned) { saveWarned = true; toast('Could not save progress to browser storage.'); }
+  }
+};
 
 /* ---------- derived ---------- */
 const tier = () => TIER[S.tier];
@@ -116,22 +123,30 @@ function setAcousticRays(on) {
   $('rays-btn')?.setAttribute('aria-pressed', S.acousticRays);
   save();
 }
+const cameraModes = ['iso', 'ground', 'trackside', 'onboard', 'top'];
 function setCamMode(mode) {
-  const m = (mode === 'top' || mode === '2d') ? 'top' : mode === 'ground' ? 'ground' : 'iso';
-  view.setCamMode(m);
-  if (m !== 'ground') { S.camMode = m; save(); }
+  view.setCamMode(mode);
+  const m = view.getCam().mode;
+  if (m === 'iso' || m === 'top') { S.camMode = m; save(); }
 }
 if (!new URLSearchParams(location.search).get('cam') && S.camMode === 'top') view.setCamMode('top');
 // TV camera: a director follows the most exciting battle on track (js/director.js).
 let tv = null;
 function setTv(on) {
   tv = on ? createDirector() : null; S.tvCam = !!on; save();
-  if (!on) { $('tvcap').hidden = true; view?.setFocusGroup?.([]); }
+  if (on) view?.clearManualZoom?.();
+  else { $('tvcap').hidden = true; view?.setFocusGroup?.([]); }
 }
 if (S.tvCam) tv = createDirector();
 const SPEEDS = [1, 2, 5, 10];
-let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
-const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv });
+let R = null, raceRival = null, phase = 'grid', lightT = 0, goAt = 3.4, doneT = 0, playerDnfT = 0, pendingAwaySec = 0, feed = [], floaters = [], speed = S.simSpeed, slowHold = 0, slowReason = '', raceClean = true;
+const newRaceReport = () => ({ sectors: 0, sponsor: 0, split: '' });
+let report = newRaceReport();
+function presentEvents(events, race) {
+  view.onEvents(events, race);
+  audio.onEvents(events, race);
+}
+const replayCtl = createReplayController({ $, esc, view, getRace: () => R, setPhase: p => { phase = p; }, showOv, onEvents: presentEvents });
 function aiField() {
   return seasonOf(S.tier).rivals.map(r => ({ ...r, rivalId: r.id }));
 }
@@ -146,7 +161,7 @@ function setupRace() {
   R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: telemetryEnabled() });
   grid(R, Math.random);
   raceRival = seasonOf(t.id).round ? seasonRival(seasonOf(t.id), team()) : null; // the championship rival to beat (from round 2)
-  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = []; replayCtl.reset();
+  phase = 'grid'; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; report = newRaceReport(); feed = []; floaters = []; replayCtl.reset();
   view.setTrack(tr); view.resetFx();
   audio.setTrack(tr, geo(tr));
   showOv('grid'); renderGrid(); hud();
@@ -156,18 +171,29 @@ function showOv(which) { for (const k of ['grid', 'lights', 'res']) $('ov-' + k)
 
 function log(text, mine) {
   const lead = R ? standings(R)[0] : null;
-  feed.unshift({ lap: lead ? Math.min(R.laps, lead.laps + 1) : 1, text, mine });
-  feed.length = Math.min(feed.length, 7);
+  feed.unshift({ t: R?.t || 0, lap: lead ? Math.min(R.laps, lead.laps + 1) : 1, text, mine });
+  feed.length = Math.min(feed.length, 500);
 }
 function handle(evs) {
   for (const e of evs) {
     const me = e.c && e.c.me;
     if ((e.type === 'sector' || e.type === 'lap') && me) {
       const base = sectorMoney(tier(), R.laps, mult()), sb = sponsorLapBonus(S.sponsor, base), g = base + sb; S.money += g;
+      report.sectors += base;
+      report.sponsor += sb;
       if (sb > 0) renderSponsor();
       const q = view.at(e.c.s, e.c.d); floaters.push({ x: q.x, y: q.y, txt: (e.type === 'sector' ? `S${e.sector} ` : '') + '+' + usd(g), t: 0 });
-      if (e.type === 'lap') { const k = S.tier + ':' + R.track; if (!S.best[k] || e.lt < S.best[k]) S.best[k] = e.lt; }
-    } else if (e.type === 'pitIn') log(`${e.c.name} pits${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
+      if (e.type === 'lap') {
+        const k = S.tier + ':' + R.track, best = S.best[k];
+        const improved = !best || e.lt < best;
+        if (improved) S.best[k] = e.lt;
+        const delta = best ? ` · ${improved ? '−' : '+'}${Math.abs(e.lt - best).toFixed(2)}s` : '';
+        report.split = `${improved ? 'Personal best' : 'Last vs best'} ${secs(e.lt)}${delta}`;
+        if (improved && best) { log(report.split, true); audio.personalBest(); }
+      }
+    } else if (e.type === 'pitIn') log(`${me ? 'Boxing' : e.c.name + ' pits'}${e.c.twoStop ? ' for two tires' : ''} (stop ${e.c.stops})`, me);
+    else if (e.type === 'pitRepair' && me) log(`Repairs complete · ${e.repairT.toFixed(1)}s added to service`, true);
+    else if (e.type === 'pitOut' && me) log(`Rejoined P${standings(R).indexOf(e.c) + 1} · ${e.c.pitDur.toFixed(1)}s service`, true);
     else if (e.type === 'contact') {
       const mine = e.a.me || e.b.me;
       if (mine) raceClean = false;
@@ -194,8 +220,11 @@ function handle(evs) {
     else if (e.type === 'wall' && (e.imp > .45 || e.fire > .4) && !(R.t - (e.c.wallLogT ?? -9) < 4)) { e.c.wallLogT = R.t; // one line per crash, not per bounce
       if (me) raceClean = false; log(`${e.c.name} hits the barrier${e.fire > .4 ? ' — fire!' : ''}`, me); }
     else if (e.type === 'truckDispatch') log(`Recovery crew dispatched for ${e.c.name}`, false);
-    else if (e.type === 'marshalClear') log(`Marshals cleared ${e.c.name}'s kart off track`, false);
+    else if (e.type === 'marshalClear') log(`Marshals cleared ${e.c.name}'s ${R.carKind === 'kart' ? 'kart' : 'car'} off track`, false);
     else if (e.type === 'truckClear') log(`Track clear: ${e.c.name}'s car removed`, false);
+    else if (e.type === 'vsc') { log('Virtual Safety Car: slow to delta, no overtaking', false); toast('Virtual Safety Car: gaps preserved while marshals clear the car.'); }
+    else if (e.type === 'vscEnding') log('VSC ending: prepare for green flag', false);
+    else if (e.type === 'vscEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'sc') { log(`${e.name}! The field bunches up, no overtaking`, false); toast(`${e.name}: the field bunches up. A chance to make up ground, and a cheap time to pit.`); }
     else if (e.type === 'scEnd') log('Green flag: racing resumes', false);
     else if (e.type === 'end') endRace();
@@ -244,13 +273,14 @@ function endRace() {
   phase = 'done'; doneT = 6;
   renderResults(order, out ? 0 : pos, cash, fm, bopNote, sp.bonus, seasonNote, story); showOv('res');
   checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); renderJournal(); save();
+  if (pendingAwaySec >= 30) { const sec = pendingAwaySec; pendingAwaySec = 0; away(sec); }
 }
 function checkUnlocks() {
   for (const t of TIERS) if (!S.unlocked.includes(t.id) && isUnlocked(t.id)) { S.unlocked.push(t.id); toast(`${t.n} unlocked! Find it in the career tree.`); }
 }
 // Offline: keep racing the current series and circuit at half rate.
 function away(sec) {
-  if (!(sec >= 30)) return;
+  if (debugSession || !(sec >= 30)) return;
   sec = Math.min(sec, 8 * 3600);
   const t = tier(), tr = track(), laps = raceLaps(t, tr), eff = comp(stats()) * (1 - .012 * ballastN()) + .01;
   const pos = 1 + seasonOf(t.id).rivals.filter(r => comp(r.st) > eff).length; // typical finish against this season's field
@@ -261,7 +291,7 @@ function away(sec) {
     cash += off.bonusCash; fm += off.bonusFame;
   }
   S.money += cash; S.tf[t.id] = (S.tf[t.id] || 0) + fm; S.races += whole;
-  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor();
+  checkUnlocks(); renderCareer(); renderSeason(); renderSponsor(); save();
   toast(`While you were away (${dur(sec)}): about ${whole} races at ${tr.n}, typically finishing P${pos}. +${usd(cash)} and +${fmt(fm)} fame.`);
 }
 
@@ -279,7 +309,7 @@ function character(tr) {
 function renderGrid() {
   const t = tier(), tr = track(), laps = raceLaps(t, tr), st = stats(), wl = t.wear * tr.wear / laps * st.wear;
   const cliff = m => Math.max(1, Math.round(.65 / (wl * m)));
-  const tires = t.pits ? `Tires reach the drop-off around lap ${cliff(1)} on Normal, ${cliff(.65)} on Conserve, ${cliff(1.7)} on Push.` : 'No pit stops in karting. Tires last the distance.';
+  const tires = t.pits ? `Tires reach the drop-off around lap ${cliff(1)} on Normal, ${cliff(.58)} on Conserve, ${cliff(1.7)} on Push.` : 'No pit stops in karting. Tires last the distance.';
   const rules = Object.keys(t.feat).map(k => RULES[k]).filter(Boolean);
   if (t.feat.fuel) rules.push(`Your tank lasts about ${(laps * .42 * st.fuel).toFixed(1)} laps here.`);
   if (t.feat.bop) rules.push(`Your success ballast: ${ballastN()} (${(ballastN() * 1.2).toFixed(1)}% slower).`);
@@ -312,11 +342,15 @@ function renderResults(order, pos, cash, fm, note, sponBonus = 0, seasonNote = n
     const gap = c.out ? `DNF · ${c.why}` : i === 0 ? secs(c.finT) : c.laps < w.laps ? `+${w.laps - c.laps} lap${w.laps - c.laps > 1 ? 's' : ''}` : '+' + (c.finT - w.finT).toFixed(1) + 's';
     return `<tr class="${c.me ? 'me' : ''}"><td class="num">P${i + 1}</td><td><span class="sw" style="background:${c.c1};border-color:${c.c2}"></span></td><td><b>#${c.num}</b> ${esc(c.name)}<small>${esc(c.team)}</small></td><td class="num">${c.stops}</td><td class="num r">${gap}</td></tr>`;
   }).join('');
-  const spLine = sponBonus > 0 ? ` · <b class="up">+${usd(sponBonus)}</b> sponsor` : '';
+  const sponsor = sponBonus + report.sponsor, fastest = story?.fastest?.cash || 0;
+  const total = cash + report.sectors + sponsor;
+  const breakdown = [`${usd(cash - fastest)} finish`, `${usd(report.sectors)} sectors`];
+  if (fastest) breakdown.push(`${usd(fastest)} fastest lap`);
+  if (sponsor) breakdown.push(`${usd(sponsor)} sponsor`);
   const ssLine = seasonNote ? `<p class="hint"><b>${seasonNote.isTitle ? '🏆 Champion!' : `Season ${seasonNote.num} finished P${seasonNote.champPos}`}</b> · <b class="up">+${usd(seasonNote.bonusCash)}</b> · <b class="up">+${fmt(seasonNote.bonusFame)}</b> fame</p>` : '';
   const repSum = replayCtl.getSummary(); const repBtn = repSum.frames ? `<button class="btn" id="watch-replay">Watch Replay${repSum.incidents.length ? ` (${repSum.incidents.length} inc)` : ''}</button>` : '';
   $('ov-res').innerHTML = `<div class="ovc wide"><small>${esc(TRACKS[R.track].n)} · Final classification</small><h3>${pos ? 'You finished P' + pos : 'You retired'}</h3>
-  <p class="num"><b class="up">+${usd(cash)}</b> prize money${spLine} · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}</p>${ssLine}
+  <p class="num"><b class="up">+${usd(total)}</b> race earnings · <b class="up">+${fmt(fm)}</b> fame${note ? ' · ' + esc(note) : ''}<small>${breakdown.join(' · ')}</small></p>${ssLine}
   ${story ? `<ul class="story-list">${storyLines(story).map(l => `<li>${l}</li>`).join('')}</ul>` : ''}
   <table class="res"><thead><tr><th>Pos</th><th></th><th>Driver</th><th>Stops</th><th class="r">Time</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="row"><button class="btn go" id="next">Next race</button>${repBtn}<span class="kh" id="cd"></span></div></div>`;
@@ -344,16 +378,15 @@ function updateGarage() {
   const t = tier(), lv = lvOf(t.id), nodes = treeFor(t.id);
   for (const n of nodes) {
     const btn = document.querySelector(`[data-buy="${n.key}"]`); if (!btn) continue;
-    const l = lv[n.key] || 0, mx = l >= n.max, ok = reqMet(n, lv), c = nodeCost(t, n, l);
-    btn.textContent = mx ? 'Maxed' : !ok ? `Needs ${nodes.find(x => x.key === n.req).n} Lv ${n.reqLv}` : usd(c);
-    btn.disabled = mx || !ok || S.money < c;
-    btn.classList.toggle('lock', !ok && !mx);
+    const l = lv[n.key] || 0, mx = l >= n.max, c = nodeCost(t, n, l);
+    btn.textContent = mx ? 'Maxed' : usd(c);
+    btn.disabled = mx || S.money < c;
   }
 }
 $('garage').addEventListener('click', e => {
   const b = e.target.closest('[data-buy]'); if (!b) return;
   const t = tier(), lv = lvOf(t.id), n = treeFor(t.id).find(x => x.key === b.dataset.buy), l = lv[n.key] || 0, c = nodeCost(t, n, l);
-  if (l >= n.max || !reqMet(n, lv) || S.money < c) return;
+  if (l >= n.max || S.money < c) return;
   S.money -= c; lv[n.key] = l + 1;
   S.journal.unshift({ s: t.n, n: n.n, l: l + 1, x: flavor(t.id, n.type, l + 1) }); S.journal.length = Math.min(S.journal.length, 80);
   renderJournal();
@@ -370,6 +403,12 @@ $('garage').addEventListener('click', e => {
 
 /* ---------- static UI ---------- */
 function setSimSpeed(v) { speed = S.simSpeed = SPEEDS.includes(v) ? v : 1; slowHold = 0; slowReason = ''; save(); hud(); }
+function requestAttack() {
+  if (phase !== 'racing' || !callAttack(R)) return;
+  toast('Send it! Looking for an opening.');
+  hud();
+}
+$('send-it').addEventListener('click', requestAttack);
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.mode; hud(); }));
 document.querySelectorAll('[data-speed]').forEach(b => b.addEventListener('click', () => setSimSpeed(+b.dataset.speed)));
 $('autoslow').addEventListener('change', e => { S.autoSlow = e.target.checked; if (!S.autoSlow) { slowHold = 0; slowReason = ''; } save(); hud(); });
@@ -390,6 +429,7 @@ $('fig').addEventListener('click', e => {
   if (e.target.id === 'rep-play') replayCtl.togglePlay();
   if (e.target.id === 'rep-spd') replayCtl.cycleSpeed();
   if (e.target.id === 'rep-prev') replayCtl.prevIncident();
+  if (e.target.id === 'rep-pass') replayCtl.nextPass();
   if (e.target.id === 'rep-next') replayCtl.nextIncident();
   if (e.target.id === 'rep-exit') replayCtl.exit();
   if (e.target.classList?.contains('rep-pin')) replayCtl.jumpToIncident(+e.target.dataset.inc);
@@ -398,7 +438,7 @@ $('fig').addEventListener('click', e => {
     const a = cm.dataset.cam;
     if (a === 'in') view.zoomBy(1.3);
     else if (a === 'out') view.zoomBy(1 / 1.3);
-    else if (a === 'iso' || a === 'top' || a === 'ground') setCamMode(a);
+    else if (cameraModes.includes(a)) setCamMode(a);
     else if (a === 'tv') setTv(!tv);
     else if (a === 'follow') { setTv(false); view.setFollow(!view.getCam().follow); }
     else if (a === 'reset-angle') view.resetAngle();
@@ -421,10 +461,12 @@ document.addEventListener('keydown', e => {
   if (e.target.closest('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === '1') S.mode = 'conserve'; else if (k === '2') S.mode = 'normal'; else if (k === '3') S.mode = 'push';
+  else if (k === 's' && !e.repeat) requestAttack();
   else if (k === 'b') toggleBox();
   else if (k === 'f') { setTv(false); view.setFollow(!view.getCam().follow); }
   else if (k === 't') setTv(!tv);
-  else if (k === 'v') { const m = view.getCam().mode; setCamMode(m === 'iso' ? 'ground' : m === 'ground' ? 'top' : 'iso'); }
+  else if (k === 'v') setCamMode(cameraModes[(cameraModes.indexOf(view.getCam().mode) + 1) % cameraModes.length]);
+  else if (k === 'o') setCamMode('onboard');
   else if (k === 'm') setAudioOn(!audioOn);
   else if (k === 'a') setAcousticRays(!S.acousticRays);
   else if (k === '[' || k === ']') { const i = SPEEDS.indexOf(speed); setSimSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (k === ']' ? 1 : -1)))]); }
@@ -509,7 +551,7 @@ $('reset').addEventListener('click', () => {
   const b = $('reset');
   if (!armed) { b.textContent = 'Click again to wipe your save'; armed = setTimeout(() => { armed = null; b.textContent = 'Reset progress'; }, 3000); return; }
   clearTimeout(armed); armed = null; b.textContent = 'Reset progress';
-  S = fresh(); speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
+  S = fresh(); loadFailed = false; saveWarned = false; speed = S.simSpeed; slowHold = 0; slowReason = ''; save(); syncControls(); syncTeamForm(); setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); drawPreview();
 });
 function updateStratSummary() {
   const t = tier(), pol = policyOf(S.tier), parts = [];
@@ -589,12 +631,35 @@ const _speedBtns = Array.from(document.querySelectorAll('[data-speed]'));
 const _tireBtns = Array.from(document.querySelectorAll('[data-tires]'));
 const _camFollowBtn = document.querySelector('[data-cam="follow"]');
 const _camTvBtn = document.querySelector('[data-cam="tv"]');
-const _camIsoBtn = document.querySelector('[data-cam="iso"]');
-const _camGroundBtn = document.querySelector('[data-cam="ground"]');
-const _camTopBtn = document.querySelector('[data-cam="top"]');
+const _cameraButtons = cameraModes.map(mode => document.querySelector('[data-cam="' + mode + '"]'));
+function liveTiming(me, pos, racing) {
+  $('timing').hidden = !racing;
+  if (!racing) return;
+  const gain = me.gridPos - pos, sponsor = S.sponsor.active;
+  setText($('live-pos'), me.out ? 'DNF' : `P${pos}`);
+  setText($('live-gain'), me.out || !gain ? '' : (gain > 0 ? '▲' : '▼') + Math.abs(gain));
+  $('live-gain').style.color = gain > 0 ? 'var(--green)' : 'var(--red)';
+  setText($('live-lap'), `Lap ${Math.min(R.laps, me.laps + 1)}/${R.laps}`);
+  setText($('live-mode'), me.out ? '' : me.done ? 'Finish' : me.pitState !== 'none' ? 'Pit' : me.mode);
+  let detail = report.split || 'Opening lap';
+  if (!me.out && !me.done) {
+    if (me.pitState === 'box') detail = me.pitT > 0 ? `Service · ${me.pitT.toFixed(1)}s left` : 'Waiting for a safe release';
+    else if (me.pitState === 'exit') detail = 'Service complete · Pit exit';
+    else if (me.pitState !== 'none') detail = `${me.twoStop ? 2 : 4} tires · ${me.pitDur.toFixed(1)}s service`;
+    else if (me.pitReq) detail = 'Box this lap';
+  }
+  setText($('live-split'), detail);
+  let target = '';
+  if (sponsor?.type === 'lap') target = report.sponsor ? ` incl. ${usd(report.sponsor)} sponsor` : ' · Lap sponsor';
+  if (sponsor?.type === 'clean') target = raceClean && !me.out ? ' · Clean so far' : ' · Clean bonus lost';
+  if (sponsor?.type === 'podium') target = !me.out && pos <= 3 ? ' · In podium places' : ' · Target P3';
+  setText($('live-income'), `+${usd(report.sectors + report.sponsor)}${target || ' on track'}`);
+}
+
 function hud() {
   if (!R) return;
-  const t = tier(), me = R.cars[0], order = standings(R), lead = order[0], racing = phase === 'racing';
+  const shown = phase === 'replay' ? replayCtl.getViewRace() || R : R;
+  const t = tier(), me = shown.cars[0], order = standings(shown), lead = order[0], racing = phase === 'racing';
   setText($('money'), usd(S.money)); setText($('fame'), fmt(fame())); setText($('fan'), '×' + fanMult().toFixed(2));
   setText($('sname'), `${t.n} · ${TRACKS[R.track].n}`);
   const life = 1 - me.wear;
@@ -605,16 +670,33 @@ function hud() {
   if (tbar.style.width !== tbarW) tbar.style.width = tbarW;
   if (tbar.style.background !== tbarBg) tbar.style.background = tbarBg;
   setText($('tpct'), lifePct + '%');
+  const tt = me.tireTemp ?? 0.5;
+  const ttemp = $('ttemp');
+  if (ttemp) {
+    const lbl = tt >= 0.80 ? 'HOT' : tt > 0.72 ? 'WARM' : tt < 0.45 ? 'COOL' : 'OK';
+    const cls = tt >= 0.80 ? 'ttemp hot' : tt > 0.72 ? 'ttemp warm' : 'ttemp';
+    setText(ttemp, lbl);
+    if (ttemp.className !== cls) ttemp.className = cls;
+    const corners = ['Front left', 'Front right', 'Rear left', 'Rear right'];
+    ttemp.title = me.tireState?.map((t, i) => corners[i] + ' · ' + Math.round(100 * (1 - t.wear)) +
+      '% life · ' + (t.temp >= 0.80 ? 'Hot' : t.temp > 0.72 ? 'Warm' : t.temp < 0.45 ? 'Cool' : 'OK') +
+      (t.flatSpot > 0.1 ? ' · Flat spot' : '')).join('\n') || 'Tire temperature';
+  }
   for (const b of _modeBtns) { const v = String(b.dataset.mode === S.mode); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   for (const b of _speedBtns) { const v = String(+b.dataset.speed === speed); if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v); }
   const sn = $('slownote'), slowing = racing && !(me.out && playerDnfT <= 0) && S.autoSlow && speed > 1 && slowHold > 0;
   if (sn.hidden !== !slowing) sn.hidden = !slowing;
   if (slowing) setText(sn, `1× · ${slowReason}`);
+  const call = $('send-it');
+  const armed = racing && me.sendItT > 0;
+  call.disabled = !racing || armed || me.sendItCool > 0 || !mayAttack(R, me);
+  call.classList.toggle('armed', armed);
+  setText(call, armed ? 'Armed ' + Math.ceil(me.sendItT) + 's' : racing && me.sendItCool > 0 ? 'Reset ' + Math.ceil(me.sendItCool) + 's' : 'Send it');
   const box = $('box');
   const inPits = me.pitState !== 'none';
   const boxDis = !t.pits || !racing || inPits || me.done || me.out;
   if (box.disabled !== boxDis) box.disabled = boxDis;
-  setText(box, !t.pits ? 'No pit stops here' : me.pitState === 'box' ? `Pit stop ${me.pitT.toFixed(1)}s` : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap');
+  setText(box, !t.pits ? 'No pit stops here' : me.pitState === 'box' ? (me.pitT > 0 ? `Pit stop ${me.pitT.toFixed(1)}s` : 'Waiting for traffic') : inPits ? 'In the pit lane' : me.pitReq ? 'Boxing this lap · cancel' : 'Box this lap');
   const pitReqStr = String(!!me.pitReq);
   if (box.getAttribute('aria-pressed') !== pitReqStr) box.setAttribute('aria-pressed', pitReqStr);
   if ($('autorow').hidden !== !t.pits) $('autorow').hidden = !t.pits;
@@ -627,6 +709,7 @@ function hud() {
   if (ovr) setText(pn, `Policy active: ${me.mode[0].toUpperCase() + me.mode.slice(1)}`);
   updateStratSummary();
   const pos = order.indexOf(me) + 1;
+  liveTiming(me, pos, racing);
   setText($('s-pos'), phase === 'grid' || phase === 'lights' ? 'Grid' : `P${pos}/${order.length}`);
   setText($('s-lap'), `${Math.min(R.laps, Math.max(1, Math.floor(me.p) + 1))}/${R.laps}`);
   setText($('s-last'), secs(me.lastLap));
@@ -659,9 +742,7 @@ function hud() {
   const setPressed = (el, on) => { if (!el) return; const v = String(!!on); if (el.getAttribute('aria-pressed') !== v) el.setAttribute('aria-pressed', v); };
   setPressed(_camFollowBtn, cm.follow && !tv);
   setPressed(_camTvBtn, !!tv);
-  setPressed(_camIsoBtn, cm.mode === 'iso');
-  setPressed(_camGroundBtn, cm.mode === 'ground');
-  setPressed(_camTopBtn, cm.mode === 'top');
+  for (const button of _cameraButtons) setPressed(button, cm.mode === button.dataset.cam);
   const tiltBox = $('camtilt');
   if (tiltBox) {
     if (tiltBox.hidden !== (cm.mode !== 'iso')) tiltBox.hidden = cm.mode !== 'iso';
@@ -670,10 +751,13 @@ function hud() {
     if (sl && document.activeElement !== sl && sl.value !== String(deg)) sl.value = String(deg);
     setText($('cam-tilt-val'), `${deg}°`);
   }
-  const hideSc = !(racing && R.sc > 0);
+  const hideSc = !(racing && (R.sc > 0 || R.vsc > 0));
   if ($('scflag').hidden !== hideSc) $('scflag').hidden = hideSc;
-  setText($('scflag'), R.scName);
-  const feedHtml = feed.length ? feed.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
+  $('scflag').classList.toggle('vsc-end', R.sc <= 0 && R.vsc === 2);
+  setText($('scflag'), R.sc > 0 ? R.scName : (R.vsc === 2 ? 'VSC ENDING' : 'VIRTUAL SAFETY CAR'));
+  const start = phase === 'replay' ? feed.findIndex(f => f.t <= shown.t) : 0;
+  const visible = start < 0 ? [] : feed.slice(start, start + 7);
+  const feedHtml = visible.length ? visible.map(f => `<li class="${f.mine ? 'me' : ''}"><span class="num">L${f.lap}</span> ${esc(f.text)}</li>`).join('') : '<li class="empty">Race control is quiet.</li>';
   if (feedHtml !== lastFeedHtml) { lastFeedHtml = feedHtml; $('feed').innerHTML = feedHtml; }
   const cd = $('cd'); if (cd) setText(cd, S.autoStart && phase === 'done' ? `Next race starts in ${Math.ceil(doneT)}s` : 'or press Space');
   if (DEV) setText($('devspeed'), speed + '×');
@@ -681,7 +765,9 @@ function hud() {
 
 /* ---------- loop ---------- */
 let lt = performance.now(), acc = 0, lastThr = -1, lastBrk = -1, lastStr = -1;
+let frameMs = 0;
 function loop(now) {
+  frameMs += ((now - lt) - frameMs) * 0.08;
   const rawDt = Math.min(.1, (now - lt) / 1000); lt = now;
   if (playerDnfT > 0) playerDnfT = Math.max(0, playerDnfT - rawDt);
   let effSpeed = speed;
@@ -708,7 +794,10 @@ function loop(now) {
       const post = isExciting(R, evs);
       if (post) { slowHold = 2.5; slowReason = post; }
     }
-    handle(evs); view.onEvents(evs, R); audio.onEvents(evs, R); replayCtl.recordStep(R, evs);
+    for (const e of evs) if (e.type === 'attackCall') {
+      toast(e.reason === 'committed' ? 'Going for the pass!' : e.reason === 'expired' ? 'No clear opening. Holding position.' : 'Attack called off.');
+    }
+    replayCtl.recordStep(R, evs); handle(evs); presentEvents(evs, R);
   }
   if (phase === 'replay') replayCtl.tick(rawDt);
   const drawR = phase === 'replay' && replayCtl.getViewRace() ? replayCtl.getViewRace() : R;
@@ -719,14 +808,21 @@ function loop(now) {
   }
   if (tv && drawR && (phase === 'racing' || phase === 'replay')) {
     if (tv.id !== null && !view.getCam().follow) setTv(false); // the viewer grabbed the camera
-    else {
-      view.cutTo(directShot(tv, drawR, rawDt));
+    else if (phase === 'replay' && replayCtl.focusedIncident()) {
+      const moment = replayCtl.focusedIncident();
+      view.setFocusGroup(moment.pair || []);
+      view.cutTo(moment.carId);
+      $('tvcap').hidden = true;
+    } else {
+      const nextId = directShot(tv, drawR, rawDt, view.holdingTrackside(drawR.t));
       view.setFocusGroup(tv.focusIds);
+      view.cutTo(nextId);
       const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;
     }
   } else if (tv) $('tvcap').hidden = true;
-  view.draw(drawR, tier().car, phase === 'replay' ? [] : floaters, rawDt);
-  audio.update(drawR, tier(), view.getListener(), phase === 'replay' ? 'racing' : phase, lightT, phase === 'replay' ? replayCtl.getSpeed() : effSpeed, rawDt);
+  const playbackRate = phase === 'replay' ? replayCtl.getSpeed() : effSpeed;
+  view.draw(drawR, tier().car, phase === 'replay' ? [] : floaters, rawDt, playbackRate);
+  audio.update(drawR, tier(), view.getListener(), phase === 'replay' ? 'racing' : phase, lightT, playbackRate, rawDt);
   if (S.acousticRays) view.setAudioDebug(audio.getDebugState());
   if (drawR) {
     const tgt = drawR.cars[view.getCam().targetId] || drawR.cars[0];
@@ -746,6 +842,7 @@ function loop(now) {
 syncControls(); syncTeamForm();
 setupRace(); renderCareer(); renderGarage(); renderSeason(); renderSponsor(); renderJournal(); checkUnlocks();
 if (migrated) toast('Welcome back! Your team, bank and fame carried over to the new version. Every series now has its own garage.');
+if (loadFailed) toast('Saved progress could not be read. Autosave is paused until you reset progress.');
 away((Date.now() - S.last) / 1000); S.last = Date.now();
 drawPreview(); hud(); save();
 const ro = new ResizeObserver(() => { view.layout(); drawPreview(); }); ro.observe($('fig'));
@@ -754,7 +851,13 @@ requestAnimationFrame(loop);
 setInterval(save, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { save(); audio.setSuspended(true); }
-  else { away((Date.now() - S.last) / 1000); S.last = Date.now(); lt = performance.now(); audio.setSuspended(false); }
+  else {
+    const awaySec = (Date.now() - S.last) / 1000;
+    S.last = Date.now(); lt = performance.now(); audio.setSuspended(false);
+    if (debugSession) return;
+    if (phase === 'racing' || phase === 'lights') pendingAwaySec += awaySec;
+    else away(awaySec);
+  }
 });
 $('audio-btn')?.addEventListener('click', () => setAudioOn(!audioOn));
 $('audio-vol')?.addEventListener('input', e => { S.audioVol = (+e.target.value) / 100; audio.setVolume(S.audioVol); save(); });
@@ -770,8 +873,9 @@ window.__redlineDebug = {
     const st = stats(), pol = policyOf(t.id);
     R = newRace(t, tr, { ...team(), st, drv: driverTraits(t, st, 'Balanced', Math.random), mode: S.mode, auto: pol.autoPit, thr: pol.pitWear / 100, tires: pol.tires, policy: pol, ballast: 1 - .012 * ballastN() }, aiField(), Math.random, { telemetry: tel });
     grid(R, Math.random);
-    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; feed = []; floaters = []; replayCtl.reset();
+    phase = 'racing'; R.state = 'racing'; lightT = 0; playerDnfT = 0; slowHold = 0; slowReason = ''; raceClean = true; report = newRaceReport(); feed = []; floaters = []; replayCtl.reset();
     if (opts.speed) speed = opts.speed;
+    renderSeason();
     view.setTrack(tr); view.resetFx(); view.setFollow(true); audio.setTrack(tr, geo(tr)); showOv(null); hud();
     return R;
   },
@@ -799,14 +903,16 @@ function updateTelHud() {
   const tel = R && R.telemetry;
   if (!tel) { telHudEl.textContent = 'TEL: waiting...'; return; }
   const t = R.t != null ? R.t.toFixed(1) : '0.0';
-  const avgSlip = tel.slipCount ? (tel.slipSumDeg / tel.slipCount).toFixed(2) : '0.00';
-  const satPct = tel.slipCount ? ((tel.satCount / tel.slipCount) * 100).toFixed(1) : '0.0';
+  const avgSlip = tel.samples ? (tel.slipSumDeg / tel.samples).toFixed(2) : '0.00';
+  const satPct = tel.cornerSamples ? ((tel.satSamples / tel.cornerSamples) * 100).toFixed(1) : '0.0';
+  const damageCount = Object.values(tel.damageEvents || {}).reduce((total, n) => total + n, 0);
   const done = tel.logged ? ' [DONE 30s]' : '';
   telHudEl.textContent =
+    `frame=${frameMs.toFixed(1)}ms calls=${view.getDrawCalls()}\n` +
     `class=${tel.class || tier().id} t=${t}s${done}\n` +
     `alpha=${(tel.peakAlphaDeg || 0).toFixed(2)}° avgSlip=${avgSlip}° peakSlip=${(tel.peakSlipDeg || 0).toFixed(2)}° sat=${satPct}%\n` +
     `rub=${tel.rubCount || 0} wheelRub=${tel.wheelRubCount || 0} interlock=${tel.interlockCount || 0}\n` +
-    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${tel.damageEvents || 0}`;
+    `air=${tel.airborneEvents || 0} maxZ=${(tel.maxZ || 0).toFixed(3)} dmg=${damageCount}`;
 }
 
 {

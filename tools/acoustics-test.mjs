@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { audioBudget } from './audio-budget.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
@@ -12,7 +13,7 @@ import {
   computeVirtualMic,
   solveCarAcoustics,
 } from '../js/acoustics.js';
-import { computeBankMix, createAudioEngine } from '../js/audio.js';
+import { computeBankMix, computeFireMix, createAudioEngine } from '../js/audio.js';
 import { createSoftLimiterCurve, createCrunchCurve, computeTireMix, computeGearboxWhine } from '../js/audio-dsp.js';
 import { createEventSfx, classifyImpact } from '../js/audio-sfx.js';
 import { resolveCarWallCollision } from '../js/collisions.js';
@@ -110,6 +111,8 @@ assert.ok(bristol.stats.avgConcrete > 0.3, `Bristol concrete bowl (${bristol.sta
   const barWorld = buildAcousticWorld(barTrack, null);
   assert.ok(barWorld.stats.avgConcrete > 0.02, 'Barrier-only world must register concrete reverb');
   const car = { x: 0, y: 0, z: 0, s: 0, d: 0 };
+  const onboard = computeVirtualMic({ mode: 'onboard', camX: 45, camY: -17, camZ: 1.12, rx: -.6 });
+  assert.deepEqual([onboard.x, onboard.y, onboard.z, onboard.rx], [45, -17, 1.12, -.6]);
   const isoMic = computeVirtualMic({ mode: 'iso', zoom: 2.5, targetX: 0, targetY: 0, targetZ: 0, camX: 10, camY: -50, camZ: 90 });
   const acIso = solveCarAcoustics(barWorld, car, isoMic, { maxReflections: 2 });
   assert.ok(acIso.reflections.length >= 1, `Elevated 3D iso mic (z=${isoMic.z.toFixed(1)}m) must reflect off close barrier`);
@@ -521,4 +524,26 @@ for (const tier of TIERS) {
   assert.ok(Number.isFinite(wRes.relVt), 'wall relVt must be finite');
 }
 
+// Fire audio mix: distance attenuation, intensity scaling, and silent shutoff
+{
+  const off = computeFireMix(0, 10, 1);
+  assert.equal(off.active, false, 'zero fire intensity must be inactive');
+  assert.equal(off.rumbleGain, 0);
+  assert.equal(off.crackleGain, 0);
+
+  const far = computeFireMix(0.9, 150, 1);
+  assert.equal(far.active, false, 'fire beyond 140m must be silent');
+  assert.equal(far.distAtten, 0);
+
+  const near = computeFireMix(0.85, 8, 1);
+  const mid = computeFireMix(0.85, 45, 1);
+  const low = computeFireMix(0.25, 8, 1);
+  assert.ok(near.active && mid.active, 'near and mid fires must be active');
+  assert.ok(near.rumbleGain > mid.rumbleGain && near.crackleGain > mid.crackleGain, 'fire audio must attenuate with distance');
+  assert.ok(near.rumbleGain > low.rumbleGain && near.rumbleHz > low.rumbleHz, 'higher fire intensity must raise rumble gain and cutoff');
+}
+
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);
+
+await audioBudget(true);
+await audioBudget(false);

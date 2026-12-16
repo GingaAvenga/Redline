@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as tracksMod from '../js/tracks.js';
+import * as tracksideMod from '../js/trackside.js';
 const { TRACKS, SURFACE_PROFILES, getSurfaceProfile, isDeformableRoadSurface } = tracksMod;
 import * as dataMod from '../js/data.js';
 import * as geometryMod from '../js/geometry.js';
@@ -98,6 +99,7 @@ function createThreeMock() {
     setHex(h) { return this.set(h); }
   }
   class BufferAttribute {
+    setUsage(usage) { this.usage = usage; return this; }
     constructor(array, itemSize) {
       this.array = array;
       this.itemSize = itemSize;
@@ -227,7 +229,7 @@ function createThreeMock() {
       this.instanceMatrix = { needsUpdate: false };
     }
     setMatrixAt() {}
-    setColorAt() {}
+    setColorAt(i, color) { this.instanceColor[i] = color; }
   }
   const ShapeUtils = {
     triangulateShape(contour) {
@@ -281,12 +283,13 @@ function loadTrackModules(THREE_MOCK) {
     render_art: renderArtMod,
     track3d_math: track3dMathMod,
     tracks: tracksMod,
+    trackside: tracksideMod,
   };
   return new Function('THREE', '__m', parts.join('\n'))(THREE_MOCK, __m);
 }
 
 // Realistic Three.js r170 MeshStandardMaterial shader templates for compile-hook verification
-const STD_VERT_STUB = `
+const STD_VERT_STUB = `#define STANDARD
 #include <common>
 void main() {
   #include <begin_vertex>
@@ -304,6 +307,7 @@ void main() {
   #include <roughnessmap_fragment>
   #include <normal_fragment_begin>
   #include <normal_fragment_maps>
+  #include <lights_fragment_end>
 }
 `;
 
@@ -349,6 +353,34 @@ for (const id of TEST_IDS) {
 
   const meshes = [];
   sceneObj.group.traverse(ch => { if (ch.geometry && ch.material) meshes.push(ch); });
+  const flags = meshes.filter(m => m.name === 'Trackside flags');
+  const supports = meshes.filter(m => m.name === 'Broadcast camera supports');
+  assert.equal(supports.length, 1);
+  assert.equal(supports[0].count, tracksideMod.tracksideSectors(G).reduce((n, p) => n + (p.height >= 6 ? 10 : 1), 0));
+  assert.ok(flags.length <= 1, 'cloth must stay batched');
+  if (id === 'spa' || id === 'monza') assert.equal(flags.length, 1);
+  if (flags.length) {
+    const panels = meshes.find(m => m.name === 'Caution panels');
+    const lit = () => Array.from({ length: panels.count }, (_, i) => panels.instanceColor[i].r > 0.9).filter(Boolean).length;
+    sceneObj.update(1, null, undefined, true);
+    assert.equal(lit(), panels.count);
+    sceneObj.update(1.2, null, undefined, true);
+    assert.equal(lit(), 0);
+    if (id === 'monza') {
+      sceneObj.update(1, null, undefined, false, [{ s: 0, r: 400 }]);
+      assert.ok(lit() > 0 && lit() < panels.count, 'local caution wraps at start/finish');
+    }
+    const positions = flags[0].geometry.getAttribute('position').array;
+    const colors = flags[0].geometry.getAttribute('color').array;
+    sceneObj.update(1);
+    const initial = positions.slice(), green = colors.slice();
+    sceneObj.update(1.25, null, undefined, true);
+    assert.notDeepEqual(positions, initial);
+    assert.notDeepEqual(colors, green);
+    assert.ok(positions.every(Number.isFinite));
+    sceneObj.update(1.5);
+    assert.deepEqual(colors, green);
+  }
 
   const byKey = new Map();
   const grassLayerCounts = new Map();
@@ -383,8 +415,8 @@ for (const id of TEST_IDS) {
     }
     if (m.userData.distantHills) hillMeshes.push(m);
     if (m.userData.transitionSkirt) skirtMeshes.push(m);
-    if (key === 'redline-asphalt-v1') asphaltMesh = m;
-    if (key === 'redline-barrier-v1') barrierMeshes.push(m);
+    if (key === 'redline-asphalt-v3') asphaltMesh = m;
+    if (key?.startsWith('redline-barrier-v1')) barrierMeshes.push(m);
     if (key === 'redline-kerb-v1') kerbMeshes.push(m);
     if (m.userData.catchFence) fenceMeshes.push(m);
 
@@ -426,7 +458,9 @@ for (const id of TEST_IDS) {
     assert.ok(sampleShellShader.fragmentShader.includes('if (gTuft < gThresh) discard;'), 'upper shell must discard sparse blade fragments');
     assert.ok(sampleShellShader.fragmentShader.includes('fwidth(gMeter)'), 'upper shell must anti-alias high-freq octaves with fwidth');
     assert.ok(sampleShellShader.fragmentShader.includes('mix(0.40, 1.12, pow(uShellHeight, 0.82))'), 'upper shell must apply fake AO darkening');
-    assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(65.0, 95.0, gDistM)'), 'upper shell must fade/collapse beyond 65-95m per fragment');
+    assert.ok(!sampleShellShader.fragmentShader.includes('length(vGrassWorldPos.xz - uGrassCam.xy)'), 'upper shell must not cut off in a circle around ortho camera center');
+    assert.ok(sampleShellShader.fragmentShader.includes('smoothstep(1000.0, 1800.0, gDistW)'), 'upper shell far fade must sit past the visible ground horizon');
+    assert.ok(sampleShellShader.fragmentShader.includes('gWCoarse'), 'upper shell must anti-alias coarse blade octave with fwidth');
     assert.ok(sampleShellShader.vertexShader.includes('sin(uTime + grassMeter0.x * 0.5'), 'upper shell must include vertex wind sway');
     const globalShellShader = compileMaterialHook(globalShells[0].material, `${id}:grass-global-shell`);
     assert.ok(globalShellShader.fragmentShader.includes('rlSampleGrassMask'), 'global shell must sample static grass-exclusion mask');
@@ -452,7 +486,9 @@ for (const id of TEST_IDS) {
     sceneObj.update(6.0, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 40 * scale });
     assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must be visible at close zoom`);
     sceneObj.update(6.1, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 100 * scale });
-    assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in ortho when effDistM >= 95`);
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must stay visible in iso at wide zoom`);
+    sceneObj.update(6.12, { mode: 'iso', targetX: 0, targetZ: 0, halfH: 400 * scale });
+    assert.ok(shells.every(m => m.visible === true), `${id}: upper grass shells must stay visible in iso at full-circuit zoom`);
     sceneObj.update(6.15, { mode: 'top', targetX: 0, targetZ: 0, halfH: 40 * scale });
     assert.ok(shells.every(m => m.visible === false), `${id}: upper grass shells must hide in 2D top-down mode`);
     sceneObj.update(6.2, { mode: 'ground', targetX: 0, targetZ: 0, halfH: 100 * scale });
@@ -498,6 +534,20 @@ for (const id of TEST_IDS) {
   // 3. Asphalt & runoff surface variation
   assert.ok(asphaltMesh, `${id}: expected enhanced asphalt mesh`);
   assert.equal(asphaltMesh.material.map.userData?.shared, true, `${id}: asphalt map must be shared across track switches`);
+  const beams = shaders3d.createHeadlights();
+  beams.receive(asphaltMesh.material);
+  const road = compileMaterialHook(asphaltMesh.material, id);
+  assert.doesNotMatch(road.vertexShader, /}#define/);
+  assert.match(road.fragmentShader, /vBeam \* vec3/);
+  assert.ok(asphaltMesh.geometry.getAttribute('aPool').array.some(p => p > 0.8));
+  sceneObj.setFloodlights(0.7);
+  assert.equal(road.uniforms.uFlood.value, 0.7);
+  beams.reset(scale, 1);
+  for (let i = 0; i < 10; i++) beams.add({ x: 0, y: 0, z: 0 }, Math.PI / 2, 2 * scale);
+  assert.equal(road.uniforms.uBeamCount.value, 10);
+  assert.ok(Math.abs(road.uniforms.uBeams.value[37] / scale - 2) < 1e-5);
+  beams.reset(scale, 0);
+  assert.equal(road.uniforms.uBeamCount.value, 0);
   const aRub = asphaltMesh.geometry.getAttribute('aRubber');
   let maxRub = 0, minRub = 1;
   for (let i = 0; i < aRub.count; i++) {
@@ -505,6 +555,18 @@ for (const id of TEST_IDS) {
     minRub = Math.min(minRub, aRub.array[i]);
   }
   assert.ok(maxRub > 0.6 && minRub < 0.2, `${id}: asphalt aRubber must vary across racing line (min=${minRub}, max=${maxRub})`);
+
+  const loose = asphaltMesh.geometry.getAttribute('aMarbles');
+  const clean = aRub.array.slice();
+  const deposits = asphaltMesh.geometry.getAttribute('aContamination');
+  sceneObj.updateRoad(1, { rows: 1, cols: 1, revision: 2, rubber: [0.8], marbles: [0.1], dirt: [0.25], gravel: [0.5] });
+  assert(deposits.array.every((v, i) => v === (i % 2 ? 0.5 : 0.25)));
+  assert.ok(aRub.array.every(v => v === 1) && loose.array.every(v => v === 0.5));
+  sceneObj.updateRoad(1.1, { rows: 1, cols: 1, revision: 1, packed: true, rubber: [0], marbles: [0] });
+  assert(deposits.array.every(v => v === 0));
+  assert.ok(aRub.array.every(v => v <= 0.46 + 1e-6) && loose.array.every(v => v === 0));
+  sceneObj.updateRoad(1.2, null);
+  assert.deepEqual(aRub.array, clean);
 
   // 3b. Strictly ordered depth hierarchy: ground < pit lane < track asphalt < white edge lines
   const groundMesh = meshes.find(m => m.userData?.surfaceLayer === 'ground');
@@ -545,10 +607,12 @@ for (const id of TEST_IDS) {
 
   // 4. Concrete barrier walls
   assert.ok(barrierMeshes.length > 0, `${id}: expected enhanced concrete barrier meshes`);
+  assert.ok(byKey.has('redline-barrier-v1-trackside'), `${id}: foreground walls need a separate shader program`);
   for (const bm of barrierMeshes) {
     assert.ok(bm.material.roughness >= 0.85 && bm.material.roughness <= 0.95, `${id}: barrier base roughness must be matte 0.85-0.95`);
     assert.ok(bm.geometry.getAttribute('uv') && bm.geometry.getAttribute('aScuff'), `${id}: barrier geometry must have uv and aScuff`);
     const bShader = compileMaterialHook(bm.material, `${id}:barrier`);
+    if (bm.material.customProgramCacheKey().endsWith('-trackside')) assert.ok(bShader.uniforms.uOccCam);
     assert.ok(bShader.fragmentShader.includes('float panelLen = 3.5;'), 'barrier must have 3-4m repeating panel seams');
     assert.ok(bShader.fragmentShader.includes('mix(0.85, 0.95, wBlotch)'), 'barrier roughness must vary 0.85-0.95 with blotchy noise');
   }
@@ -568,6 +632,21 @@ for (const id of TEST_IDS) {
     const kShader = compileMaterialHook(km.material, `${id}:kerb`);
     assert.ok(kShader.fragmentShader.includes('normal = normalize(normal - normalize(vKerbAlongV) * kSlope);'), 'kerb must perturb normal for rumble ridges');
     assert.ok(kShader.fragmentShader.includes('float apexBand ='), 'kerb must blend tire-scuff wear along inner apex edge');
+  }
+
+  // 5b. Suzuka solid bridge deck, abutments, parapets, embankments, and depthWrite occlusion
+  if (id === 'suzuka') {
+    assert.equal(asphaltMesh.material.depthWrite, true, 'suzuka asphalt must enable depthWrite for underpass occlusion');
+    const deckMesh = meshes.find(m => m.userData.suzukaBridge === 'deck');
+    const abutMeshes = meshes.filter(m => m.userData.suzukaBridge === 'abutments');
+    const embMesh = meshes.find(m => m.userData.suzukaBridge === 'embankments');
+    const parapetMeshes = meshes.filter(m => m.userData.suzukaBridge === 'parapet');
+    assert.ok(deckMesh, 'suzuka must build solid bridge deck mesh');
+    assert.equal(deckMesh.material.depthWrite, true, 'suzuka bridge deck must enable depthWrite');
+    assert.ok(abutMeshes.length >= 1, 'suzuka must build bridge abutment meshes');
+    assert.ok(embMesh, 'suzuka must build sloped approach embankment mesh');
+    assert.equal(embMesh.material.depthWrite, true, 'suzuka approach embankments must enable depthWrite');
+    assert.equal(parapetMeshes.length, 2, 'suzuka must build left and right bridge parapet walls');
   }
 
   // 6. Distant background hills: single solid mesh, NO grass shells, flatShading + world-space matte variation

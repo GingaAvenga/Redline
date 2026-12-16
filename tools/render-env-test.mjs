@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildEnvCache, themeFor } from '../js/render-env.js';
+import { buildEnvCache, inPoly, themeFor } from '../js/render-env.js';
 import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
 import {
   pitRoadCenterD,
@@ -23,6 +23,9 @@ import {
   findFallbackGrandstand,
   evalWheelFx,
   planBarrierBoards,
+  expAlpha,
+  dampSpring,
+  shouldCutCamera,
 } from '../js/track3d-math.js';
 import { geo } from '../js/geometry.js';
 import { createHudOverlay } from '../js/render-hud.js';
@@ -132,8 +135,13 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   const scale = 160 / Math.max(1, x1 - x0, y1 - y0);
   const profile = makeTrackProfile(G, tr, scale);
   if (id === 'suzuka') {
-    assert.ok(profile.overIdx >= 0, 'suzuka must detect figure-8 overpass');
+    assert.ok(profile.overIdx >= 0 && profile.underIdx >= 0, 'suzuka must detect figure-8 overpass and underpass');
+    const overFrac = profile.overIdx / G.N;
+    const underFrac = profile.underIdx / G.N;
+    assert.ok(overFrac > 0.78 && overFrac < 0.83, `suzuka overpass must be on Spoon->130R (got s/L=${overFrac.toFixed(4)})`);
+    assert.ok(underFrac > 0.37 && underFrac < 0.42, `suzuka underpass must be on Degner 2->Hairpin (got s/L=${underFrac.toFixed(4)})`);
     assert.ok(profile.elevAt(profile.overIdx * G.ds) >= 0.55, 'suzuka bridge peak must elevate >= 0.55');
+    assert.equal(profile.elevAt(profile.underIdx * G.ds), 0, 'suzuka underpass must stay at ground level');
     assert.equal(profile.elevAt(((profile.overIdx + Math.floor(G.N / 2)) % G.N) * G.ds), 0, 'suzuka far from bridge must be flat');
   } else {
     assert.equal(profile.elevAt(0), 0, `${id} non-suzuka track must have 0 bridge elevation`);
@@ -155,11 +163,14 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   const keptBldgs = [];
   for (const item of envCache) {
     if (!item.f.outer) continue;
-    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3)) {
+    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3, item.f.holes)) {
       keptBldgs.push(item.bbox);
       assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.3, `${id} kept building vertex too close`);
     }
-    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2)) {
+    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2, item.f.holes)) {
+      for (let i = 0; i < G.N; i += 10) {
+        assert.ok(!inPoly(G.cx[i], G.cy[i], item.f.outer, item.f.holes), id + ' grandstand crosses racing surface');
+      }
       assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.2, `${id} kept grandstand vertex too close`);
     }
   }
@@ -322,7 +333,13 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   const renderSrc = ['render.js', 'render-fx.js', 'render-hud.js']
     .map(f => fs.readFileSync(new URL(`../js/${f}`, import.meta.url), 'utf8'))
     .join('\n');
-  assert.ok(renderSrc.includes("camMode !== 'ground' && carScreenPx < 5.5"), 'ground mode must disable useDotAssist');
+  assert.ok(renderSrc.includes('activeCamera !== perspCamera && carScreenPx < 5.5'), 'perspective views must disable useDotAssist');
+  for (const mode of ['ground', 'trackside']) {
+    const start = renderSrc.indexOf("if (camMode === '" + mode + "' && G");
+    assert.ok(start >= 0, mode + ' camera branch must exist');
+    const branch = renderSrc.slice(start, renderSrc.indexOf('    } else', start));
+    assert.ok(branch.includes('activeCamera = perspCamera;'), mode + ' must use the perspective camera');
+  }
   assert.ok(renderSrc.includes('const horizonFog = new THREE.Fog('), 'horizonFog must be defined');
   assert.ok(renderSrc.includes('scene.fog = horizonFog;'), 'ground mode must restore horizonFog');
   assert.ok(renderSrc.includes('scene.fog = null;'), 'iso mode must disable scene.fog');
@@ -546,6 +563,27 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   assert.ok(renderJs.includes("kind: 'orbit'") && renderJs.includes("addEventListener('contextmenu'"), 'render.js must wire right/middle orbit+tilt drag and block contextmenu');
   assert.ok(mainJs.includes("a === 'reset-angle'") && mainJs.includes('view.resetAngle()') && mainJs.includes("$('cam-tilt')"), 'main.js must wire tilt slider and reset-angle button');
   assert.ok(indexHtml.includes('id="cam-tilt"') && indexHtml.includes('min="20"') && indexHtml.includes('max="80"') && indexHtml.includes('data-cam="reset-angle"'), 'index.html must include tilt slider (20-80) and Reset Angle button');
+}
+
+// 10. Camera smoothing math (expAlpha, dampSpring) and smart pan vs. clean cut
+{
+  // Frame-rate independence of expAlpha: two 16ms steps equal one 32ms step
+  const a1 = expAlpha(0.016, 0.25);
+  const a2 = expAlpha(0.032, 0.25);
+  const twoStep = 1 - (1 - a1) * (1 - a1);
+  assert.ok(Math.abs(twoStep - a2) < 1e-12, 'expAlpha must be frame-rate independent');
+
+  // Critically damped spring: converges monotonically without overshoot and matches sub-steps
+  let sA = { v: 0, dv: 0 };
+  for (let i = 0; i < 60; i++) sA = dampSpring(sA.v, sA.dv, 10, 0.24, 1 / 60);
+  assert.ok(sA.v > 9.95 && sA.v <= 10 + 1e-9, `dampSpring must converge without overshoot, got ${sA.v}`);
+  let sB = { v: 0, dv: 0 };
+  for (let i = 0; i < 120; i++) sB = dampSpring(sB.v, sB.dv, 10, 0.24, 1 / 120);
+  assert.ok(Math.abs(sA.v - sB.v) < 1e-6, 'dampSpring must be frame-rate independent between 60Hz and 120Hz');
+
+  // Smart pan vs. clean cut decision
+  assert.equal(shouldCutCamera(12, 24, 160), false, 'nearby target should smoothly pan');
+  assert.equal(shouldCutCamera(70, 24, 160), true, 'across-circuit target should clean-cut');
 }
 
 console.log('render-env-test: all assertions passed');

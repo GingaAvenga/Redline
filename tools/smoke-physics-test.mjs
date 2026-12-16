@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as geometryMod from '../js/geometry.js';
+import * as dataMod from '../js/data.js';
 
 globalThis.document = {
   createElement() {
@@ -87,12 +88,13 @@ function loadRenderFx(THREE) {
   let src = readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8')
     .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/geometry\.js['"];\s*$/gm, 'const {$1} = __geo;')
+    .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/data\.js['"];\s*$/gm, 'const {$1} = __data;')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/track3d-math\.js['"];\s*$/gm, 'const {$1} = __t3d;')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/cars3d\.js['"];\s*$/gm, 'const {$1} = __cars3d;')
     .replace(/^export\s+function\s+createFxSystem/gm, 'function createFxSystem');
   const __cars3d = { getDebrisGeometry: () => new THREE.BoxGeometry(), buildDebrisPartMesh: () => new THREE.Group() };
   const __t3d = { computeImpactShake: () => 0 };
-  return new Function('THREE', '__geo', '__t3d', '__cars3d', `${src}\nreturn { createFxSystem };`)(THREE, geometryMod, __t3d, __cars3d);
+  return new Function('THREE', '__geo', '__t3d', '__cars3d', '__data', `${src}\nreturn { createFxSystem };`)(THREE, geometryMod, __t3d, __cars3d, dataMod);
 }
 
 const THREE = createThreeMock();
@@ -333,6 +335,25 @@ function makeFx(scale = 1) {
   assert.equal(fx.addGrassRut, undefined, 'legacy addGrassRut must be retired from render-fx');
   assert.equal(fx.getGrassRutStats, undefined, 'legacy getGrassRutStats must be retired from render-fx');
   console.log('PASS: 7. Legacy ring-buffered grass rut pool retired from render-fx');
+}
+
+// 8. Fire & wreck smoke: zero forward wake suction, strong upward buoyancy, and smaller wreck expansion cap
+{
+  const { fx } = makeFx(1);
+  fx.setWind(0, 0);
+  const car = { id: 0, x: 0, y: 0, theta: 0, s: 0, d: 0, v: 45, z: 0 };
+  const RnoCar = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 3.4, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [], spills: [], debris: [] };
+  const R = { L: 4.8, W: 2.0, veh: { mass: 800, ClA: 3.4, lf: 1.5, lr: 1.5, trackW: 1.6 }, cars: [car], spills: [], debris: [] };
+  // Wreck smoke and fire in rear slipstream zone
+  fx.emit(-4.0, 0.2, 0, 0, 0, 0.20, 0x1e2024, 4.5, 'wreck', 0, { heat: 1.35, mass: 0.85, lifeSec: 4.5 });
+  fx.emit(-4.0, -0.2, 0, 0, 0, 0.20, 0xf54e0a, 0.5, 'fire', 0, { heat: 1.85, mass: 1.1, lifeSec: 0.5 });
+  for (let i = 0; i < 10; i++) fx.update(RnoCar, 0.03);
+  const vxBefore = fx.getVolStats().vx[0];
+  fx.update(R, 0.03);
+  const st = fx.getVolStats();
+  assert.ok(Math.abs(st.vx[0] - vxBefore) < 0.25, `wreck smoke must have zero forward wake suction (${vxBefore} -> ${st.vx[0]})`);
+  assert.ok(st.vy[0] > 0.5 && st.vy[1] > 1.5, `wreck (${st.vy[0]}) and fire (${st.vy[1]}) must have strong upward buoyancy`);
+  console.log('PASS: 8. Fire & wreck smoke zero wake suction and upward buoyancy');
 }
 
 console.log('smoke-physics-test: all assertions passed');

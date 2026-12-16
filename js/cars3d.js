@@ -1,7 +1,8 @@
 // Procedural 3D car builders: kart, open-wheel dispatch, stock/GT/prototype, safety car, and tow truck.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
-import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes } from './cars3d-geom.js';
+import { getPooledMat } from './cars3d-geom.js';
+import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes, SUSPENSION_VIS, computeRigidTumbleBlend, computeWheelVisualY, createDriver, createChassisRig } from './cars3d-geom.js';
 import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals, applyCornerStageVisual } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
 import { registerProtoParts } from './cars3d-proto.js';
@@ -10,7 +11,7 @@ import { registerStockParts } from './cars3d-stock.js';
 import { registerTruckParts } from './cars3d-truck.js';
 import { buildSafetyCarRig, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh } from './cars3d-service.js';
 
-export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, mergeStaticMeshes };
+export { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, applySlotDamageVisuals, buildLoftedHull, buildWingBladeGeo, buildDebrisGeometry, getDebrisGeometry, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, mergeStaticMeshes, SUSPENSION_VIS, computeRigidTumbleBlend };
 
 export const CLOSED_AERO_SLOTS = ['body', 'splitter', 'rearWing', 'diffuser', 'cockpit', 'wheels'];
 export const OVAL_SLOTS = ['body', 'frontBumper', 'rearBumper', 'spoiler', 'wheels'];
@@ -39,19 +40,15 @@ registerStockParts();
 registerTruckParts();
 registerClassFamilyDefaults();
 
-function createSlotAnchors(group, slotNames) {
+function createSlotAnchors(group, slotNames, chassisGroup = group) {
   const slots = {};
   for (const slotName of slotNames) {
     const anchor = new THREE.Group();
     anchor.name = 'slot:' + slotName;
-    group.add(anchor);
+    (slotName === 'wheels' ? group : chassisGroup).add(anchor);
     slots[slotName] = anchor;
   }
   return slots;
-}
-
-function applySlotDamageVisibility(slots, slotDmg, kind, L, W) {
-  applySlotDamageVisuals(slots, slotDmg, kind, L, W);
 }
 
 /* ---------- High-Detail Procedural CIK Racing Kart ---------- */
@@ -59,7 +56,10 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   const assets = getSharedAssets();
   const mats = assets.mats;
   const group = new THREE.Group();
-  const slots = createSlotAnchors(group, KART_SLOTS);
+  const chassisRig = createChassisRig('kart', L, W);
+  const { chassisPivot, chassisGroup } = chassisRig;
+  group.add(chassisPivot);
+  const slots = createSlotAnchors(group, KART_SLOTS, chassisGroup);
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
   let numMat = makeNumberDecalMaterial(opts.num ?? 7, mat1.color);
@@ -112,7 +112,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     { x: L * 0.22, pts: makeFacetedRing(rF * 0.96, rF * 1.68, W * 0.15, W * 0.12, 0, 0.72, 0.05) },
     { x: L * 0.31, pts: makeFacetedRing(rF * 0.88, rF * 1.32, W * 0.13, W * 0.10, 0, 0.70, 0.04) },
   ];
-  group.add(setShadow(new THREE.Mesh(buildLoftedHull(nassauStations), mat1)));
+  chassisGroup.add(setShadow(new THREE.Mesh(buildLoftedHull(nassauStations), mat1)));
   const numGeo = new THREE.PlaneGeometry(L * 0.115, L * 0.115);
   numGeo.rotateX(-Math.PI / 2);
   numGeo.rotateY(Math.PI / 2);
@@ -120,7 +120,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   numPlane.position.set(L * 0.215, rF * 1.76, 0);
   numPlane.rotation.z = -0.39;
   numPlane.userData.numDecal = true;
-  group.add(numPlane);
+  chassisGroup.add(numPlane);
 
   // 5. Sculpted left & right CIK sidepods with livery accent stripes
   for (const sgn of [-1, 1]) {
@@ -129,8 +129,8 @@ function createKartRig(L, W, c1, c2, opts = {}) {
       { x: -L * 0.02, pts: makeFacetedRing(rF * 0.44, rF * 1.48, W * 0.125, W * 0.11, sgn * W * 0.345, 0.72, 0.04) },
       { x:  L * 0.15, pts: makeFacetedRing(rF * 0.46, rF * 1.24, W * 0.105, W * 0.09, sgn * W * 0.320, 0.70, 0.04) },
     ];
-    group.add(setShadow(new THREE.Mesh(buildLoftedHull(podStations), mat1)));
-    addBox(group, L * 0.24, L * 0.005, W * 0.055, mat2, -L * 0.02, rF * 1.50, sgn * W * 0.345);
+    chassisGroup.add(setShadow(new THREE.Mesh(buildLoftedHull(podStations), mat1)));
+    addBox(chassisGroup, L * 0.24, L * 0.005, W * 0.055, mat2, -L * 0.02, rF * 1.50, sgn * W * 0.345);
   }
 
   // 6. Full-width CIK composite rear bumper + twin frame mounts
@@ -140,21 +140,21 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   }
 
   // 7. Exposed rear live axle, drive sprocket, rear brake rotor & red caliper
-  addCyl(group, L * 0.015, L * 0.015, W * 0.74, 12, mats.titanium, xR, rR, 0, Math.PI / 2, 0, 0);
-  addCyl(group, rR * 0.56, rR * 0.56, L * 0.016, 16, mats.rotor, xR, rR, W * 0.06, Math.PI / 2, 0, 0);
-  addBox(group, rR * 0.38, rR * 0.46, L * 0.036, mats.caliper, xR + rR * 0.36, rR + rR * 0.10, W * 0.06);
-  addCyl(group, rR * 0.48, rR * 0.48, L * 0.014, 16, mats.rim, xR, rR, -W * 0.14, Math.PI / 2, 0, 0);
+  addCyl(chassisGroup, L * 0.015, L * 0.015, W * 0.74, 12, mats.titanium, xR, rR, 0, Math.PI / 2, 0, 0);
+  addCyl(chassisGroup, rR * 0.56, rR * 0.56, L * 0.016, 16, mats.rotor, xR, rR, W * 0.06, Math.PI / 2, 0, 0);
+  addBox(chassisGroup, rR * 0.38, rR * 0.46, L * 0.036, mats.caliper, xR + rR * 0.36, rR + rR * 0.10, W * 0.06);
+  addCyl(chassisGroup, rR * 0.48, rR * 0.48, L * 0.014, 16, mats.rim, xR, rR, -W * 0.14, Math.PI / 2, 0, 0);
 
   // 8. Exposed right-side 2-stroke racing engine & curved expansion-chamber exhaust
   const engX = -L * 0.13;
   const engZ = -W * 0.215;
-  addBox(group, L * 0.13, L * 0.11, W * 0.12, mats.rimDark, engX, frameY + L * 0.06, engZ);
+  addBox(chassisGroup, L * 0.13, L * 0.11, W * 0.12, mats.rimDark, engX, frameY + L * 0.06, engZ);
   for (let fi = 0; fi < 4; fi++) {
-    addBox(group, L * 0.145, L * 0.008, W * 0.135, mats.titanium, engX, frameY + L * (0.045 + fi * 0.020), engZ);
+    addBox(chassisGroup, L * 0.145, L * 0.008, W * 0.135, mats.titanium, engX, frameY + L * (0.045 + fi * 0.020), engZ);
   }
-  addBox(group, L * 0.11, L * 0.026, W * 0.11, mats.rim, engX, frameY + L * 0.132, engZ);
+  addBox(chassisGroup, L * 0.11, L * 0.026, W * 0.11, mats.rim, engX, frameY + L * 0.132, engZ);
   // Carbon airbox intake
-  addCyl(group, L * 0.034, L * 0.028, L * 0.11, 10, mats.carbon, engX + L * 0.085, frameY + L * 0.10, engZ - W * 0.02, 0, 0, Math.PI / 2);
+  addCyl(chassisGroup, L * 0.034, L * 0.028, L * 0.11, 10, mats.carbon, engX + L * 0.085, frameY + L * 0.10, engZ - W * 0.02, 0, 0, Math.PI / 2);
   // Swept metallic expansion-chamber exhaust
   const exhCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(engX - L * 0.04, frameY + L * 0.095, engZ),
@@ -162,37 +162,25 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     new THREE.Vector3(-L * 0.37, frameY + L * 0.105, -W * 0.06),
     new THREE.Vector3(-L * 0.37, frameY + L * 0.090, W * 0.12),
   ]);
-  group.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(exhCurve, 14, L * 0.022, 8, false), mats.exhaust)));
+  chassisGroup.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(exhCurve, 14, L * 0.022, 8, false), mats.exhaust)));
+
+  addCyl(chassisGroup, L * 0.018, L * 0.018, L * 0.08, 8, mats.exhaust, -L * 0.40, frameY + L * 0.090, W * 0.12, 0, 0, Math.PI / 2);
 
   // 9. Contoured racing bucket seat & full driver with turning steering wheel
-  addBox(group, L * 0.14, L * 0.022, W * 0.22, mats.carbon, -L * 0.04, frameY + L * 0.024, 0);
-  addBox(group, L * 0.030, L * 0.16, W * 0.21, mats.carbon, -L * 0.115, frameY + L * 0.095, 0, 0, 0, 0.28);
+  addBox(chassisGroup, L * 0.14, L * 0.022, W * 0.22, mats.carbon, -L * 0.04, frameY + L * 0.024, 0);
+  addBox(chassisGroup, L * 0.030, L * 0.16, W * 0.21, mats.carbon, -L * 0.115, frameY + L * 0.095, 0, 0, 0, 0.28);
   for (const sgn of [-1, 1]) {
-    addBox(group, L * 0.13, L * 0.10, W * 0.024, mats.carbon, -L * 0.06, frameY + L * 0.072, sgn * W * 0.112);
+    addBox(chassisGroup, L * 0.13, L * 0.10, W * 0.024, mats.carbon, -L * 0.06, frameY + L * 0.072, sgn * W * 0.112);
   }
 
-  // Driver suit torso, shoulder stripes, legs/boots, arms & helmet
-  addBox(group, L * 0.11, L * 0.155, W * 0.175, mat1, -L * 0.068, frameY + L * 0.115, 0, 0, 0, 0.22);
-  addBox(group, L * 0.114, L * 0.155, W * 0.055, mat2, -L * 0.068, frameY + L * 0.116, 0, 0, 0, 0.22);
   for (const sgn of [-1, 1]) {
     // Seated legs reaching forward to pedals + dark racing boots
-    addBox(group, L * 0.20, L * 0.045, W * 0.062, mat1, L * 0.08, frameY + L * 0.044, sgn * W * 0.062, 0, 0, -0.06);
-    addBox(group, L * 0.065, L * 0.048, W * 0.052, mats.carbon, L * 0.22, frameY + L * 0.042, sgn * W * 0.068);
-    // Arms reaching forward to steering wheel
-    addBox(group, L * 0.15, L * 0.036, W * 0.048, mat1, L * 0.025, frameY + L * 0.162, sgn * W * 0.092, 0, sgn * 0.18, 0.12);
+    addBox(chassisGroup, L * 0.20, L * 0.045, W * 0.062, mat1, L * 0.08, frameY + L * 0.044, sgn * W * 0.062, 0, 0, -0.06);
+    addBox(chassisGroup, L * 0.065, L * 0.048, W * 0.052, mats.carbon, L * 0.22, frameY + L * 0.042, sgn * W * 0.068);
   }
-  const helm = setShadow(new THREE.Mesh(new THREE.SphereGeometry(L * 0.076, 16, 12), mat2));
-  helm.position.set(-L * 0.055, frameY + L * 0.245, 0);
-  group.add(helm);
-  // Curved wrap-around dark visor
-  const visorGeo = new THREE.CylinderGeometry(L * 0.079, L * 0.079, L * 0.044, 14, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
-  visorGeo.rotateY(Math.PI / 2);
-  const visor = new THREE.Mesh(visorGeo, mats.glass);
-  visor.position.set(-L * 0.052, frameY + L * 0.250, 0);
-  group.add(visor);
 
   // Angled steering column + live turning round kart steering wheel
-  addCyl(group, L * 0.008, L * 0.008, L * 0.20, 8, mats.titanium, L * 0.155, frameY + L * 0.105, 0, 0, 0, -0.68);
+  addCyl(chassisGroup, L * 0.008, L * 0.008, L * 0.20, 8, mats.titanium, L * 0.155, frameY + L * 0.105, 0, 0, 0, 0.72);
   const swPivot = new THREE.Group();
   swPivot.position.set(L * 0.090, frameY + L * 0.178, 0);
   swPivot.rotation.z = -0.58;
@@ -206,7 +194,9 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     sp.rotation.x = -sa + Math.PI / 2;
     swPivot.add(sp);
   }
-  group.add(swPivot);
+  mergeStaticMeshes(swPivot);
+  chassisGroup.add(swPivot);
+  chassisGroup.userData.driver = createDriver(chassisGroup, swPivot, L, mat1, mat2, true);
 
   // Live front steering tie-rods
   const tieRods = [-1, 1].map(sgn => {
@@ -216,17 +206,18 @@ function createKartRig(L, W, c1, c2, opts = {}) {
       rod,
       sgn,
       inPt: new THREE.Vector3(L * 0.23, frameY + L * 0.025, sgn * W * 0.04),
+      inWorld: new THREE.Vector3(),
       outPt: new THREE.Vector3(xF, rF, sgn * (zWheel - wF * 0.45)),
     };
   });
 
-  const brakeLights = addBrakeLights(group, -L * 0.48, rR * 1.02, W * 0.24, L);
-  const boostMesh = addBoostMesh(group, -L * 0.49, rR * 0.92, L, W);
+  const brakeLights = addBrakeLights(chassisGroup, -L * 0.48, rR * 1.02, W * 0.24, L);
+  const boostMesh = addBoostMesh(chassisGroup, -L * 0.49, rR * 0.92, L, W);
 
   mergeStaticMeshes(slots.chassis);
   mergeStaticMeshes(slots.bumpers);
-  mergeStaticMeshes(group, {
-    skip: new Set([slots.chassis, slots.bumpers, slots.wheels, swPivot, brakeLights, boostMesh, ...tieRods.map(t => t.rod)]),
+  mergeStaticMeshes(chassisGroup, {
+    skip: new Set([slots.chassis, slots.bumpers, swPivot, brakeLights, boostMesh]),
   });
 
   const camAnchors = {
@@ -235,11 +226,11 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     cockpit: new THREE.Object3D(),
     rearWing: new THREE.Object3D(),
   };
-  camAnchors.tcam.position.set(-L * 0.08, frameY + L * 0.36, 0);
+  camAnchors.tcam.position.set(-L * 0.007, frameY + L * 0.376, L * 0.038);
   camAnchors.nose.position.set(L * 0.46, rF * 1.25, 0);
   camAnchors.cockpit.position.set(-L * 0.04, frameY + L * 0.28, 0);
   camAnchors.rearWing.position.set(-L * 0.46, rR * 1.35, 0);
-  for (const a of Object.values(camAnchors)) group.add(a);
+  for (const a of Object.values(camAnchors)) chassisGroup.add(a);
 
   function setNumber(newNum) {
     const oldMat = numMat;
@@ -253,24 +244,21 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     }
   }
 
-  function updateRig(state, dt = 0.016, _scale = 1, carLMeters = 1.9) {
+  function updateRig(state, dt = 0.016, scale = 1, carLMeters = 1.9) {
     const steer = state?.steer || 0;
     const steerRad = -steer * 0.42;
     const v = state?.v || 0;
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg, 'kart', L, W);
+    applySlotDamageVisuals(slots, state?.slotDmg, 'kart', L, W, state);
+    chassisRig.update(state, dt, scale);
 
-    swPivot.rotation.x = steer * 1.15;
-    for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
-    for (let i = 0; i < tieRods.length; i++) {
-      const tr = tieRods[i];
-      const cosS = Math.cos(steerRad), sinS = Math.sin(steerRad);
-      const knuckleX = L * 0.036;
-      tr.outPt.set(xF - knuckleX * cosS, rF * 0.85, tr.sgn * (zWheel - wF * 0.42) + knuckleX * sinS);
-      aimStrut(tr.rod, tr.inPt, tr.outPt);
+    if (!state?.skipDriver) {
+      swPivot.rotation.x = steer * 1.15;
+      chassisGroup.userData.driver.update(state);
     }
+    for (let i = 0; i < frontWheels.length; i++) frontWheels[i].rotation.y = steerRad;
     for (let i = 0; i < wheels.length; i++) {
       const wa = wheels[i];
       const det = !!(cornerDmg && cornerDmg[i]?.detached);
@@ -288,8 +276,18 @@ function createKartRig(L, W, c1, c2, opts = {}) {
         }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
+        wa.uprightGroup.position.y = computeWheelVisualY(wa, i, state, scale);
       }
       applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
+    }
+    for (let i = 0; i < tieRods.length; i++) {
+      const tr = tieRods[i];
+      const cosS = Math.cos(steerRad), sinS = Math.sin(steerRad);
+      const knuckleX = L * 0.036;
+      const wi = tr.sgn > 0 ? 0 : 1;
+      const wy = wheels[wi] ? wheels[wi].uprightGroup.position.y : 0;
+      tr.outPt.set(xF - knuckleX * cosS, rF * 0.85 + wy, tr.sgn * (zWheel - wF * 0.42) + knuckleX * sinS);
+      aimStrut(tr.rod, chassisRig.transformPoint(tr.inPt, tr.inWorld), tr.outPt);
     }
   }
 
@@ -297,6 +295,8 @@ function createKartRig(L, W, c1, c2, opts = {}) {
 
   return {
     group,
+    chassisPivot,
+    chassisGroup,
     mat1,
     mat2,
     brakeLights,
@@ -311,6 +311,43 @@ function createKartRig(L, W, c1, c2, opts = {}) {
 }
 
 /* ---------- Main Car Builder (All 9 Classes + Safety + Recovery Truck) ---------- */
+// Heat lives on the render rig. A replay seek must not carry heat or a pop back in time.
+export function createVehicleLights(rig) {
+  const tips = [], discs = rig.wheels.map(w => w.userData.disc);
+  let rain, lastTime, lastShift, lastEnergy, hot = 0, flash = 0;
+  rig.group.traverse(o => {
+    if (o.material?.userData?.hotTip) tips.push(o.material);
+    if (o.userData.rainLight) rain = o.material;
+  });
+  const heat = new Float32Array(discs.length);
+  return (car, time, night) => {
+    const drive = car.drivetrain;
+    const dt = time - lastTime;
+    const reset = !(dt >= 0 && dt <= 1);
+    const h = reset ? 0 : dt;
+    if (reset) { heat.fill(0); hot = flash = 0; }
+    const speed = Math.abs(car.v || 0);
+    const braking = car.out ? 0 : car.in?.brk ?? (car.braking ? 1 : 0);
+    for (let i = 0; i < discs.length; i++) {
+      const power = car.cornerDmg?.[i]?.detached || car.wheelLock?.[i] ? 0 : braking * speed * (i < 2 ? 0.016 : 0.011);
+      heat[i] = Math.min(1, (heat[i] + power * h) * Math.exp(-h * (0.25 + speed * 0.006)));
+      discs[i].emissiveIntensity = Math.max(0, heat[i] - 0.22) ** 2 * 6;
+    }
+    const load = car.out ? 0 : car.in?.thr ?? drive?.load ?? 0;
+    hot += (load * load - hot) * (1 - Math.exp(-h * (load > hot ? 1.3 : 0.5 + speed * 0.006)));
+    flash = Math.max(0, flash - h * 12);
+    if (!reset && load > 0.55 && drive?.lastShiftDir === 1 && drive.shiftCount === lastShift + 1) flash = 1;
+    for (const tip of tips) tip.emissiveIntensity = hot * hot * 2.2 + flash * 9;
+    if (rain) {
+      const pulse = (night > 0.2 || car.energy > lastEnergy || braking > 0.1) && time * 4 % 1 < 0.46;
+      rain.emissiveIntensity = pulse ? 6 : braking > 0.1 ? 2.5 : 0.45;
+    }
+    lastTime = time;
+    lastShift = drive?.shiftCount;
+    lastEnergy = car.energy;
+  };
+}
+
 export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const spec = CAR[kind] || {};
   const W = L * (spec.w || 0.45);
@@ -325,8 +362,11 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const assets = getSharedAssets();
   const mats = assets.mats;
   const group = new THREE.Group();
+  const chassisRig = createChassisRig(kind, L, W);
+  const { chassisPivot, chassisGroup } = chassisRig;
+  group.add(chassisPivot);
   const slotNames = (kind === 'stock' || kind === 'truck') ? OVAL_SLOTS : CLOSED_AERO_SLOTS;
-  const slots = createSlotAnchors(group, slotNames);
+  const slots = createSlotAnchors(group, slotNames, chassisGroup);
   const mat1 = makePaintMat(c1);
   const mat2 = makePaintMat(c2);
   let numMat = makeNumberDecalMaterial(opts.num ?? 7, mat1.color);
@@ -391,8 +431,8 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     (slots.splitter || slots.frontBumper).add(frontBumperPivot);
   }
 
-  const brakeLights = addBrakeLights(group, -L * 0.485, rF * 1.18, W * 0.30, L);
-  const boostMesh = addBoostMesh(group, -L * 0.495, rF * 0.85, L, W);
+  const brakeLights = addBrakeLights(chassisGroup, -L * 0.485, rF * 1.18, W * 0.30, L);
+  const boostMesh = addBoostMesh(chassisGroup, -L * 0.495, rF * 0.85, L, W);
 
   const camAnchors = {
     tcam: new THREE.Object3D(),
@@ -401,11 +441,11 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     rearWing: new THREE.Object3D(),
   };
   const roofH = kind === 'truck' ? L * 0.28 : (kind === 'proto' || kind === 'hyper' ? L * 0.21 : L * 0.25);
-  camAnchors.tcam.position.set(-L * 0.04, roofH + L * 0.04, 0);
+  camAnchors.tcam.position.set(L * 0.045, roofH + L * 0.045, 0);
   camAnchors.nose.position.set(L * 0.46, rF * 1.15, 0);
   camAnchors.cockpit.position.set(0, roofH - L * 0.04, 0);
   camAnchors.rearWing.position.set(-L * 0.46, roofH, 0);
-  for (const a of Object.values(camAnchors)) group.add(a);
+  for (const a of Object.values(camAnchors)) chassisGroup.add(a);
 
   function setNumber(newNum) {
     const oldMat = numMat;
@@ -443,17 +483,18 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   wearPatches.soot.position.set(-L * 0.18, rF * 1.42, 0);
   for (const p of Object.values(wearPatches)) {
     p.visible = false;
-    group.add(p);
+    chassisGroup.add(p);
   }
 
-  function updateRig(state, dt = 0.016, _scale = 1, carLMeters = 4.6) {
+  function updateRig(state, dt = 0.016, scale = 1, carLMeters = 4.6) {
     const steer = state?.steer || 0;
     const steerRad = -steer * 0.42;
     const v = state?.v || 0;
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg, kind, L, W);
+    applySlotDamageVisuals(slots, state?.slotDmg, kind, L, W, state);
+    chassisRig.update(state, dt, scale);
     const frontLoss = state?.frontAeroLoss || 0;
     const totalDmg = state?.damage || 0;
     const fire = state?.fire || 0;
@@ -475,6 +516,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
         }
         wa.spinAngle = (wa.spinAngle - omega * dt) % (Math.PI * 2);
         wa.spinGroup.rotation.z = wa.spinAngle;
+        wa.uprightGroup.position.y = computeWheelVisualY(wa, i, state, scale);
       }
       applyCornerStageVisual(wa, cornerDmg ? cornerDmg[i] : null, i);
     }
@@ -518,6 +560,8 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
 
   return {
     group,
+    chassisPivot,
+    chassisGroup,
     mat1,
     mat2,
     brakeLights,
@@ -549,9 +593,9 @@ export function buildDebrisPartMesh(carKind, slot, variantId, L, c1, c2, fallbac
   }
   const builder = !shattered && (CAR_PART_REGISTRY[carKind]?.[slot]?.[variantId] || CAR_PART_REGISTRY[carKind]?.[slot]?.default);
   if (builder && slot !== 'wheels') {
-    const mat1 = makePaintMat(c1 || '#d03030');
-    const mat2 = makePaintMat(c2 || '#ffffff');
-    const numMat = makeNumberDecalMaterial(7, mat1.color);
+    const mat1 = getPooledMat('debris_' + c1, () => makePaintMat(c1 || '#d03030'));
+    const mat2 = getPooledMat('debris_' + c2, () => makePaintMat(c2 || '#ffffff'));
+    const numMat = mat2;
     const m = {
       isGP: carKind === 'gp',
       isIndy: carKind === 'indy',
@@ -579,9 +623,9 @@ export function buildDebrisPartMesh(carKind, slot, variantId, L, c1, c2, fallbac
   const col = fallbackKind === 'wheel' || fallbackKind === 'rubber' ? '#141414'
     : (fallbackKind === 'body' || fallbackKind === 'wing' || fallbackKind === 'endplate') ? (c1 || '#1a1d22')
     : '#1a1d22';
-  const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.48, metalness: 0.28 });
+  const mat = getPooledMat('shard_' + col, () => makeStdMat(col, 0.48, 0.28));
   const mesh = new THREE.Mesh(getDebrisGeometry(fallbackKind), mat);
-  const sz = Math.max(0.04, W * (shattered ? 0.14 : 0.24));
+  const sz = W * (shattered ? 0.14 : 0.24);
   mesh.scale.set(sz, sz, sz);
   mesh.castShadow = true;
   return mesh;

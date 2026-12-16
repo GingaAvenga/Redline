@@ -1,0 +1,44 @@
+Node v24.13.1 | win32 x64 | AMD Ryzen 7 5800X3D 8-Core Processor
+Mock Three/Canvas CPU times. Draws are visible scene estimates before frustum culling.
+
+=== 1. Car Grid (10 cars) ===
+gp       | build10= 33.2ms | main= 650 | shadow= 320 | total= 970 | tris=43860
+formula  | build10= 14.0ms | main= 620 | shadow= 290 | total= 910 | tris=39900
+indy     | build10= 15.9ms | main= 650 | shadow= 310 | total= 960 | tris=39740
+gt       | build10= 42.5ms | main= 520 | shadow= 180 | total= 700 | tris=91700
+proto    | build10= 27.7ms | main= 520 | shadow= 200 | total= 720 | tris=102060
+hyper    | build10= 23.6ms | main= 520 | shadow= 230 | total= 750 | tris=90060
+kart     | build10= 11.5ms | main= 500 | shadow= 240 | total= 740 | tris=26380
+stock    | build10= 28.2ms | main= 490 | shadow= 160 | total= 650 | tris=85980
+truck    | build10= 26.1ms | main= 500 | shadow= 170 | total= 670 | tris=81140
+
+=== 2. Track Scene Build & Grass Shell Culling ===
+lemans      | build=  869ms | nearDraws= 93 (inst=20/11867, sh=25) | farDraws= 93 | farTris=4882828 | mats=89
+silverstone | build=  304ms | nearDraws= 90 (inst=19/11373, sh=24) | farDraws= 90 | farTris=2298792 | mats=86
+spa         | build=  304ms | nearDraws= 93 (inst=20/6703, sh=25) | farDraws= 93 | farTris=2485819 | mats=88
+daytona     | build=  557ms | nearDraws= 81 (inst=18/1722, sh=19) | farDraws= 81 | farTris=1566776 | mats=77
+monza       | build=  483ms | nearDraws= 89 (inst=19/12636, sh=23) | farDraws= 89 | farTris=1929080 | mats=85
+suzuka      | build=  281ms | nearDraws= 95 (inst=19/10396, sh=30) | farDraws= 95 | farTris=1797467 | mats=90
+monaco      | build=  108ms | nearDraws= 80 (inst=23/2362, sh=29) | farDraws= 80 | farTris= 221728 | mats=72
+southgarda  | build=   96ms | nearDraws= 82 (inst=19/1034, sh=20) | farDraws= 82 | farTris= 534472 | mats=78
+
+=== 3. FX System Stress (120 frames) ===
+fx 120f    | total=175.2ms (1.460ms/f) | peakDraws=9 | matsCreated=0 | matsDisposed=0
+
+=== 4. View + HUD (GP Monza, 120 frames, seed 42, final frame draws) ===
+iso        | 0.286 ms/frame | main=928 | shadow=461 | hudOps/f=50 | measureText/f=0.0 | projUpdates/f=1.0
+trackside  | 0.233 ms/frame | main=928 | shadow=461 | hudOps/f=69 | measureText/f=0.0 | projUpdates/f=1.0
+
+=== 5. Simulation (10 cars, seed 42, 500 warmup + 2000 steps) ===
+100 Hz = 0.01 s full field. 400 Hz = 0.0025 s suspension per car, separate timed loop including probe overhead.
+gp/monza         | 0.3466 ms/100Hz step | 0.881 us/400Hz substep | samples=80000
+gp/spa           | 0.2999 ms/100Hz step | 0.691 us/400Hz substep | samples=80000
+gp/monaco        | 0.2480 ms/100Hz step | 0.501 us/400Hz substep | samples=80000
+gp/silverstone   | 0.2720 ms/100Hz step | 0.743 us/400Hz substep | samples=79999
+kart/southgarda  | 0.2810 ms/100Hz step | 0.557 us/400Hz substep | samples=80000
+f2/monaco        | 0.2889 ms/100Hz step | 0.546 us/400Hz substep | samples=80000
+cup/bristol      | 0.2919 ms/100Hz step | 0.771 us/400Hz substep | samples=80000
+
+=== 6. Acoustics ===
+monaco     | build=20.6ms | solve10=0.088ms/frame
+lemans     | build=61.7ms | solve10=0.037ms/frame

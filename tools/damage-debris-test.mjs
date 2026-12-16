@@ -10,6 +10,8 @@ import {
 } from '../js/sim.js';
 import { collectCarContacts, solveContactConstraints, resolveCarWallCollision } from '../js/collisions.js';
 import { playerStats, driverTraits } from '../js/skills.js';
+import { marshalsTick } from '../js/sim-control.js';
+import { think } from '../js/sim-ai.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -187,6 +189,20 @@ test('4. R.debris pool cap eviction (oldest off-line first), settling, heavy SAT
   assert(ev.some(e => e.type === 'debrisShatter'), 'high-energy impact on heavy wing debris must trigger secondary shatter');
   assert(R.debris.length >= 2 && R.debris.every(d => d.debrisClass === 'light' && d.shattered),
     'shattered heavy piece must be replaced by light shattered fragments');
+  assert(R.debris.every(d => d.mass < 1 && d.radius < heavy.radius));
+  // Under pressure, a shatter must not splice out another primary or tick it twice.
+  R.debris.length = 0;
+  for (let i = 0; i < 48; i++) {
+    const d = spawnTrackDebris(R, c0, 'frontWing', specWing,
+      c1.x + Math.cos(c1.theta) * R.L * 0.43, c1.y + Math.sin(c1.theta) * R.L * 0.43, 1, 0, 0, 0);
+    Object.assign(d, { settled: true, hitCool: i ? 1 : 0, z: 0, vx: 0, vy: 0, omega: 0 });
+  }
+  const survivors = R.debris.slice(1);
+  stepDebris(R, [c1], 0.01, rng, []);
+  assert.equal(R.debris.length, 48);
+  assert.equal(new Set(R.debris.map(d => d.id)).size, 48);
+  assert(R.debris.some(d => d.shattered));
+  assert(survivors.every(d => R.debris.includes(d) && d.age === 0.01));
 });
 
 test('5. Light debris scatter, underfloor aero/drag penalty & deterministic puncture accumulation', () => {
@@ -467,6 +483,70 @@ test('11. Rally roadSurface profiles: tarmac blocks |d| <= G.hw while dirt/grave
   const mSample = sampleSurfaceDeform(mudDeform, 60, 0.0);
   assert(gSample.depth > 0.12, `gravel centerline must record rut depth, got ${gSample.depth}`);
   assert(mSample.depth > gSample.depth * 1.4, `mud (deformRate=1.65) must deform significantly deeper than gravel (0.90): mud=${mSample.depth}, gravel=${gSample.depth}`);
+});
+
+test('12. Glancing crush, radiator and engine leaks, load-driven wing separation', () => {
+  const { R, rng } = makeRace('gp', 'monza', 0);
+  const c = R.cars[0];
+  c.theta = Math.PI / 2;
+  const hit = slot => {
+    const spec = getPartSpec('gp', slot);
+    const j = spec.breakImpulse * 0.84 / spec.normalWeight;
+    applySlotImpulseDamage(R, c, slot, j, j * 0.08, c.x, c.y + 2, 0, -1, rng, []);
+  };
+  hit('frontWing');
+  const wing = c.slotDmg.frontWing;
+  assert(wing.loose && wing.dents[0].nlx < -0.99 && wing.dents[0].nly < 0);
+  hit('sidepods');
+  c.p = 0.05; c.d = 0; c.v = 55;
+  step(R, 0.02, rng);
+  assert(wing.fatigue > 0 && R.spills.some(sp => sp.kind === 'coolant'));
+  hit('engineCover');
+  wing.fatigue = 1 - wing.D - 0.000001;
+  const events = step(R, 0.02, rng);
+  assert(R.spills.some(sp => sp.kind === 'oil'));
+  assert(wing.detached && events.some(e => e.type === 'partBreak' && e.slot === 'frontWing'));
+  assert.equal(R.debris.filter(d => d.slot === 'frontWing').length, 1);
+});
+
+test('13. Marshal waits through traffic, aborts when the gap closes, then retrieves a settled part', () => {
+  for (const [tier, track] of [['gp', 'monza'], ['kart', 'newcastle']]) {
+    const { R, rng } = makeRace(tier, track, 0);
+    const c = R.cars[0], p = pose(R.G, 4, 0);
+    const d = spawnTrackDebris(R, c, 'wheels', getPartSpec(tier, 'wheels'), p.x, p.y, 1, 0, 0, 0);
+    d.settled = true;
+    c.s = R.G.L - 12; c.v = 35;
+    const events = [];
+    for (let i = 0; i < 140; i++) marshalsTick(R, [c], 0.05, events);
+    assert(!d.claimed && R.debris.includes(d));
+    marshalsTick(R, [], 0.05, events);
+    assert(d.claimed);
+    marshalsTick(R, [c], 0.05, events);
+    assert(!d.claimed && R.debris.includes(d));
+    for (let i = 0; i < 600; i++) {
+      stepDebris(R, [], 0.05, rng, events);
+      marshalsTick(R, [], 0.05, events);
+    }
+    assert(events.some(e => e.type === 'debrisClear' && e.debrisId === d.id));
+    assert.equal(R.localYellows.length, 0);
+    assert(R.marshals.every(m => m.state === 'post'));
+  }
+});
+
+test('14. Hazard braking margin responds to skill and clears past the spill', () => {
+  const { R, rng } = makeRace('gp', 'monza', 0);
+  const c = R.cars[0];
+  c.p = 0.01; c.v = 50; c.d = 0;
+  step(R, 0.01, rng);
+  const sp = addSpill(R, c.s + 20, c.tgt, 'oil', 1, 3.4);
+  const lift = skill => {
+    c.drv.skill = skill;
+    think(R, c, [c], rng, R.G.hw - R.W / 2);
+    return c.hazardLift;
+  };
+  assert(lift(0.95) > lift(0.3) && lift(0.3) > 0);
+  sp.s = c.s - 8;
+  assert.equal(lift(0.95), 0);
 });
 
 console.log(`\nAll ${passed} damage & debris unit tests passed!`);

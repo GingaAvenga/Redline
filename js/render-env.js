@@ -133,7 +133,7 @@ export function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export function inRing(x, y, ring) {
+function inRing(x, y, ring) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [xi, yi] = ring[i], [xj, yj] = ring[j];
@@ -148,7 +148,7 @@ export function inPoly(x, y, outer, holes) {
   return true;
 }
 
-function bboxOfPoints(pts) {
+export function bboxOfPoints(pts) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < pts.length; i++) {
     const x = pts[i][0], y = pts[i][1];
@@ -209,14 +209,16 @@ function computeGrandstand(f) {
   }
 
   const spectators = [];
-  const uStep = 3.2;
-  const vStep = 2.6;
+  // Keep rows across the full stand, including very long oval bleachers.
+  const spacing = Math.max(1, Math.sqrt((uMax - uMin) * (vMax - vMin) / 550));
+  const uStep = 1.18 * spacing;
+  const vStep = 1.32 * spacing;
   for (let v = vMin + 1.2; v < vMax - 0.8 && spectators.length < 280; v += vStep) {
     for (let u = uMin + 1.2; u < uMax - 0.8 && spectators.length < 280; u += uStep) {
       const iu = Math.round(u * 10), iv = Math.round(v * 10);
-      if (hash2(iu, iv) < 0.35) continue;
-      const jx = (hash2(iu + 7, iv + 13) - 0.5) * 1.4;
-      const jy = (hash2(iu + 19, iv + 29) - 0.5) * 1.1;
+      if (hash2(iu, iv) < 0.22) continue;
+      const jx = (hash2(iu + 7, iv + 13) - 0.5) * 0.36;
+      const jy = (hash2(iu + 19, iv + 29) - 0.5) * 0.4;
       const uu = u + jx, vv = v + jy;
       const wx = uu * ux + vv * vx;
       const wy = uu * uy + vv * vy;

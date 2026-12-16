@@ -14,18 +14,19 @@
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Titillium Web",system-ui,sans-serif;overflow-x:clip}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;padding:10px 18px;border-bottom:3px solid var(--red);background:#0c0e11}
-.logo{font-weight:900;font-style:italic;font-size:34px;line-height:1}.logo span{color:var(--red)}
-.sub{color:var(--mute);font-size:14px}
-.chips{display:flex;flex-wrap:wrap;gap:6px 26px;margin-left:auto}
-.chip b{display:block;font-size:24px;line-height:1.1}.chip small{color:var(--mute);font-size:13px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding:6px 16px;border-bottom:3px solid var(--red);background:#0c0e11}
+.logo{font-weight:900;font-style:italic;font-size:28px;line-height:1}.logo span{color:var(--red)}
+.sub{color:var(--mute);font-size:13px;line-height:1.2}
+.chips{display:flex;flex-wrap:wrap;gap:4px 22px;margin-left:auto}
+.chip b{display:block;font-size:20px;line-height:1.1}.chip small{color:var(--mute);font-size:12px}
 #money,.up{color:var(--green)}
-main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:14px;padding:12px 16px;max-width:1920px;margin:auto}
+main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,0.9fr);gap:12px;padding:8px 16px 12px;max-width:1920px;margin:auto}
 @media(max-width:960px){main{grid-template-columns:minmax(0,1fr)}}
-.col{display:grid;gap:18px;align-content:start}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.col{display:grid;gap:14px;align-content:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
 h2{font-size:18px;margin:0 0 10px;font-weight:700}
-.fig{position:relative;width:100%;height:clamp(360px,60vh,660px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.fig{position:relative;width:100%;height:clamp(500px,78vh,1080px);background:#243623;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+@media(max-width:960px){.fig{height:clamp(380px,64vh,580px)}}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .ov{position:absolute;inset:0;z-index:3;display:none;place-items:center;background:rgba(8,9,11,.5);padding:12px;overflow:auto}
 .ov.on{display:grid}
@@ -57,10 +58,13 @@ table.res{width:100%;border-collapse:collapse;font-size:14px}
 #ov-res .row{margin-top:8px}
 #ov-res .row .btn{min-height:36px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:2px solid}
-.dash{display:grid;gap:10px;margin-top:12px}
+.dash{display:grid;gap:8px;margin-top:10px}
 .telem-strip{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-.tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto;gap:8px;align-items:center;flex:1 1 200px;font-size:13px;color:var(--mute)}
+.tyre{display:grid;grid-template-columns:auto minmax(90px,1fr) auto auto;gap:8px;align-items:center;flex:1 1 220px;font-size:13px;color:var(--mute)}
 .tyre #tpct{min-width:36px;text-align:right}
+.ttemp{font-size:11px;font-weight:700;padding:1px 5px;border-radius:4px;background:#262a31;color:var(--mute);min-width:36px;text-align:center}
+.ttemp.warm{background:rgba(245,197,24,.2);color:var(--yel)}
+.ttemp.hot{background:rgba(227,38,27,.25);color:var(--red)}
 .telem{display:grid;grid-template-columns:repeat(3,minmax(72px,1fr));gap:10px;align-items:center;font-size:12px;color:var(--mute);flex:1 1 240px}
 .telem .trow{display:grid;grid-template-columns:32px minmax(0,1fr);gap:5px;align-items:center}
 .telem .bar{height:8px}.telem .bar i{transition:none}.telem #t-brk{background:var(--red)}.telem .strb{position:relative;height:8px;background:#2a2e35;border-radius:4px;overflow:hidden}.telem #t-str{position:absolute;top:0;bottom:0;width:8px;left:50%;transform:translateX(-50%);background:#fff;border-radius:2px}
@@ -105,8 +109,18 @@ ol,ul{list-style:none;margin:0;padding:0}
 .camtilt input[type=range]{width:68px;margin:0;accent-color:var(--red);cursor:pointer}
 .camtilt-lbl{font-size:11px;color:var(--mute);user-select:none}
 #cam-tilt-val{min-width:26px;text-align:right;font-size:12px;color:var(--ink)}
-.tvcap{position:absolute;left:8px;top:8px;z-index:2;background:rgba(12,14,17,.85);border:1px solid #3a3f48;border-left:3px solid #f5c518;border-radius:6px;padding:4px 10px;font-size:13px;font-weight:600;pointer-events:none}
-.fig:has(#replaybar:not([hidden])) .tvcap{top:52px}
+.timing{position:absolute;right:8px;top:8px;z-index:2;background:rgba(12,14,17,.91);border:1px solid #3a3f48;border-top:3px solid var(--red);border-radius:6px;padding:6px 10px;text-align:right;font-size:13px;pointer-events:none}
+.timing div{display:flex;align-items:center;justify-content:flex-end;gap:9px}
+.timing strong{font-size:16px}
+.timing small{display:block;margin-top:2px;font-size:12px;color:#ccd2dc}
+#send-it{min-width:94px;font-variant-numeric:tabular-nums}
+#send-it:not(:disabled),#send-it.armed{color:var(--red);border-color:currentColor;font-weight:700}
+#send-it.armed{opacity:1}
+.timing #live-mode{text-transform:uppercase;font-size:11px;letter-spacing:.05em}
+.timing #live-income{color:var(--green)}
+.tvcap{max-width:calc(100% - 228px);position:absolute;left:8px;top:8px;z-index:2;background:rgba(12,14,17,.85);border:1px solid #3a3f48;border-left:3px solid #f5c518;border-radius:6px;padding:4px 10px;font-size:13px;font-weight:600;pointer-events:none}
+.fig:has(#replaybar:not([hidden])) .tvcap{top:52px;max-width:calc(100% - 16px)}
+@media(max-width:640px){.tvcap{top:92px;max-width:calc(100% - 16px);font-size:12px}}
 .replaybar{position:absolute;left:8px;right:8px;top:8px;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:rgba(12,14,17,.92);border:1px solid #3a3f48;border-radius:8px;padding:6px 10px;font-size:12px}
 .replaybar[hidden]{display:none}
 .replaybar .btn{min-height:26px;padding:0 8px;font-size:12px}
@@ -181,6 +195,10 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 .req{display:block;margin-top:4px}
 .tag.out{background:#555;color:#fff}
 .scflag{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:2;background:var(--yel);color:#111;font-weight:900;font-style:italic;padding:4px 14px;border-radius:6px;font-size:15px;letter-spacing:.02em;pointer-events:none}
+.fig:has(.scflag:not([hidden])) .tvcap{top:50px}
+@media(max-width:760px){.scflag{left:8px;transform:none;max-width:40%;font-size:12px;padding:4px 6px}
+.fig:has(.scflag:not([hidden])) .tvcap{top:92px;max-width:calc(100% - 16px)}}
+.scflag.vsc-end{background:#35c27a;color:#0b1318}
 .polnote{font-size:13px;color:var(--yel);font-weight:600}
 .chk select{flex:none;min-height:36px;padding:0 8px;font-size:14px}
 #season li{display:grid;grid-template-columns:34px 14px minmax(0,1fr) 44px auto;gap:8px;align-items:center;padding:3px 8px;border-radius:6px;font-size:14px}
@@ -194,8 +212,8 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
 .spon-act{background:#171a1f;border:1px solid #3d4450;border-radius:9px;padding:10px 12px;display:grid;gap:4px}
 .spon-act small{color:var(--mute);font-size:13px}
 .trophy{font-size:13px;color:var(--yel);font-weight:700}
-.goals{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(4vw,16px) 0;max-width:1440px;margin:0 auto}
-.goal{flex:1 1 240px;min-height:44px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:14px/1.35 "Titillium Web",sans-serif;font-variant-numeric:tabular-nums;color:var(--mute);cursor:pointer}
+.goals{display:flex;flex-wrap:wrap;gap:8px;padding:6px 16px 0;max-width:1920px;margin:0 auto}
+.goal{flex:1 1 240px;min-height:36px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:5px 12px;font:14px/1.3 "Titillium Web",sans-serif;font-variant-numeric:tabular-nums;color:var(--mute);cursor:pointer}
 .goal b{color:var(--ink)}.goal.ready{border-color:var(--green)}.goal.ready b{color:var(--green)}.goal:hover{border-color:#4a505a}
 .story-list{margin:8px 0 10px;padding-left:18px;list-style:disc;display:grid;gap:2px;font-size:14px}
 .tag.riv{background:transparent;border:1px solid var(--yel);color:var(--yel)}
@@ -215,16 +233,20 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
   <div class="col">
     <section class="card">
       <div class="fig" id="fig">
+        <div class="timing num" id="timing" hidden>
+          <div><strong id="live-pos"></strong><b id="live-gain"></b><span id="live-lap"></span><b id="live-mode"></b></div>
+          <small id="live-split"></small><small id="live-income"></small>
+        </div>
         <div class="scflag" id="scflag" hidden>Safety car</div>
         <canvas id="cv" aria-label="Live circuit. Your car has a white marker above it."></canvas>
-        <div class="tvcap" id="tvcap" hidden></div><div class="replaybar" id="replaybar" hidden><button class="btn" id="rep-play">Pause</button><button class="btn" id="rep-spd">1×</button><div class="rep-scrub"><div class="rep-pins" id="rep-pins"></div><input type="range" id="rep-range" min="0" max="1000" value="0" aria-label="Replay timeline"></div><span class="num" id="rep-time">0:00 / 0:00</span><button class="btn" id="rep-prev" title="Previous incident">◀ Inc</button><button class="btn" id="rep-next" title="Next incident">Inc ▶</button><span class="rep-lbl" id="rep-label"></span><button class="btn go" id="rep-exit">Exit Replay</button></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><div class="seg" role="group" aria-label="Camera projection"><button class="btn" data-cam="iso" aria-pressed="true" title="3D isometric view (V)">3D</button><button class="btn" data-cam="ground" aria-pressed="false" title="BeamNG-style orbit view (V) — drag to orbit, scroll to zoom">Orbit</button><button class="btn" data-cam="top" aria-pressed="false" title="2D top-down view (V)">2D</button></div><div class="camtilt" id="camtilt" title="Orbit &amp; tilt camera (right-drag or middle-drag)"><label class="camtilt-lbl" for="cam-tilt">Tilt</label><input type="range" id="cam-tilt" min="7" max="80" step="1" value="52" aria-label="Camera tilt angle"><span class="num" id="cam-tilt-val">52°</span><button class="btn" data-cam="reset-angle" title="Reset orbit &amp; tilt to default">Reset Angle</button></div><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
+        <div class="tvcap" id="tvcap" hidden></div><div class="replaybar" id="replaybar" hidden><button class="btn" id="rep-play">Pause</button><button class="btn" id="rep-spd">1×</button><div class="rep-scrub"><div class="rep-pins" id="rep-pins"></div><input type="range" id="rep-range" min="0" max="1000" value="0" aria-label="Replay timeline"></div><span class="num" id="rep-time">0:00 / 0:00</span><button class="btn" id="rep-pass" title="Follow the next overtake from the setup">Next pass</button><button class="btn" id="rep-prev" title="Previous incident">◀ Inc</button><button class="btn" id="rep-next" title="Next incident">Inc ▶</button><span class="rep-lbl" id="rep-label"></span><button class="btn go" id="rep-exit">Exit Replay</button></div><div class="camctl" id="camctl"><button class="btn" data-cam="in" title="Zoom in">+</button><button class="btn" data-cam="out" title="Zoom out">−</button><div class="seg" role="group" aria-label="Camera projection"><button class="btn" data-cam="iso" aria-pressed="true" title="3D isometric view (V)">3D</button><button class="btn" data-cam="ground" aria-pressed="false" title="BeamNG-style orbit view (V) — drag to orbit, scroll to zoom">Orbit</button><button class="btn" data-cam="trackside" aria-pressed="false" title="Fixed trackside camera and microphone (V)">Trackside</button><button class="btn" data-cam="onboard" aria-pressed="false" title="Onboard camera and microphone (O)">Onboard</button><button class="btn" data-cam="top" aria-pressed="false" title="2D top-down view (V)">2D</button></div><div class="camtilt" id="camtilt" title="Orbit &amp; tilt camera (right-drag or middle-drag)"><label class="camtilt-lbl" for="cam-tilt">Tilt</label><input type="range" id="cam-tilt" min="7" max="80" step="1" value="52" aria-label="Camera tilt angle"><span class="num" id="cam-tilt-val">52°</span><button class="btn" data-cam="reset-angle" title="Reset orbit &amp; tilt to default">Reset Angle</button></div><button class="btn" data-cam="tv" aria-pressed="false" title="Most exciting: the camera finds the best battle (T)">TV</button><button class="btn" data-cam="follow" aria-pressed="false" title="Follow car (F)">Follow</button><button class="btn" data-cam="reset" title="Reset camera">Overview</button></div>
         <div class="ov" id="ov-grid"></div>
         <div class="ov" id="ov-lights"><div class="lights" aria-label="Start lights"><i></i><i></i><i></i><i></i><i></i></div></div>
         <div class="ov" id="ov-res"></div>
       </div>
       <div class="dash">
         <div class="telem-strip">
-          <div class="tyre"><span>Tire</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b></div>
+          <div class="tyre"><span>Tire</span><span class="bar"><i id="tbar"></i></span><b class="num" id="tpct">100%</b><span class="ttemp" id="ttemp" title="Tire temperature">OK</span></div>
           <div class="telem" aria-label="Live driver inputs">
             <div class="trow"><span>THR</span><span class="bar"><i id="t-thr" style="width:0%"></i></span></div>
             <div class="trow"><span>BRK</span><span class="bar"><i id="t-brk" style="width:0%"></i></span></div>
@@ -235,6 +257,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
           <div class="seg" role="group" aria-label="Driving mode">
             <button class="btn" data-mode="conserve">Conserve</button><button class="btn" data-mode="normal">Normal</button><button class="btn" data-mode="push">Push</button>
           </div>
+          <button class="btn" id="send-it" disabled aria-keyshortcuts="S" title="Ask the driver to take the next viable passing opportunity within 20s (S)">Send it</button>
           <button class="btn" id="box">Box this lap</button>
           <div class="seg" role="group" aria-label="Simulation speed">
             <button class="btn" data-speed="1">1×</button><button class="btn" data-speed="2">2×</button><button class="btn" data-speed="5">5×</button><button class="btn" data-speed="10">10×</button>
@@ -272,7 +295,7 @@ q.story{display:block;font-size:13px;font-style:italic;color:#d9d6c8;line-height
             </div>
           </div>
         </details>
-        <p class="keys">Keys: 1–3 mode · [ ] speed · B box · F follow · T TV · V 3D/Orbit/2D · M sound · A rays · Space start</p>
+        <p class="keys">Keys: 1–3 mode · [ ] speed · S send it · B box · F follow · T TV · V 3D/Orbit/Trackside/2D · M sound · A rays · Space start</p>
       </div>
     </section>
     <section class="card"><h2 id="garage-title">Garage</h2><div class="gprog" id="gprog"></div><p class="gsub">Every series has its own garage, and upgrades stay with it. To step up to the next series you need a fully built garage here and enough fame. Every upgrade is open from the start: build toward the circuits you race.</p><div id="garage" class="garage"></div></section>

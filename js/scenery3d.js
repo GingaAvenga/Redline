@@ -58,7 +58,7 @@ export function buildOsmScenery(ctx) {
         if (g) polyBuckets.asphalt_paddock.push(g);
         osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'building') {
-        if (!clearance.isPolyClear(f.outer, 1.3)) continue;
+        if (!clearance.isPolyClear(f.outer, 1.3, f.holes)) continue;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
         const nt = clearance.nearestTrack(cx, cy);
         osmBuildingsBox.push(bbox);
@@ -91,7 +91,7 @@ export function buildOsmScenery(ctx) {
         const ex = extrudeBuildingGeos(f.outer, f.holes, toWorld, 0.02, hWorld, wc, rc, scale, null, isMed ? 12 : 20);
         if (ex) { bldgWallGeos.push(ex.wallGeo); bldgRoofGeos.push(ex.roofGeo); }
       } else if (kind === 'grandstand' && item.gs) {
-        if (!clearance.isPolyClear(f.outer, 1.2)) continue;
+        if (!clearance.isPolyClear(f.outer, 1.2, f.holes)) continue;
         hasOsmGrandstands = true;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
         const inFront = isCamForeground(cx, cy);
@@ -211,25 +211,51 @@ export function buildOsmScenery(ctx) {
     ctx.markOccluder(m);
     group.add(m);
   }
+  const crowdTime = { value: 0 };
+  // The nearest grandstand rises as a fight passes. A uniform keeps the
+  // reaction local without a CPU loop over thousands of spectators.
+  const crowdAction = { value: { x: 0, y: 0, z: 0 } };
+  ctx.crowdAction = crowdAction.value;
   if (spectatorList.length) {
-    const maxSpec = Math.min(2600, spectatorList.length);
-    const spGeo = new THREE.CylinderGeometry(Math.max(0.03, 0.38 * scale), Math.max(0.035, 0.45 * scale), Math.max(0.08, 1.15 * scale), 6);
+    const maxSpec = Math.min(8000, spectatorList.length);
+    const spGeo = new THREE.CylinderGeometry(0.34 * scale, 0.42 * scale, 1.15 * scale, 4);
     const spMesh = new THREE.InstancedMesh(spGeo, makeStdMat(0xffffff, 0.8, 0.05), maxSpec);
     const dummy = new THREE.Object3D(), col = new THREE.Color();
     const stride = spectatorList.length / maxSpec;
     for (let k = 0; k < maxSpec; k++) {
       const sp = spectatorList[Math.floor(k * stride)];
       const w = toWorld(sp.wx, sp.wy);
-      dummy.position.set(w.x, sp.y, w.z); dummy.scale.setScalar(1); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+      dummy.position.set(w.x, sp.y + 0.45 * scale, w.z);
+      dummy.scale.y = 0.82 + hash2(k, 13) * 0.36;
+      dummy.updateMatrix();
       spMesh.setMatrixAt(k, dummy.matrix);
       col.set(sp.col); spMesh.setColorAt(k, col);
     }
     if (spMesh.instanceColor) spMesh.instanceColor.needsUpdate = true;
     ctx.markOccluder(spMesh);
+    // Preserve the sightline mask and move small sections of the crowd in
+    // waves. No per-spectator CPU work or matrix uploads during the race.
+    const ghost = spMesh.material.onBeforeCompile;
+    spMesh.material.customProgramCacheKey = () => 'redline-crowd-v1';
+    spMesh.material.onBeforeCompile = shader => {
+      ghost(shader);
+      shader.uniforms.uCrowdTime = crowdTime;
+      shader.uniforms.uCrowdAction = crowdAction;
+      shader.vertexShader = 'uniform vec3 uCrowdAction; uniform float uCrowdTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        float section = dot(instanceMatrix[3].xz, vec2(0.27, 0.19)) / ${scale.toFixed(7)};
+        float cheer = smoothstep(0.55, 1.0, sin(section - uCrowdTime * 2.4));
+        float localDist = length(instanceMatrix[3].xz - uCrowdAction.xy) / ${scale.toFixed(7)};
+        cheer = 0.32 * cheer + (1.0 - smoothstep(25.0, 120.0, localDist)) * uCrowdAction.z;
+        float beat = sin(uCrowdTime * 9.0 + instanceMatrix[1].y * 18.0);
+        transformed.y += cheer * (0.3 + 0.22 * beat) * ${scale.toFixed(7)};
+        transformed.x += cheer * 0.18 * beat * ${scale.toFixed(7)};
+      `);
+    };
     group.add(spMesh);
   }
 
-  return { waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
+  return { crowdTime, waterMat, osmBarrierGeos, osmBuildingsBox, osmExcludePolys, hasOsmGrandstands, treeList, hasEnoughOsmGravel };
 }
 
 
@@ -449,6 +475,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
       postInst.setMatrixAt(i, dummy.matrix);
     }
+    ctx.markOccluder(postInst);
     group.add(postInst);
 
     if (fenceGeos.length) {
@@ -479,6 +506,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       boardInst.setColorAt(i, boardCols[b.ci]);
     }
     if (boardInst.instanceColor) boardInst.instanceColor.needsUpdate = true;
+    ctx.markOccluder(boardInst, true);
     group.add(boardInst);
   }
 
@@ -495,6 +523,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       tireInst.setColorAt(i, t.red ? cRed : cWhite);
     }
     if (tireInst.instanceColor) tireInst.instanceColor.needsUpdate = true;
+    ctx.markOccluder(tireInst, true);
     group.add(tireInst);
   }
 
@@ -505,7 +534,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
     poleGeo.translate(0, towH * 0.5, 0);
     const poleInst = setShadow(new THREE.InstancedMesh(poleGeo, makeStdMat(0x525a63, 0.55, 0.5), towers.length), true, true);
     const headGeo = new THREE.BoxGeometry(Math.max(0.08, 0.30 * scale), Math.max(0.07, 0.38 * scale), Math.max(0.18, (isKartT ? 0.95 : 1.35) * scale));
-    const headInst = new THREE.InstancedMesh(headGeo, makeStdMat(0xf5f7fa, 0.3, 0.2, { emissive: 0xfff3d6, emissiveIntensity: 0.45 }), towers.length);
+    const headInst = new THREE.InstancedMesh(headGeo, ctx.lampMat, towers.length);
     for (let i = 0; i < towers.length; i++) {
       const t = towers[i];
       dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
@@ -750,7 +779,7 @@ export function buildTrackOccMask(G, vTrack, toWorld, scale) {
   return { texture, bounds: new THREE.Vector4(minX, minZ, 1 / spanX, 1 / spanZ) };
 }
 
-export function createOccluderGhoster(mask) {
+export function createOccluderGhoster(mask, scale) {
   const uniforms = {
     uOccMask: { value: mask.texture },
     uOccBounds: { value: mask.bounds },
@@ -759,7 +788,7 @@ export function createOccluderGhoster(mask) {
     uOccCamDir: { value: new THREE.Vector3(0, 1, 0) },
   };
   const patched = new WeakSet();
-  const markOccluder = obj => {
+  const markOccluder = (obj, tracksideOnly = false) => {
     if (!obj) return;
     obj.traverse(ch => {
       if (!ch.material) return;
@@ -767,8 +796,13 @@ export function createOccluderGhoster(mask) {
       for (const m of mats) {
         if (!m || patched.has(m)) continue;
         patched.add(m);
-        m.customProgramCacheKey = () => 'redline-occ-ghost-v1';
+        const enhance = m.onBeforeCompile;
+        if (tracksideOnly) {
+          const key = m.customProgramCacheKey?.() || '';
+          m.customProgramCacheKey = () => key + '-trackside';
+        } else m.customProgramCacheKey = () => 'redline-occ-ghost-v1';
         m.onBeforeCompile = shader => {
+          enhance?.call(m, shader);
           shader.uniforms.uOccMask = uniforms.uOccMask;
           shader.uniforms.uOccBounds = uniforms.uOccBounds;
           shader.uniforms.uOccCam = uniforms.uOccCam;
@@ -798,23 +832,24 @@ export function createOccluderGhoster(mask) {
             )
             .replace(
               '#include <clipping_planes_fragment>',
-              `if (uOccCam.z > 0.5 && vOccWorldPos.y > uOccCam.w) {
+              `bool trackside = uOccCam.z > 1.5;
+              if (trackside || (${tracksideOnly ? 'false' : 'uOccCam.z > 0.5'} && vOccWorldPos.y > uOccCam.w)) {
                 float occ = 0.0;
                 vec2 projXZ = vOccWorldPos.xz - vOccWorldPos.y * uOccCam.xy;
                 vec2 muv = (projXZ - uOccBounds.xy) * uOccBounds.zw;
-                if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+                if (uOccCam.z < 1.5 && muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
                   occ = texture2D(uOccMask, muv).r;
                 }
                 if (uOccFocus.w > 0.01) {
                   vec3 rel = vOccWorldPos - uOccFocus.xyz;
                   float along = dot(rel, uOccCamDir);
-                  if (along > 0.08) {
+                  if (along > (trackside ? uOccCam.w : 0.08)) {
                     float perpDist = length(rel - uOccCamDir * along);
-                    float carOcc = 1.0 - smoothstep(uOccFocus.w * 0.42, uOccFocus.w, perpDist);
+                    float carOcc = 1.0 - smoothstep(uOccFocus.w * (trackside ? 0.8 : 0.42), uOccFocus.w, perpDist);
                     occ = max(occ, carOcc);
                   }
                 }
-                occ *= smoothstep(uOccCam.w, uOccCam.w + 0.14, vOccWorldPos.y);
+                if (!trackside) occ *= smoothstep(uOccCam.w, uOccCam.w + 0.14, vOccWorldPos.y);
                 if (occ > 0.01) {
                   vec2 fc = floor(mod(gl_FragCoord.xy, 4.0));
                   vec2 b0 = mod(fc, 2.0);
@@ -822,7 +857,7 @@ export function createOccluderGhoster(mask) {
                   float bIdx = (2.0 * b0.x + 3.0 * b0.y - 4.0 * b0.x * b0.y) * 4.0
                              + (2.0 * b1.x + 3.0 * b1.y - 4.0 * b1.x * b1.y);
                   float thresh = (bIdx + 0.5) / 16.0;
-                  float keep = mix(1.0, 0.12, occ);
+                  float keep = mix(1.0, trackside ? 0.0 : 0.12, occ);
                   if (thresh > keep) discard;
                 }
               }
@@ -833,7 +868,14 @@ export function createOccluderGhoster(mask) {
     });
   };
   const setView = (camMode, camOffset, fx, fy, fz, focusR) => {
-    if (camMode === 'ground') {
+    if (camMode === 'trackside') {
+      // Fade only foreground scenery on this post's actual sightline.
+      uniforms.uOccCam.value.set(0, 0, 2, .25 * scale);
+      uniforms.uOccFocus.value.set(fx, fy, fz, focusR);
+      uniforms.uOccCamDir.value.set(camOffset.x - fx, camOffset.y - fy, camOffset.z - fz).normalize();
+      return;
+    }
+    if (camMode === 'ground' || camMode === 'onboard') {
       uniforms.uOccCam.value.set(0, 0, 0, 0.06);
       uniforms.uOccFocus.value.set(0, 0, 0, 0);
       return;

@@ -1168,4 +1168,22 @@ test('57. Slot-tagged CAR_SHAPES, collectCarContacts slot reporting, and per-slo
     `detached ${contact.slotA} must be skipped by collectCarContacts`);
 });
 
+test('Damage changes suspension travel, braking yaw, loaded floor contact and axle downforce', () => {
+  const spec = buildSpec(TIER.gp);
+  const run = (speed, brk, corner, extra) => {
+    const c = makeCar({ vx: speed, in: { thr: 0, brk, str: 0 }, cornerDmg: [{}, {}, {}, {}], ...extra });
+    if (corner >= 0) c.cornerDmg[corner].D = 0.45;
+    for (let i = 0; i < 10; i++) stepVehicle(c, spec, 0.01, { surface: 'asphalt' });
+    return c;
+  };
+  const l = run(35, 0.2, 0), r = run(35, 0.2, 1);
+  assert(l.omega * r.omega < 0 && Math.abs(l.omega) > 0.001);
+  assert(l.roll * r.roll < 0);
+  const loss = v => run(v, 0, -1, { frontAeroLoss: 0.5 }).pitch - run(v, 0, -1).pitch;
+  assert(loss(60) > 2 * loss(30) && loss(30) > 0);
+  const loose = { slotDmg: { floor: { D: 0.85 } } };
+  assert(run(65, 0.4, -1, loose).cornerScrape.some(v => v > 0));
+  assert(run(10, 0, -1, loose).cornerScrape.every(v => v === 0));
+});
+
 console.log(`\nAll ${passed} physics unit tests passed!`);

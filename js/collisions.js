@@ -1,7 +1,5 @@
 // 2D OBB Collision Detection, Sequential Impulse Solver & Barrier Impacts
-import { CAR_SHAPES, getPartSpec } from './data.js';
-
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+import { CAR_SHAPES, getPartSpec, clamp } from './data.js';
 
 // Reusable zero-allocation scratch buffers for OBB narrowphase
 const _cAx = new Float64Array(4);
@@ -23,7 +21,7 @@ function fillOBBCorners(c, halfL, halfW, outX, outY) {
   return cos;
 }
 
-function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
+function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW, out = null) {
   const cosA = Math.cos(aTheta), sinA = Math.sin(aTheta);
   const cosB = Math.cos(bTheta), sinB = Math.sin(bTheta);
   _axX[0] = cosA;  _axY[0] = sinA;
@@ -123,10 +121,17 @@ function satOBB(ax, ay, aTheta, aHL, aHW, bx, by, bTheta, bHL, bHW) {
     x2 += (x1 - x2) * t; y2 += (y1 - y2) * t;
   }
 
-  const points = [];
   const p1 = (rfx - x1) * rnx + (rfy - y1) * rny;
-  if (p1 >= -1e-4) points.push({ x: x1, y: y1, pen: Math.max(0, p1), jnAcc: 0, jtAcc: 0 });
   const p2 = (rfx - x2) * rnx + (rfy - y2) * rny;
+  if (out) {
+    // Debris uses only the contact centroid, never a persistent manifold.
+    out.pen = minPen; out.nx = nx; out.ny = ny;
+    out.px = p1 < -1e-4 ? x2 : p2 < -1e-4 ? x1 : (x1 + x2) * 0.5;
+    out.py = p1 < -1e-4 ? y2 : p2 < -1e-4 ? y1 : (y1 + y2) * 0.5;
+    return out;
+  }
+  const points = [];
+  if (p1 >= -1e-4) points.push({ x: x1, y: y1, pen: Math.max(0, p1), jnAcc: 0, jtAcc: 0 });
   if (p2 >= -1e-4 && (points.length === 0 || Math.hypot(x2 - x1, y2 - y1) > 1e-4)) {
     points.push({ x: x2, y: y2, pen: Math.max(0, p2), jnAcc: 0, jtAcc: 0 });
   }
@@ -158,7 +163,7 @@ function isPartSkipped(car, s) {
   return false;
 }
 
-function satOBBCircle(ax, ay, aTheta, aHL, aHW, cx, cy, r) {
+function satOBBCircle(ax, ay, aTheta, aHL, aHW, cx, cy, r, out) {
   const cos = Math.cos(aTheta), sin = Math.sin(aTheta);
   const dx = cx - ax, dy = cy - ay;
   const lx = dx * cos + dy * sin;
@@ -185,10 +190,12 @@ function satOBBCircle(ax, ay, aTheta, aHL, aHW, cx, cy, r) {
   const ny = sin * nxL + cos * nyL;
   const px = ax + cos * clx - sin * cly;
   const py = ay + sin * clx + cos * cly;
-  return { pen, nx, ny, px, py };
+  out.pen = pen; out.nx = nx; out.ny = ny; out.px = px; out.py = py;
+  return out;
 }
 
-export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel = false) {
+const debrisContact = {};
+export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel = false, out = null) {
   if (Math.abs((car.z || 0) - (deb.z || 0)) > 0.85) return null;
   const shapes = CAR_SHAPES[carKind] || (openWheel ? CAR_SHAPES.gp : CAR_SHAPES.gt);
   const cosA = Math.cos(car.theta), sinA = Math.sin(car.theta);
@@ -202,20 +209,14 @@ export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel 
     const say = car.y + sinA * (sa.lx * halfL) + cosA * (sa.ly * halfW);
     const aTheta = (sa.kind === 'wheel' && sa.front) ? car.theta + (car.steerAngle || 0) : car.theta;
     const col = isCyl
-      ? satOBBCircle(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, debR)
-      : satOBB(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, deb.theta || 0, Math.max(0.14, deb.hl || 0.25), Math.max(0.14, deb.hw || 0.25));
+      ? satOBBCircle(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, debR, debrisContact)
+      : satOBB(sax, say, aTheta, sa.hl * halfL, sa.hw * halfW, deb.x, deb.y, deb.theta || 0, Math.max(0.14, deb.hl || 0.25), Math.max(0.14, deb.hw || 0.25), debrisContact);
     if (!col) continue;
     if (!best || col.pen > best.pen) {
-      best = {
-        hit: true,
-        slot: sa.slot || null,
-        cornerIdx: sa.ci ?? -1,
-        pen: col.pen,
-        nx: col.nx,
-        ny: col.ny,
-        px: col.px,
-        py: col.py,
-      };
+      best = Object.assign(out || best || {}, col);
+      best.hit = true;
+      best.slot = sa.slot || null;
+      best.cornerIdx = sa.ci ?? -1;
     }
   }
   return best;
@@ -223,7 +224,7 @@ export function collideCarWithDebris(car, deb, halfL, halfW, carKind, openWheel 
 
 // 3D crash response: converts a planar impact impulse at a world contact point into pitch/roll rate
 // (nose-dive, inside wheels hiking, slap-back) plus a vertical wedge pop on hard hits.
-export function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg, skipVz = false) {
+function apply3DImpactTorque(car, jx, jy, px, py, mass, Ix, Iy, hcg, skipVz = false) {
   const jMag = Math.hypot(jx, jy);
   if (!(jMag >= mass * 0.25)) return 0;
   const cosT = Math.cos(car.theta), sinT = Math.sin(car.theta);

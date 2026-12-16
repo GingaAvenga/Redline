@@ -240,11 +240,11 @@ export function updateGrassSharedUniforms(uniforms, timeSec, camInfo, scale, sur
   if (camInfo.mode === 'ground') {
     uniforms.uGrassCam.value.set(0, 0, 0, 0);
   } else {
-    // Orthographic camera: map visible viewport half-height to effective viewing distance in meters
-    // so full-circuit overview and 2D top-down view collapse upper shells cleanly while close zoom shows fuzzy turf.
+    // Orthographic camera: keep upper shells active across all iso zoom levels and tilt angles;
+    // hide stacked shells only in flat 2D top-down mode.
     const effDistM = (camInfo.halfH || 0) * 1.15 * invScale;
     uniforms.uGrassCam.value.set(camInfo.targetX || 0, camInfo.targetZ || 0, 1, effDistM);
-    shellsVisible = camInfo.mode !== 'top' && effDistM < 95;
+    shellsVisible = camInfo.mode !== 'top';
   }
   const shells = uniforms._shellMeshes;
   if (shells) {
@@ -358,10 +358,8 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
       .replace(
         '#include <clipping_planes_fragment>',
         `vec2 gMeter = vGrassWorldPos.xz * uInvScale;
-        float gDistM = uGrassCam.z > 0.5
-          ? max(uGrassCam.w, length(vGrassWorldPos.xz - uGrassCam.xy) * uInvScale)
-          : distance(cameraPosition, vGrassWorldPos) * uInvScale;
-        float gDistFade = 1.0 - smoothstep(65.0, 95.0, gDistM);
+        float gDistW = uGrassCam.z > 0.5 ? 0.0 : distance(cameraPosition, vGrassWorldPos);
+        float gDistFade = 1.0 - smoothstep(1000.0, 1800.0, gDistW);
         ${useTrackSD ? 'vec4 gSurf = rlSampleSurface(vTrackSD);' : 'vec4 gSurf = vec4(0.0);'}
         float gTearDrive = max(gSurf.r, gSurf.b);
         float gMaskF = ${useGrassMask ? 'rlSampleGrassMask(gMeter)' : '1.0'};
@@ -377,6 +375,9 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         float gAa = length(fwidth(gMeter));
         float gWFine = 1.0 - smoothstep(0.03, 0.14, gAa);
         float gWMid = 1.0 - smoothstep(0.08, 0.32, gAa);
+        float gWCoarse = 1.0 - smoothstep(0.22, 0.75, gAa);
+        float gWClump = 1.0 - smoothstep(0.50, 1.80, gAa);
+        gClump = mix(0.5, gClump, gWClump);
         vec2 gWarp = vec2(
           rlNoise2(gMeter * 1.15 + vec2(3.1, 7.4)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(11.2, 5.8)),
           rlNoise2(gMeter * 1.15 + vec2(19.7, 11.2)) + 0.45 * rlNoise2(gMeter * 2.90 + vec2(27.4, 15.3))
@@ -385,7 +386,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         vec2 gO1 = mat2(0.9205, -0.3907, 0.3907, 0.9205) * (gPos * 4.3);
         vec2 gO2 = mat2(0.0523, -0.9986, 0.9986, 0.0523) * (gPos * 9.1) + vec2(13.7, 29.3);
         vec2 gO3 = mat2(-0.8572, -0.5150, 0.5150, -0.8572) * (gPos * 17.7) + vec2(41.2, 17.9);
-        float gN1 = rlNoise2(gO1);
+        float gN1 = mix(0.55, rlNoise2(gO1), gWCoarse);
         float gN2 = mix(0.55, rlNoise2(gO2), gWMid);
         float gN3 = mix(0.55, rlNoise2(gO3), gWFine);
         float gTuft = smoothstep(0.10, 0.88, gN1 * 0.45 + gN2 * 0.35 + gN3 * 0.20);
@@ -405,7 +406,7 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
         diffuseColor.rgb *= mix(gCool, gWarm, gMacro);
         float gAo = ${isBase
           ? (useEdgeAttr ? 'mix(mix(0.92, 0.44, gDistFade * vGrassEdgeTaper), 1.0, smoothstep(0.14, 0.48, max(gTearDrive, gSurf.g)))' : '0.92')
-          : 'mix(0.40, 1.12, pow(uShellHeight, 0.82))'};
+          : 'mix(0.92, mix(0.40, 1.12, pow(uShellHeight, 0.82)), gDistFade)'};
         diffuseColor.rgb *= gAo;
         ${isBase && useTrackSD ? `
         // Rich damp brown earth modulated by isotropic world-space fBm (deep wet trough -> subtle disturbed soil lip)
@@ -425,8 +426,8 @@ function patchGrassShellMaterial(mat, sharedUniforms, shellHeight, shellTotalH, 
           diffuseColor.rgb = mix(diffuseColor.rgb, gMudCol, gMudMix);
         }
         ` : !isBase ? `
-        vec3 gTipTint = mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25));
-        diffuseColor.rgb *= gTipTint * mix(0.92, 1.08, gClump);
+        vec3 gTipTint = mix(vec3(1.0), mix(vec3(0.88, 0.94, 0.80), vec3(1.15, 1.11, 0.74), pow(uShellHeight, 1.25)), gDistFade);
+        diffuseColor.rgb *= gTipTint * mix(1.0, mix(0.92, 1.08, gClump), gDistFade);
         ` : ''}`
       )
       .replace(
@@ -609,32 +610,112 @@ export function createTransitionSkirtMaterial(map, bumpMap, tintHex, scale, opts
   return mat;
 }
 
-// Track asphalt: 5-10m world-space roughness (0.60-0.90) & albedo (±4%) variation + rubbered racing line sheen.
-export function enhanceAsphaltMaterial(mat, scale) {
+// Evaluate the field at vertices so the cost stays independent of screen resolution.
+export function createHeadlights() {
+  const beams = new Float32Array(16 * 4), heights = new Float32Array(16);
+  const uniforms = {
+    uBeams: { value: beams }, uBeamY: { value: heights }, uBeamCount: { value: 0 },
+    uBeamScale: { value: 1 }, uLampPower: { value: 0 },
+  };
+  const vertex = `
+    uniform vec4 uBeams[16];
+    uniform float uBeamY[16], uBeamScale, uLampPower;
+    uniform int uBeamCount;
+    varying float vBeam;
+    float beamAt(vec3 world, vec3 facing) {
+      float sum = 0.0;
+      for (int i = 0; i < 16; i++) {
+        if (i >= uBeamCount) break;
+        vec4 b = uBeams[i];
+        vec2 d = (world.xz - b.xy) * uBeamScale;
+        float f = dot(d, b.zw);
+        if (f <= 0.0 || f >= 46.0) continue;
+        float side = abs(dot(d, vec2(-b.w, b.z)));
+        float width = 1.45 + f * 0.19;
+        float y = abs(world.y - uBeamY[i]) * uBeamScale;
+        float falloff = smoothstep(0.0, 3.5, f) * (1.0 - smoothstep(5.0, 46.0, f));
+        float incidence = max(0.0, -dot(facing.xz, b.zw)) + max(0.0, facing.y) * 0.42;
+        sum += incidence * falloff * (1.0 - smoothstep(width * 0.46, width, side))
+          * (1.0 - smoothstep(1.25, 2.2 + f * 0.12, y));
+      }
+      return min(1.6, sum) * uLampPower;
+    }`;
+  function receive(mat, body = false) {
+    const compile = mat.onBeforeCompile;
+    const key = mat.customProgramCacheKey?.() || '';
+    mat.customProgramCacheKey = () => key + (body ? '-body-light' : '-road-light');
+    mat.onBeforeCompile = (shader, renderer) => {
+      compile?.call(mat, shader, renderer);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = vertex + '\n' + shader.vertexShader.replace('#include <project_vertex>',
+        `#include <project_vertex>
+        vBeam = beamAt((modelMatrix * vec4(transformed, 1.0)).xyz, ${body ? 'normalize(mat3(modelMatrix) * normal)' : 'vec3(0.0, 1.0, 0.0)'});`);
+      shader.fragmentShader = 'varying float vBeam;\n' + shader.fragmentShader.replace('#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        reflectedLight.directDiffuse += vBeam * vec3(0.84, 0.93, 1.0)
+          * ${body ? '(diffuseColor.rgb * 0.46 + vec3(0.012))' : '(diffuseColor.rgb * 1.35 + vec3(0.015 + 0.09 * (1.0 - roughnessFactor)))'};`);
+    };
+  }
+  return {
+    uniforms, vertex, receive,
+    reset(scale, power) {
+      uniforms.uBeamCount.value = 0;
+      uniforms.uBeamScale.value = 1 / scale;
+      uniforms.uLampPower.value = power;
+    },
+    add(pos, angle, nose) {
+      const i = uniforms.uBeamCount.value;
+      if (!uniforms.uLampPower.value || i >= heights.length) return;
+      const dx = Math.cos(angle), dz = Math.sin(angle);
+      beams[4*i] = pos.x + nose * dx;
+      beams[4*i+1] = pos.z + nose * dz;
+      beams[4*i+2] = dx;
+      beams[4*i+3] = dz;
+      heights[i] = pos.y;
+      uniforms.uBeamCount.value++;
+    },
+  };
+}
+
+// Track asphalt with live rubber, loose marbles and contamination.
+export function enhanceAsphaltMaterial(mat, scale, flood = { value: 0 }) {
   const invScale = 1 / Math.max(1e-4, scale || 1);
-  mat.customProgramCacheKey = () => 'redline-asphalt-v1';
+  mat.customProgramCacheKey = () => 'redline-asphalt-v3';
   mat.onBeforeCompile = shader => {
     shader.uniforms.uInvScale = { value: invScale };
+    shader.uniforms.uFlood = flood;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
+        attribute float aPool;
+        varying float vPool;
         attribute float aRubber;
+        attribute float aMarbles;
+        attribute vec2 aContamination;
+        varying vec2 vContamination;
         varying float vRubber;
+        varying float vMarbles;
         varying vec3 vAsphWorldPos;`
       )
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
+        vPool = aPool;
         vRubber = aRubber;
+        vMarbles = aMarbles;
+        vContamination = aContamination;
         vAsphWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform float uInvScale;
+        uniform float uInvScale, uFlood;
+        varying float vPool;
         varying float vRubber;
+        varying float vMarbles;
+        varying vec2 vContamination;
         varying vec3 vAsphWorldPos;
         ${WORLD_NOISE_GLSL}`
       )
@@ -646,13 +727,23 @@ export function enhanceAsphaltMaterial(mat, scale) {
         float aPatch = smoothstep(0.30, 0.72, rlNoise2(aMeter * 0.095 + vec2(11.7, 5.3)));
         float aAlbedoVar = 1.0 + (aMacro - 0.5) * 0.07 + (aPatch - 0.5) * 0.03;
         float aRub = clamp(vRubber * (0.82 + 0.36 * aMacro), 0.0, 1.0);
-        diffuseColor.rgb *= aAlbedoVar * mix(1.0, 0.86, aRub);`
+        float flecks = smoothstep(0.64, 0.81, rlNoise2(aMeter * 19.0));
+        float closeView = 1.0 - smoothstep(0.04, 0.15, length(fwidth(aMeter)));
+        diffuseColor.rgb *= aAlbedoVar * mix(1.0, 0.67, aRub)
+          * (1.0 - vMarbles * (0.13 + closeView * flecks * 0.77));
+        vec2 deposit = clamp(vContamination * (1.4 + aPatch + closeView * flecks), 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.095, 0.047, 0.019) * (0.7 + aMacro), deposit.x);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.32, 0.24, 0.15) * (0.65 + flecks * closeView), deposit.y);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float aBaseRough = mix(0.60, 0.90, clamp(aMacro * 0.65 + aPatch * 0.35, 0.0, 1.0));
-        roughnessFactor = mix(aBaseRough, 0.44, aRub * 0.68);`
+        float loose = clamp(vMarbles * 1.6 + deposit.x + deposit.y, 0.0, 1.0);
+        roughnessFactor = mix(mix(aBaseRough, 0.31, aRub), 0.98, loose);`
+      )
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.77, 0.89, 1.0) * uFlood * (0.13 + vPool * 0.62);`
       );
   };
   return mat;
