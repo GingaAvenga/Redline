@@ -506,6 +506,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       boardInst.setColorAt(i, boardCols[b.ci]);
     }
     if (boardInst.instanceColor) boardInst.instanceColor.needsUpdate = true;
+    ctx.markOccluder(boardInst, true);
     group.add(boardInst);
   }
 
@@ -522,6 +523,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       tireInst.setColorAt(i, t.red ? cRed : cWhite);
     }
     if (tireInst.instanceColor) tireInst.instanceColor.needsUpdate = true;
+    ctx.markOccluder(tireInst, true);
     group.add(tireInst);
   }
 
@@ -777,7 +779,7 @@ export function buildTrackOccMask(G, vTrack, toWorld, scale) {
   return { texture, bounds: new THREE.Vector4(minX, minZ, 1 / spanX, 1 / spanZ) };
 }
 
-export function createOccluderGhoster(mask) {
+export function createOccluderGhoster(mask, scale) {
   const uniforms = {
     uOccMask: { value: mask.texture },
     uOccBounds: { value: mask.bounds },
@@ -786,7 +788,7 @@ export function createOccluderGhoster(mask) {
     uOccCamDir: { value: new THREE.Vector3(0, 1, 0) },
   };
   const patched = new WeakSet();
-  const markOccluder = obj => {
+  const markOccluder = (obj, tracksideOnly = false) => {
     if (!obj) return;
     obj.traverse(ch => {
       if (!ch.material) return;
@@ -794,8 +796,13 @@ export function createOccluderGhoster(mask) {
       for (const m of mats) {
         if (!m || patched.has(m)) continue;
         patched.add(m);
-        m.customProgramCacheKey = () => 'redline-occ-ghost-v1';
+        const enhance = m.onBeforeCompile;
+        if (tracksideOnly) {
+          const key = m.customProgramCacheKey?.() || '';
+          m.customProgramCacheKey = () => key + '-trackside';
+        } else m.customProgramCacheKey = () => 'redline-occ-ghost-v1';
         m.onBeforeCompile = shader => {
+          enhance?.call(m, shader);
           shader.uniforms.uOccMask = uniforms.uOccMask;
           shader.uniforms.uOccBounds = uniforms.uOccBounds;
           shader.uniforms.uOccCam = uniforms.uOccCam;
@@ -825,7 +832,8 @@ export function createOccluderGhoster(mask) {
             )
             .replace(
               '#include <clipping_planes_fragment>',
-              `if (uOccCam.z > 0.5 && vOccWorldPos.y > uOccCam.w) {
+              `bool trackside = uOccCam.z > 1.5;
+              if (trackside || (${tracksideOnly ? 'false' : 'uOccCam.z > 0.5'} && vOccWorldPos.y > uOccCam.w)) {
                 float occ = 0.0;
                 vec2 projXZ = vOccWorldPos.xz - vOccWorldPos.y * uOccCam.xy;
                 vec2 muv = (projXZ - uOccBounds.xy) * uOccBounds.zw;
@@ -835,13 +843,13 @@ export function createOccluderGhoster(mask) {
                 if (uOccFocus.w > 0.01) {
                   vec3 rel = vOccWorldPos - uOccFocus.xyz;
                   float along = dot(rel, uOccCamDir);
-                  if (along > 0.08) {
+                  if (along > (trackside ? uOccCam.w : 0.08)) {
                     float perpDist = length(rel - uOccCamDir * along);
-                    float carOcc = 1.0 - smoothstep(uOccFocus.w * 0.42, uOccFocus.w, perpDist);
+                    float carOcc = 1.0 - smoothstep(uOccFocus.w * (trackside ? 0.8 : 0.42), uOccFocus.w, perpDist);
                     occ = max(occ, carOcc);
                   }
                 }
-                occ *= smoothstep(uOccCam.w, uOccCam.w + 0.14, vOccWorldPos.y);
+                if (!trackside) occ *= smoothstep(uOccCam.w, uOccCam.w + 0.14, vOccWorldPos.y);
                 if (occ > 0.01) {
                   vec2 fc = floor(mod(gl_FragCoord.xy, 4.0));
                   vec2 b0 = mod(fc, 2.0);
@@ -849,7 +857,7 @@ export function createOccluderGhoster(mask) {
                   float bIdx = (2.0 * b0.x + 3.0 * b0.y - 4.0 * b0.x * b0.y) * 4.0
                              + (2.0 * b1.x + 3.0 * b1.y - 4.0 * b1.x * b1.y);
                   float thresh = (bIdx + 0.5) / 16.0;
-                  float keep = mix(1.0, uOccCam.z > 1.5 ? 0.0 : 0.12, occ);
+                  float keep = mix(1.0, trackside ? 0.0 : 0.12, occ);
                   if (thresh > keep) discard;
                 }
               }
@@ -862,7 +870,7 @@ export function createOccluderGhoster(mask) {
   const setView = (camMode, camOffset, fx, fy, fz, focusR) => {
     if (camMode === 'trackside') {
       // Fade only foreground scenery on this post's actual sightline.
-      uniforms.uOccCam.value.set(0, 0, 2, 0.01);
+      uniforms.uOccCam.value.set(0, 0, 2, .25 * scale);
       uniforms.uOccFocus.value.set(fx, fy, fz, focusR);
       uniforms.uOccCamDir.value.set(camOffset.x - fx, camOffset.y - fy, camOffset.z - fz).normalize();
       return;

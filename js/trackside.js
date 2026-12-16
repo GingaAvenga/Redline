@@ -18,8 +18,7 @@ function placePost(G, start, end, index, clearance, buildings) {
   const oval = type === 'oval', street = type === 'street';
   const length = end - start;
   const samples = [];
-  const [x0, y0, x1, y1] = G.bounds;
-  const longCircuit = Math.max(x1 - x0, y1 - y0) > 4000;
+  const high = index % 2 === 0;
   const flagSpacing = L / Math.min(90, Math.ceil(L / 64));
   let turn = 0;
   for (let j = start; j < end; j++) {
@@ -39,11 +38,11 @@ function placePost(G, start, end, index, clearance, buildings) {
     const reach = Math.max(1, Math.round((type === 'kart' ? 10 : 26) / ds));
     const bend = Math.sin(G.ang[wrap(i + 1, N)] - G.ang[wrap(i - reach, N)]);
     for (const side of [-1, 1]) {
-      if (side === pitSide && (oval || (sr > pit.entryStartS - 12 && sr < pit.exitEndS + 12))) continue;
+      if (side === pitSide && sr > pit.entryStartS - 12 && sr < pit.exitEndS + 12) continue;
       const wall = side > 0 ? G.wallPos[i] : G.wallNeg[i];
-      const d = side * (wall + (street ? 1 : 1.6));
+      const d = side * (wall + (high ? 1.9 : street ? 1 : 1.4));
       const p = pose(G, s, d);
-      if (clearance.asphaltClearance(p.x, p.y) < .7) continue;
+      if (clearance.asphaltClearance(p.x, p.y) < 1 || clearance.pitClearance(p.x, p.y) < 1.4) continue;
       const nx = side * Math.sin(p.a), ny = -side * Math.cos(p.a);
       let blind = 0;
       for (const q of samples) {
@@ -52,14 +51,16 @@ function placePost(G, start, end, index, clearance, buildings) {
       }
       const hidden = blind / length;
       const outside = -side * bend;
-      const occupied = buildings.some(({ f, bounds: b }) => p.x >= b.minX && p.x <= b.maxX &&
+      const occupied = buildings.find(({ f, bounds: b }) => p.x >= b.minX && p.x <= b.maxX &&
         p.y >= b.minY && p.y <= b.maxY && inPoly(p.x, p.y, f.outer, f.holes));
+      // Enclosed ovals can have a stadium roof around the entire outside wall.
+      if (occupied && (!oval || occupied.f.kind === 'water')) continue;
       const nearFlag = Math.abs(s - Math.round(s / flagSpacing) * flagSpacing) < 5;
-      const score = outside + G.cn[i] * .18 - hidden * 4 - Math.abs(phase - .68) * 1.65
-        - (occupied ? 10 : 0) - (nearFlag ? .45 : 0);
+      const score = outside + G.cn[i] * .18 - hidden * (high ? 3 : 6)
+        - Math.abs(phase - (high ? .58 : .76)) * 1.65 - (nearFlag ? .45 : 0)
+        - (oval && side === pitSide ? 8 : 0) - (occupied ? 16 : 0);
       if (score <= bestScore) continue;
-      const high = longCircuit || street || oval || turn > 1.25 || hidden > 0 || index % 3 === 0;
-      const height = occupied ? 12 : high ? Math.min(12, 7 + 1.8 * turn + hidden * 4) : 3.8;
+      const height = occupied ? 12 : high ? Math.min(12, 7 + 1.8 * turn + hidden * 4) : Math.min(3.8, 2.6 + turn + hidden * 3);
       best = { s, d, height };
       bestScore = score;
     }
@@ -76,17 +77,20 @@ export function tracksideSectors(G) {
   const pace = type === 'kart' ? 32 : type === 'street' ? 63 : type === 'oval' ? 83 : 77;
   const time = new Float64Array(N + 1);
   for (let i = 0; i < N; i++) time[i + 1] = time[i] + ds / (pace * Math.max(.32, G.v[i]));
-  const count = Math.max(3, Math.round(time[N] / 4.6));
+  const count = Math.max(3, Math.round(time[N] / 7.4));
   const duration = time[N] / count;
   const edges = [];
   let i = 0;
   for (let k = 0; k < count; k++) {
     const target = (k + .5) * duration;
     let best = Infinity, edge = i;
-    while (i < N - 1 && time[i] < target - .18 * duration) i++;
-    for (; i < N && time[i] < target + .18 * duration; i++) {
+    while (i < N - 1 && time[i] < target - .22 * duration) i++;
+    for (; i < N && time[i] < target + .22 * duration; i++) {
       const offset = Math.abs(time[i] - target) / duration;
-      const cost = offset + .24 * G.cn[i] + Math.min(.16, 12 * Math.abs(G.signedK[i]));
+      // A momentarily straight tangent between two apexes is still part of the complex.
+      const reach = Math.round(.65 * pace / ds);
+      const bend = Math.max(G.cn[i], G.cn[wrap(i - reach, N)], G.cn[wrap(i + reach, N)]);
+      const cost = offset + .32 * bend + Math.min(.16, 12 * Math.abs(G.signedK[i]));
       if (cost < best) { best = cost; edge = i; }
     }
     edges.push(edge);
@@ -99,7 +103,7 @@ export function tracksideSectors(G) {
   const sectors = edges.map((end, k) => {
     const start = k ? edges[k - 1] : edges[count - 1] - N;
     const site = placePost(G, start, end, k, clearance, buildings);
-    const overlap = (end - start) * ds * .10;
+    const overlap = (end - start) * ds * .22;
     return { ...site, start: start * ds, end: end * ds, overlap };
   });
   plans.set(G, sectors);
@@ -116,8 +120,7 @@ export function tracksideShot(previous, R, car) {
   // A seek or a cut to a distant pack should acquire immediately.
   const continuous = same && Math.abs(travel - previous.travel) <= 6 * R.L + 115 * (t - previous.lastT);
   if (continuous) {
-    const limit = previous.until + (holdingPost(previous, t) ? previous.site.overlap * 3 : 0);
-    if (travel >= previous.from && travel < limit) {
+    if (travel >= previous.from && (travel < previous.until || holdingPost(previous, t))) {
       previous.lastT = t;
       previous.travel = travel;
       return previous;
@@ -129,9 +132,11 @@ export function tracksideShot(previous, R, car) {
   let site = sectors[k];
   // On a fresh cut, prefer the incoming camera in the overlap. A car
   // already being tracked stays on the outgoing camera through that zone.
-  if (s >= site.end - site.overlap) site = sectors[(k + 1) % sectors.length];
+  if (s >= site.end - site.overlap) k = (k + 1) % sectors.length;
+  site = sectors[k];
+  const outgoing = sectors[wrap(k - 1, sectors.length)];
   const lap = Math.round((travel - (site.start + site.end) * .5) / G.L);
   return { s: site.s, d: site.d, height: site.height, site, sectors,
-    from: site.start + lap * G.L - site.overlap * 2,
-    until: site.end + lap * G.L + site.overlap, t, lastT: t, travel };
+    from: site.start + lap * G.L - outgoing.overlap - 6 * R.L,
+    until: site.end + lap * G.L, t, lastT: t, travel };
 }

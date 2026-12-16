@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as tracksMod from '../js/tracks.js';
+import * as tracksideMod from '../js/trackside.js';
 const { TRACKS, SURFACE_PROFILES, getSurfaceProfile, isDeformableRoadSurface } = tracksMod;
 import * as dataMod from '../js/data.js';
 import * as geometryMod from '../js/geometry.js';
@@ -282,6 +283,7 @@ function loadTrackModules(THREE_MOCK) {
     render_art: renderArtMod,
     track3d_math: track3dMathMod,
     tracks: tracksMod,
+    trackside: tracksideMod,
   };
   return new Function('THREE', '__m', parts.join('\n'))(THREE_MOCK, __m);
 }
@@ -351,6 +353,9 @@ for (const id of TEST_IDS) {
   const meshes = [];
   sceneObj.group.traverse(ch => { if (ch.geometry && ch.material) meshes.push(ch); });
   const flags = meshes.filter(m => m.name === 'Trackside flags');
+  const supports = meshes.filter(m => m.name === 'Broadcast camera supports');
+  assert.equal(supports.length, 1);
+  assert.equal(supports[0].count, tracksideMod.tracksideSectors(G).reduce((n, p) => n + (p.height >= 6 ? 10 : 1), 0));
   assert.ok(flags.length <= 1, 'cloth must stay batched');
   if (id === 'spa' || id === 'monza') assert.equal(flags.length, 1);
   if (flags.length) {
@@ -400,7 +405,7 @@ for (const id of TEST_IDS) {
     if (m.userData.distantHills) hillMeshes.push(m);
     if (m.userData.transitionSkirt) skirtMeshes.push(m);
     if (key === 'redline-asphalt-v2') asphaltMesh = m;
-    if (key === 'redline-barrier-v1') barrierMeshes.push(m);
+    if (key?.startsWith('redline-barrier-v1')) barrierMeshes.push(m);
     if (key === 'redline-kerb-v1') kerbMeshes.push(m);
     if (m.userData.catchFence) fenceMeshes.push(m);
 
@@ -574,10 +579,12 @@ for (const id of TEST_IDS) {
 
   // 4. Concrete barrier walls
   assert.ok(barrierMeshes.length > 0, `${id}: expected enhanced concrete barrier meshes`);
+  assert.ok(byKey.has('redline-barrier-v1-trackside'), `${id}: foreground walls need a separate shader program`);
   for (const bm of barrierMeshes) {
     assert.ok(bm.material.roughness >= 0.85 && bm.material.roughness <= 0.95, `${id}: barrier base roughness must be matte 0.85-0.95`);
     assert.ok(bm.geometry.getAttribute('uv') && bm.geometry.getAttribute('aScuff'), `${id}: barrier geometry must have uv and aScuff`);
     const bShader = compileMaterialHook(bm.material, `${id}:barrier`);
+    if (bm.material.customProgramCacheKey().endsWith('-trackside')) assert.ok(bShader.uniforms.uOccCam);
     assert.ok(bShader.fragmentShader.includes('float panelLen = 3.5;'), 'barrier must have 3-4m repeating panel seams');
     assert.ok(bShader.fragmentShader.includes('mix(0.85, 0.95, wBlotch)'), 'barrier roughness must vary 0.85-0.95 with blotchy noise');
   }

@@ -288,13 +288,15 @@ import { createDirector, directShot } from '../js/director.js';
 for (const track of Object.values(TRACKS)) {
   const G = geo(track), sites = tracksideSectors(G), clearance = makeTrackClearance(G);
   assert.equal(tracksideSectors(G), sites);
+  assert.ok(sites.some(p => p.height < 4) && sites.some(p => p.height >= 6), G.id + ' camera mix');
   const seen = new Set();
   for (const site of sites) {
     const i = Math.round(site.s / G.ds) % G.N;
     const wall = site.d > 0 ? G.wallPos[i] : G.wallNeg[i];
     const p = pose(G, site.s, site.d);
     assert.ok(Math.abs(site.d) > wall && Math.abs(site.d) <= wall + 2, G.id);
-    assert.ok(clearance.asphaltClearance(p.x, p.y) >= .7, G.id);
+    assert.ok(clearance.asphaltClearance(p.x, p.y) >= 1 && clearance.pitClearance(p.x, p.y) >= 1.4, G.id);
+    assert.ok(site.overlap >= .2 * (site.end - site.start));
     assert.ok((site.height >= 2 && site.height <= 4) || (site.height >= 6 && site.height <= 12), G.id);
     seen.add(site.s);
   }
@@ -306,7 +308,7 @@ for (const track of Object.values(TRACKS)) {
     const s = distance % G.L;
     const next = tracksideShot(shot, race, { s });
     if (shot && shot !== next) {
-      if (cuts) assert.ok(race.t - shot.t >= 3, G.id + ' short shot');
+      if (cuts) assert.ok(race.t - shot.t >= 3.6, G.id + ' short shot');
       cuts++;
     }
     assert.equal(next.site, sites[cuts % sites.length], G.id + ' sector order');
@@ -314,6 +316,7 @@ for (const track of Object.values(TRACKS)) {
     distance += .05 * pace * Math.max(.32, G.v[Math.floor(s / G.ds)]);
   }
   assert.equal(cuts, 2 * sites.length, G.id);
+  if (sites.length > 3) assert.ok(race.t / cuts > 6.5, G.id + ' cuts too frequent');
 }
 
 // Follow a nearby car a lap down through the overlap. Do not bounce
@@ -321,13 +324,14 @@ for (const track of Object.values(TRACKS)) {
 {
   const G = geo(TRACKS.monza), R = { G, t: 0, L: 4.8 };
   const edge = tracksideSectors(G)[1];
-  const end = edge.end + edge.overlap;
+  const end = edge.end;
   const shot = tracksideShot(null, R, { id: 0, s: edge.end - 1.5 * edge.overlap, p: 1.1 });
   assert.equal(shot.site, edge);
+  assert.notEqual(tracksideShot(null, R, { s: end - 5 }).site, edge);
   for (const t of [1, 2, 3, 3.5]) {
     R.t = t;
     assert.ok(holdingPost(shot, t));
-    assert.equal(tracksideShot(shot, R, { id: 1, s: end + 1, p: .1 }), shot);
+    assert.equal(tracksideShot(shot, R, { id: 1, s: Math.min(end + 1, end - 1.5 * edge.overlap + 80 * t), p: .1 }), shot);
   }
   R.t = 3.7;
   assert.ok(!holdingPost(shot, R.t));
@@ -348,7 +352,13 @@ for (const track of Object.values(TRACKS)) {
   R.t += .2;
   car.s = 6; car.p = 1 + 6 / G.L;
   assert.equal(tracksideShot(first, R, car), first);
-  car.s = 208; car.p = 1 + 208 / G.L;
+  for (const t of [101, 102, 103]) {
+    R.t = t;
+    car.s = 75 * (t - 100);
+    assert.equal(tracksideShot(first, R, car), first);
+  }
+  R.t = 104;
+  car.s = first.until - G.L + 1;
   const next = tracksideShot(first, R, car);
   assert.notEqual(next.s, first.s);
   R.t = 50;

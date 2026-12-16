@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { LIV } from './data.js';
 import { pose, surfaceDeformDMax } from './geometry.js';
+import { tracksideSectors } from './trackside.js';
 import { themeFor, buildEnvCache, inPoly } from './render-env.js';
 import { buildTrackArt } from './render-art.js';
 import { TRACK_Y, pitRoadCenterD, makeTrackProfile, makeTrackClearance, buildVisualTrackSamples, findFallbackGarage, findFallbackGrandstand, unfoldOffsetPolyline, smoothAcuteCorners } from './track3d-math.js';
@@ -489,7 +490,11 @@ function buildPitLane(ctx) {
     pitWallY.push(TRACK_Y - 0.004 + profile.elevAt(sRel));
   }
   const pitWallGeo = buildWallRibbonGeo(pitWallPts, k => pitWallY[k], Math.max(0.11, 1.05 * scale), Math.max(0.03, 0.3 * scale), new THREE.Color(0xdbe0e8), null, 0, false, scale);
-  if (pitWallGeo) group.add(setShadow(new THREE.Mesh(pitWallGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, 1.05))));
+  if (pitWallGeo) {
+    const wall = setShadow(new THREE.Mesh(pitWallGeo, enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, 1.05)));
+    ctx.markOccluder(wall, true);
+    group.add(wall);
+  }
 
   // Fast-lane / pit-box divider line (sized in real meters and kept clear of pit boxes)
   const divL = [], divR = [], divY = [];
@@ -1378,9 +1383,45 @@ function buildSafetyBarriers(ctx, osmBarrierGeos) {
   const allWallGeos = [...osmBarrierGeos, ...trackWallGeos];
   if (allWallGeos.length) {
     const wallMat = enhanceBarrierMaterial(makeStdMat(0xffffff, 0.90, 0.02, { vertexColors: true }), scale, isOval ? 1.45 : 1.15);
-    group.add(setShadow(new THREE.Mesh(mergeGeos(allWallGeos), wallMat), true, true));
+    const walls = setShadow(new THREE.Mesh(mergeGeos(allWallGeos), wallMat), true, true);
+    ctx.markOccluder(walls, true);
+    group.add(walls);
   }
   return barrierRuns;
+}
+
+// One instanced batch for barrier mounts and braced camera platforms.
+function buildCameraPosts({ G, group, scale, profile, toWorld, markOccluder }) {
+  const sites = tracksideSectors(G);
+  const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1),
+    makeStdMat(0x77818c, .6, .45), sites.length * 10);
+  posts.name = 'Broadcast camera supports';
+  const part = new THREE.Object3D();
+  let n = 0;
+  for (const { s, d, height } of sites) {
+    const p = pose(G, s, d), w = toWorld(p.x, p.y);
+    const top = profile.surfaceYAt(s, d) + height * scale;
+    const base = -.02; // Ground plane, including beneath banked turns.
+    const deck = height >= 6 ? top - 1.55 * scale : base;
+    function beam(x, y, z, width, h, depth, tilt = 0) {
+      part.position.set(w.x + x * scale, y, w.z + z * scale);
+      part.scale.set(width * scale, h, depth * scale);
+      part.rotation.z = tilt;
+      part.updateMatrix();
+      posts.setMatrixAt(n++, part.matrix);
+    }
+    beam(0, (top + deck) / 2, 0, .14, top - deck, .14);
+    if (height < 6) continue;
+    beam(0, deck, 0, 1.8, .16 * scale, 1.8);
+    const h = deck - base, mid = (deck + base) / 2;
+    for (const z of [-.72, .72]) for (const x of [-.72, .72]) {
+      beam(x, mid, z, .10, h, .10);
+      beam(0, mid, z, .07, Math.hypot(h, 2 * x * scale), .07, Math.atan2(2 * x * scale, h));
+    }
+  }
+  posts.count = n;
+  markOccluder(posts);
+  group.add(posts);
 }
 
 // One batch of poles and one rippling cloth mesh for the whole circuit.
@@ -1423,6 +1464,8 @@ function buildTrackFlags(ctx, buildings) {
   geo.setIndex(indices);
   const cloth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   cloth.name = 'Trackside flags';
+  ctx.markOccluder(poles, true);
+  ctx.markOccluder(cloth, true);
   group.add(poles, cloth);
   let yellow = false;
   const caution = new THREE.Color(0xffcf00);
@@ -1663,7 +1706,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   groundBump.userData = { shared: false };
   groundBump.repeat.set(groundRep, groundRep);
   const vTrack = buildVisualTrackSamples(G, 2.0);
-  const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale));
+  const occGhost = createOccluderGhoster(buildTrackOccMask(G, vTrack, toWorld, scale), scale);
   const surfaceProfileName = isDeformableRoadSurface(T?.roadSurface) ? T.roadSurface : 'grass';
   const grassUniforms = createGrassSharedUniforms(scale, surfaceProfileName);
 
@@ -1704,6 +1747,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   const surfaceFlags = buildKerbsAndRunoff(ctx, hasEnoughOsmGravel, osmExcludePolys);
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
+  buildCameraPosts(ctx);
   const updateFlags = buildTrackFlags(ctx, osmBuildingsBox);
   const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys);

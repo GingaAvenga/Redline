@@ -975,41 +975,48 @@ export function makeView(cv) {
       post = tracksideShot(post, R, tgt);
       const perch = P(post.s, post.d);
       const cut = last !== post;
-      const subject = toWorld(tgt.x, tgt.y, tgt.s, tgt.d);
-      const other = R.cars[focusGroupIds.find(id => id !== tgt.id)] ||
-        R.cars[tgt.battlePlan?.targetId] || R.cars.find(c => c !== tgt && Math.abs(c.p - tgt.p) * G.L < R.L * 2);
-      let spread = 0;
-      if (other && !other.out && !other.done && Math.abs(tgt.p - other.p) * G.L < R.L * 4) {
-        // Ease the framing towards the second car only when it is close enough to fit.
-        const distance = Math.hypot(other.x - tgt.x, other.y - tgt.y);
-        const mix = Math.min(0.5, Math.max(0, 1 - distance / (4 * R.L)));
-        subject.x += (other.x - tgt.x) * scale * mix;
-        subject.z += (other.y - tgt.y) * scale * mix;
-        spread = distance * mix;
-      }
-      // The tripod and its microphone stay still. Lead a moving subject
-      // slightly to absorb pan lag, and bound drift during a close flyby.
-      const velocity = Math.hypot(tgt.vx || 0, tgt.vy || 0);
-      const lead = Math.min(.09, .65 * R.L / Math.max(1, velocity));
-      subject.x += (tgt.vx || 0) * lead * scale;
-      subject.z += (tgt.vy || 0) * lead * scale;
+      perspCamera.position.set(perch.x, perch.z + post.height * scale, perch.y);
+      const q = carWorldPoseInto(tgt, _wqOut);
+      const subject = toWorld(q.x, q.y, tgt.s, tgt.d);
       subject.y += (R.L * .18 + (tgt.z || 0)) * scale;
+      const range = Math.max(1, perspCamera.position.distanceTo(subject) / scale);
+      // Ease up to two rivals into frame. Keep the primary car in shot at the lens limit.
+      const fit = Math.max(0, range * .28 * Math.min(aspect, 1.85) - R.L * .65);
+      let dx = 0, dz = 0, weight = 1, spread = 0, rivals = 0;
+      const group = focusGroupIds.length > 1 ? focusGroupIds : R.cars;
+      for (const member of group) {
+        const c = group === R.cars ? member : R.cars[member];
+        if (!c || c === tgt || c.out || c.done || Math.abs(c.p - tgt.p) * G.L >= 4 * R.L) continue;
+        const other = carWorldPoseInto(c, _gwqOut);
+        const x = other.x - q.x, z = other.y - q.y;
+        const gap = Math.hypot(x, z);
+        const mix = Math.max(0, Math.min(1, 2 - gap / (2 * R.L), fit / Math.max(1, gap * .5)));
+        dx += x * mix; dz += z * mix; weight += mix;
+        spread = Math.max(spread, gap * mix);
+        if (++rivals === 2) break;
+      }
+      const offset = Math.min(1 / weight, fit / Math.max(.01, Math.hypot(dx, dz)));
+      const velocity = Math.hypot(tgt.vx || 0, tgt.vy || 0);
       const snap = cut || calm;
-      const pan = snap ? 1 : expAlpha(dt * playbackRate, .075);
+      const lead = snap ? 0 : Math.min(.075, .55 * R.L / Math.max(1, velocity));
+      subject.x += (dx * offset + (tgt.vx || 0) * lead) * scale;
+      subject.z += (dz * offset + (tgt.vy || 0) * lead) * scale;
+      const pan = snap ? 1 : expAlpha(dt * playbackRate, .06);
       postAim.lerp(subject, pan);
       const error = postAim.distanceTo(subject);
-      if (error > carL * .65) postAim.lerp(subject, 1 - carL * .65 / error);
-      shotSpread += (spread - shotSpread) * (snap ? 1 : expAlpha(dt, spread > shotSpread ? .12 : .4));
-      perspCamera.position.set(perch.x, perch.z + post.height * scale, perch.y);
-      const range = Math.max(1, perspCamera.position.distanceTo(postAim) / scale);
-      const span = (1.95 * R.L + 1.3 * shotSpread) / Math.min(1.85, aspect);
-      const fov = Math.min(68, Math.max(4, 2 * Math.atan(span / (range * lensZoom)) * 180 / Math.PI));
-      const zoomTime = fov > perspCamera.fov ? .10 : .27;
+      if (error > carL * .55) postAim.lerp(subject, 1 - carL * .55 / error);
+      shotSpread += (spread - shotSpread) * (snap ? 1 : expAlpha(dt * playbackRate, spread > shotSpread ? .12 : .4));
+      const span = (1.48 * R.L + .72 * shotSpread) / Math.min(1.85, aspect);
+      const fov = Math.min(32, Math.max(1.5, 2 * Math.atan(span / (range * lensZoom)) * 180 / Math.PI));
+      const zoomTime = fov > perspCamera.fov ? .07 : .22;
       perspCamera.fov += (fov - perspCamera.fov) * (snap ? 1 : expAlpha(dt * playbackRate, zoomTime));
       perspCamera.aspect = aspect;
-      perspCamera.near = Math.max(0.015, 0.45 * scale);
+      perspCamera.near = .45 * scale;
       perspCamera.updateProjectionMatrix();
-      perspCamera.lookAt(postAim);
+      // Wind buffets the head, never the tripod or its virtual microphone.
+      const gust = !calm && post.height < 4 && velocity > 48 && range < 28
+        ? .035 * scale * (1 - range / 28) * Math.min(1, (velocity - 48) / 30) * Math.sin(R.t * 71) : 0;
+      perspCamera.lookAt(postAim.x, postAim.y + gust, postAim.z);
       if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
       skyMesh.visible = true;
       updateDynamicShadows(subject.x, subject.z, 36, 36);

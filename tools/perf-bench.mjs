@@ -1,9 +1,13 @@
 // Reusable headless performance benchmark for Redline (Phases 1-5).
 // Measures car draws/build, track build/draws/tris, FX draws/churn, render/HUD frame time, sim ms/step, and acoustics.
 import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { cpus } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { TIER } from '../js/data.js';
-import { TRACKS } from '../js/tracks.js';
+import * as tracksMod from '../js/tracks.js';
+import * as tracksideMod from '../js/trackside.js';
+import * as simControlMod from '../js/sim-control.js';
 import * as dataMod from '../js/data.js';
 import * as geometryMod from '../js/geometry.js';
 import * as renderEnvMod from '../js/render-env.js';
@@ -14,6 +18,7 @@ import { playerStats, aiStats, driverTraits, ARCHETYPES } from '../js/skills.js'
 import { buildAcousticWorld, computeVirtualMic, solveCarAcoustics } from '../js/acoustics.js';
 
 const { geo } = geometryMod;
+const { TRACKS } = tracksMod;
 const ARCHS = Object.keys(ARCHETYPES);
 
 function createMockCanvasEnv() {
@@ -89,6 +94,8 @@ function createThreeBenchMock() {
     length() { return Math.hypot(this.x, this.y, this.z); }
     normalize() { const l = this.length() || 1; this.x /= l; this.y /= l; this.z /= l; return this; }
     clone() { return new Vector3(this.x, this.y, this.z); }
+    distanceTo(v) { return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z); }
+    lerp(v, t) { return this.set(this.x + (v.x - this.x) * t, this.y + (v.y - this.y) * t, this.z + (v.z - this.z) * t); }
     applyQuaternion(q) {
       const x = this.x, y = this.y, z = this.z;
       const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
@@ -212,6 +219,7 @@ function createThreeBenchMock() {
     }
   };
   class BufferGeometry {
+    setDrawRange(start, count) { this.drawRange = { start, count }; }
     constructor() { this.attributes = {}; this.index = null; this.userData = {}; }
     setAttribute(name, attr) { this.attributes[name] = attr; return this; }
     getAttribute(name) { return this.attributes[name]; }
@@ -472,7 +480,7 @@ function createThreeBenchMock() {
     constructor() { this.shadowMap = {}; }
     setPixelRatio() {}
     setSize() {}
-    render() {}
+    render(scene, camera) { counts.scene = scene; counts.camera = camera; }
   }
   class PMREMGenerator {
     compileEquirectangularShader() {}
@@ -496,7 +504,7 @@ function createThreeBenchMock() {
       Shape, CatmullRomCurve3, Texture, CanvasTexture, DataTexture,
       MeshStandardMaterial, MeshPhysicalMaterial, MeshBasicMaterial, ShaderMaterial, SpriteMaterial, LineBasicMaterial,
       Object3D, Group, Scene, Mesh, InstancedMesh, Sprite, Line,
-      OrthographicCamera, PerspectiveCamera, Fog, HemisphereLight, DirectionalLight,
+      OrthographicCamera, PerspectiveCamera, Fog, HemisphereLight, DirectionalLight, PointLight: DirectionalLight,
       WebGLRenderer, PMREMGenerator, ShapeUtils,
       RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb', DoubleSide: 2, BackSide: 1,
       RGBAFormat: 1023, LinearFilter: 1006, PCFShadowMap: 1, ACESFilmicToneMapping: 4,
@@ -548,6 +556,9 @@ function loadThreeModules(THREE) {
     render_env: renderEnvMod,
     render_art: renderArtMod,
     track3d_math: track3dMathMod,
+    tracks: tracksMod,
+    trackside: tracksideMod,
+    sim_control: simControlMod,
   };
   return new Function('THREE', '__m', parts.join('\n'))(THREE, __m);
 }
@@ -561,7 +572,7 @@ function countTreeStats(root) {
     if (obj.geometry && obj.material && !obj.isLine) {
       const nInst = obj.isInstancedMesh ? obj.count : 1;
       if (obj.isInstancedMesh) { instDraws++; instances += obj.count; }
-      if (nInst > 0) {
+      if (nInst > 0 && obj.geometry.drawRange?.count !== 0) {
         draws++;
         if (obj.castShadow) shadowDraws++;
         const idx = obj.geometry.index;
@@ -592,6 +603,8 @@ const mods = loadThreeModules(THREE);
 
 const section = process.argv[2] || 'all';
 const want = name => section === 'all' || section === name;
+console.log(`Node ${process.version} | ${process.platform} ${process.arch} | ${cpus()[0].model.trim()}`);
+console.log('Mock Three/Canvas CPU times. Draws are visible scene estimates before frustum culling.');
 
 // 1. Cars benchmark
 if (want('cars')) {
@@ -687,61 +700,103 @@ if (want('fx')) {
   );
 }
 
-// 4. Render + HUD draw benchmark
-if (want('render')) {
-  console.log('\n=== 4. View + HUD Draw (60 frames, GP Monza) ===');
-  const prevWin = globalThis.window;
-  globalThis.window = { devicePixelRatio: 1, THREE };
-  const cv = document.createElement('canvas');
-  const view = mods.render.makeView(cv);
-  view.setTrack(TRACKS.monza);
-  view.setFollow(true);
-  const rng = () => 0.5;
-  const st = playerStats(TIER.gp, {});
+function benchRace(t, trackId) {
+  let seed = 42;
+  const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const st = playerStats(t, {});
   const ai = Array.from({ length: 9 }, (_, i) => {
-    const ast = aiStats(TIER.gp, rng, i);
-    return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(TIER.gp, ast, ARCHS[i % ARCHS.length], rng) };
+    const ast = aiStats(t, rng, i);
+    return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(t, ast, ARCHS[i % ARCHS.length], rng) };
   });
-  const R = newRace(TIER.gp, TRACKS.monza, { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(TIER.gp, st, 'Balanced', rng), mode: 'normal', ballast: 1 }, ai, rng);
+  const R = newRace(t, TRACKS[trackId], { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(t, st, 'Balanced', rng), mode: 'normal', ballast: 1 }, ai, rng);
   grid(R, rng);
   R.state = 'racing';
-  view.draw(R, 'gp', [], 0.016); // warmup
-  const callsBefore = canvasStats.ctxCalls;
-  const measBefore = canvasStats.measureTextCalls;
-  const projBefore = counts.projMatrixUpdates;
-  const t0 = performance.now();
-  for (let f = 0; f < 60; f++) {
-    step(R, 0.016, rng);
-    view.draw(R, 'gp', [], 0.016);
+  return { R, rng };
+}
+
+// 4. Render + HUD draw benchmark
+if (want('render')) {
+  console.log('\n=== 4. View + HUD (GP Monza, 120 frames, seed 42, final frame draws) ===');
+  const prevWin = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1, THREE };
+  const view = mods.render.makeView(document.createElement('canvas'));
+  view.setTrack(TRACKS.monza);
+  view.setFollow(true);
+  for (const mode of ['iso', 'trackside']) {
+    const { R, rng } = benchRace(TIER.gp, 'monza');
+    view.setCamMode(mode);
+    view.setFocusGroup([0, 1, 2]);
+    step(R, 2, rng);
+    for (let i = 0; i < 30; i++) view.draw(R, 'gp', [], .02);
+    const calls = canvasStats.ctxCalls, meas = canvasStats.measureTextCalls, proj = counts.projMatrixUpdates;
+    let ms = 0;
+    for (let f = 0; f < 120; f++) {
+      step(R, .02, rng);
+      const t0 = performance.now();
+      view.draw(R, 'gp', [], .02);
+      ms += performance.now() - t0;
+      if (mode === 'trackside') {
+        assert.ok(counts.camera.fov >= 1.5 && counts.camera.fov <= 32);
+        assert.equal(view.getListener().mode, mode);
+      }
+    }
+    const st = countTreeStats(counts.scene);
+    console.log(`${mode.padEnd(10)} | ${(ms / 120).toFixed(3)} ms/frame | main=${st.draws} | shadow=${st.shadowDraws} | hudOps/f=${((canvasStats.ctxCalls - calls) / 120).toFixed(0)} | measureText/f=${((canvasStats.measureTextCalls - meas) / 120).toFixed(1)} | projUpdates/f=${((counts.projMatrixUpdates - proj) / 120).toFixed(1)}`);
   }
-  const ms = performance.now() - t0;
-  console.log(
-    `draw 60f   | total=${ms.toFixed(1)}ms (${(ms / 60).toFixed(2)}ms/f) | hudOps/f=${((canvasStats.ctxCalls - callsBefore) / 60).toFixed(0)} | measureText/f=${((canvasStats.measureTextCalls - measBefore) / 60).toFixed(1)} | projUpdates/f=${((counts.projMatrixUpdates - projBefore) / 60).toFixed(1)}`
-  );
+  // Exercise the low lens limit on a fast flyby, outside the timed frames.
+  const { R } = benchRace(TIER.gp, 'monza');
+  const site = tracksideMod.tracksideSectors(R.G).find(p => p.height < 4);
+  const perch = geometryMod.pose(R.G, site.s, site.d);
+  const car = R.cars[0];
+  for (let offset = -60; offset <= 60; offset += 2) {
+    R.t += .025;
+    car.s = site.s + offset;
+    car.p = car.s / R.G.L;
+    const q = geometryMod.pose(R.G, car.s, 0);
+    Object.assign(car, { x: q.x, y: q.y, d: 0, theta: q.a, vx: 80 * Math.cos(q.a), vy: 80 * Math.sin(q.a) });
+    view.draw(R, 'gp', [], .025);
+    const mic = view.getListener();
+    assert.ok(Math.hypot(mic.camX - perch.x, mic.camY - perch.y, mic.camZ - site.height) < 1e-6);
+    assert.ok(counts.camera.fov >= 1.5 && counts.camera.fov <= 32);
+  }
   globalThis.window = prevWin;
+}
+
+// Time the actual suspension loop in a separate in-memory copy. Hard landings can break early.
+async function suspensionProbe() {
+  const source = file => readFileSync(new URL('../js/' + file, import.meta.url), 'utf8')
+    .replace(/from '([.][/][\w-]+\.js)'/g, (_, path) => `from '${new URL('../js/' + path, import.meta.url)}'`);
+  const moduleURL = js => 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+  const loop = 'for (let sub = 0; sub < 4; sub++) {';
+  const physics = source('physics.js');
+  assert.ok(physics.includes(loop) && physics.includes('const hs = h * 0.25;') && physics.includes('c._suspInit = true;'));
+  const timed = moduleURL('export const probe = { ms: 0, count: 0 };\n' + physics
+    .replace(loop, `const started = performance.now(); ${loop} probe.count++;`)
+    .replace('c._suspInit = true;', 'probe.ms += performance.now() - started; c._suspInit = true;'));
+  const { probe } = await import(timed);
+  const sim = source('sim.js').replace(new URL('../js/physics.js', import.meta.url).href, timed);
+  const { step } = await import(moduleURL(sim));
+  return { probe, step };
 }
 
 // 5. Sim step benchmark
 if (want('sim')) {
-  console.log('\n=== 5. Simulation Step (1000 steps, 10 cars) ===');
-  for (const [tierId, trackId] of [['kart', 'southgarda'], ['gp', 'monaco'], ['f2', 'monaco'], ['cup', 'bristol']]) {
-    let seed = 42;
-    const rng = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-    const t = TIER[tierId];
-    const st = playerStats(t, {});
-    const ai = Array.from({ length: 9 }, (_, i) => {
-      const ast = aiStats(t, rng, i);
-      return { name: `AI${i}`, num: i + 2, c1: '#333', c2: '#fff', team: 'T', st: ast, drv: driverTraits(t, ast, ARCHS[i % ARCHS.length], rng) };
-    });
-    const R = newRace(t, TRACKS[trackId], { name: 'Me', num: 1, c1: '#e3261b', c2: '#fff', team: 'R', st, drv: driverTraits(t, st, 'Balanced', rng), mode: 'normal', ballast: 1 }, ai, rng);
-    grid(R, rng);
-    R.state = 'racing';
-    for (let k = 0; k < 50; k++) step(R, 0.05, rng); // warmup
+  console.log('\n=== 5. Simulation (10 cars, seed 42, 500 warmup + 2000 steps) ===');
+  console.log('100 Hz = 0.01 s full field. 400 Hz = 0.0025 s suspension per car, separate timed loop including probe overhead.');
+  const { probe, step: timedStep } = await suspensionProbe();
+  for (const [tierId, trackId] of [['gp', 'monza'], ['gp', 'spa'], ['gp', 'monaco'], ['gp', 'silverstone'], ['kart', 'southgarda'], ['f2', 'monaco'], ['cup', 'bristol']]) {
+    const { R, rng } = benchRace(TIER[tierId], trackId);
+    const copy = benchRace(TIER[tierId], trackId);
+    for (let k = 0; k < 500; k++) step(R, .01, rng);
     const t0 = performance.now();
-    for (let k = 0; k < 1000; k++) step(R, 0.05, rng);
+    for (let k = 0; k < 2000; k++) step(R, .01, rng);
     const ms = performance.now() - t0;
-    const perStep = ms / 1000;
-    console.log(`${(tierId + '/' + trackId).padEnd(16)} | ${perStep.toFixed(3)} ms/step | 10x frame=${(perStep * 10).toFixed(2)} ms`);
+    for (let k = 0; k < 500; k++) timedStep(copy.R, .01, copy.rng);
+    probe.ms = probe.count = 0;
+    for (let k = 0; k < 2000; k++) timedStep(copy.R, .01, copy.rng);
+    assert.ok(Math.abs(R.t - 25) < 1e-6 && probe.ms > 0 && probe.count > 0);
+    assert.deepEqual(copy.R.cars.map(c => c.p), R.cars.map(c => c.p));
+    console.log(`${(tierId + '/' + trackId).padEnd(16)} | ${(ms / 2000).toFixed(4)} ms/100Hz step | ${(probe.ms * 1000 / probe.count).toFixed(3)} us/400Hz substep | samples=${probe.count}`);
   }
 }
 
