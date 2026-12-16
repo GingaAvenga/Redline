@@ -291,11 +291,13 @@ export function createFxSystem(scene, view) {
   const volSunDir = new THREE.Vector3(0.5, 0.8, 0.4).normalize();
   const volFirePos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
   const volUniforms = {
+    ...view.beams?.uniforms,
     uTime: { value: 0 }, uPixels: { value: VOL_PIXELS }, uSunDir: { value: volSunDir },
     uSunColor: { value: new THREE.Color(1.0, 0.93, 0.80) }, uAmbient: { value: new THREE.Color(0.36, 0.44, 0.58) },
     uFirePos: { value: volFirePos }, uFireRange: { value: 1 },
   };
   const VOL_VERT = `
+    ${view.beams?.vertex || "varying float vBeam; float beamAt(vec3 world, vec3 facing) { return 0.0; }"}
     attribute vec4 aCenterSize;
     attribute vec4 aState;
     attribute vec4 aColorGlow;
@@ -328,12 +330,14 @@ export function createFxSystem(scene, view) {
       vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
       vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
       vWorld = aCenterSize.xyz + (camRight * localP.x + camUp * localP.y) * aCenterSize.w;
+      vBeam = beamAt(vWorld, vec3(0.0, 2.0, 0.0));
       vec4 mv = viewMatrix * vec4(aCenterSize.xyz, 1.0);
       mv.xy += localP * aCenterSize.w;
       gl_Position = projectionMatrix * mv;
     }
   `;
   const VOL_FRAG = `
+    varying float vBeam;
     uniform float uTime;
     uniform float uPixels;
     uniform vec3 uSunDir;
@@ -397,7 +401,7 @@ export function createFxSystem(scene, view) {
       vec3 wN = normalize(cR * nV.x + cU * nV.y + cB * nV.z);
       float sun = clamp(dot(wN, uSunDir) * 0.85 + 0.15, 0.0, 1.0);
       vec3 amb = uAmbient * (0.45 + 0.55 * (wN.y * 0.5 + 0.5));
-      vec3 lit = amb * 0.9 + uSunColor * sun * 0.85;
+      vec3 lit = amb * 0.9 + uSunColor * sun * 0.85 + vec3(0.72, 0.85, 1.0) * vBeam;
       vec3 base = vColorGlow.rgb;
       float fireL = vColorGlow.w;
       for (int i = 0; i < 4; i++) {
@@ -595,10 +599,11 @@ export function createFxSystem(scene, view) {
     const ctx = canvas.getContext('2d');
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.MeshBasicMaterial({
+    const mat = new THREE.MeshStandardMaterial({
       map: tex, transparent: true, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
     });
+    view.beams?.receive(mat);
     const mesh = new THREE.Mesh(spillGeo, mat);
     mesh.renderOrder = 16;
     return { mesh, ctx, tex, depositVer: 0, dirty: false };
@@ -1119,7 +1124,11 @@ export function createFxSystem(scene, view) {
     }
   }
 
-  function updateSpillsAndFx(R, dt) {
+  function updateSpillsAndFx(R, dt, sun, night = 0) {
+    if (sun) {
+      volUniforms.uSunColor.value.set(sun.color).multiplyScalar(sun.intensity / 3.4);
+      volUniforms.uAmbient.value.setHex(0x9fb6cf).multiplyScalar(1 - 0.43 * night);
+    }
     const G = view.getG(), scale = view.getScale(), carMeshes = view.getCarMeshes();
     if (!R || !G) return;
     const carW = R.W || R.L * 0.42;
@@ -1140,6 +1149,8 @@ export function createFxSystem(scene, view) {
         let rec = spillMeshes.get(sp.id);
         if (!rec) {
           rec = decalPool.pop() || createSpillDecal();
+          rec.mesh.material.roughness = sp.kind === 'oil' ? 0.11 : sp.kind === 'coolant' ? 0.19 : 0.97;
+          rec.mesh.material.metalness = sp.kind === 'oil' ? 0.26 : 0.02;
           rec.ctx.clearRect(0, 0, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
           stampSpillTexture(rec.ctx, sp.kind, sp.ang, sp.seed);
           rec.tex.needsUpdate = true;
@@ -1634,7 +1645,7 @@ export function createFxSystem(scene, view) {
           sparkGlowPool.inst.setMatrixAt(sparkCount, _mat4);
           _col.r = p.gr; _col.g = p.gg; _col.b = p.gb;
           sparkGlowPool.inst.setColorAt(sparkCount, _col);
-          sparkGlowPool.alphas[sparkCount] = fade * 0.78;
+          sparkGlowPool.alphas[sparkCount] = fade * (0.66 + 0.34 * night);
         }
         sparkCount++;
       }

@@ -164,6 +164,8 @@ function createKartRig(L, W, c1, c2, opts = {}) {
   ]);
   chassisGroup.add(setShadow(new THREE.Mesh(new THREE.TubeGeometry(exhCurve, 14, L * 0.022, 8, false), mats.exhaust)));
 
+  addCyl(chassisGroup, L * 0.018, L * 0.018, L * 0.08, 8, mats.exhaust, -L * 0.40, frameY + L * 0.090, W * 0.12, 0, 0, Math.PI / 2);
+
   // 9. Contoured racing bucket seat & full driver with turning steering wheel
   addBox(chassisGroup, L * 0.14, L * 0.022, W * 0.22, mats.carbon, -L * 0.04, frameY + L * 0.024, 0);
   addBox(chassisGroup, L * 0.030, L * 0.16, W * 0.21, mats.carbon, -L * 0.115, frameY + L * 0.095, 0, 0, 0, 0.28);
@@ -309,6 +311,43 @@ function createKartRig(L, W, c1, c2, opts = {}) {
 }
 
 /* ---------- Main Car Builder (All 9 Classes + Safety + Recovery Truck) ---------- */
+// Heat lives on the render rig. A replay seek must not carry heat or a pop back in time.
+export function createVehicleLights(rig) {
+  const tips = [], discs = rig.wheels.map(w => w.userData.disc);
+  let rain, lastTime, lastShift, lastEnergy, hot = 0, flash = 0;
+  rig.group.traverse(o => {
+    if (o.material?.userData?.hotTip) tips.push(o.material);
+    if (o.userData.rainLight) rain = o.material;
+  });
+  const heat = new Float32Array(discs.length);
+  return (car, time, night) => {
+    const drive = car.drivetrain;
+    const dt = time - lastTime;
+    const reset = !(dt >= 0 && dt <= 1);
+    const h = reset ? 0 : dt;
+    if (reset) { heat.fill(0); hot = flash = 0; }
+    const speed = Math.abs(car.v || 0);
+    const braking = car.out ? 0 : car.in?.brk ?? (car.braking ? 1 : 0);
+    for (let i = 0; i < discs.length; i++) {
+      const power = car.cornerDmg?.[i]?.detached || car.wheelLock?.[i] ? 0 : braking * speed * (i < 2 ? 0.016 : 0.011);
+      heat[i] = Math.min(1, (heat[i] + power * h) * Math.exp(-h * (0.25 + speed * 0.006)));
+      discs[i].emissiveIntensity = Math.max(0, heat[i] - 0.22) ** 2 * 6;
+    }
+    const load = car.out ? 0 : car.in?.thr ?? drive?.load ?? 0;
+    hot += (load * load - hot) * (1 - Math.exp(-h * (load > hot ? 1.3 : 0.5 + speed * 0.006)));
+    flash = Math.max(0, flash - h * 12);
+    if (!reset && load > 0.55 && drive?.lastShiftDir === 1 && drive.shiftCount === lastShift + 1) flash = 1;
+    for (const tip of tips) tip.emissiveIntensity = hot * hot * 2.2 + flash * 9;
+    if (rain) {
+      const pulse = (night > 0.2 || car.energy > lastEnergy || braking > 0.1) && time * 4 % 1 < 0.46;
+      rain.emissiveIntensity = pulse ? 6 : braking > 0.1 ? 2.5 : 0.45;
+    }
+    lastTime = time;
+    lastShift = drive?.shiftCount;
+    lastEnergy = car.energy;
+  };
+}
+
 export function buildCarMesh(kind, L, c1, c2, opts = {}) {
   const spec = CAR[kind] || {};
   const W = L * (spec.w || 0.45);

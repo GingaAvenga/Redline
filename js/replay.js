@@ -196,6 +196,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       }),
       sc: race.sc || 0,
       vsc: race.vsc || 0,
+      localYellows: race.localYellows?.map(({ s, r, lenHalf, source }) => ({ s, r, lenHalf, source })),
       scPhase: race.scPhase || '',
       scCar: race.scCar ? { x: race.scCar.x, y: race.scCar.y, z: race.scCar.z || 0, s: race.scCar.s, d: race.scCar.d, theta: race.scCar.theta, pitch: race.scCar.pitch || 0, roll: race.scCar.roll || 0, v: race.scCar.v || 0, braking: !!race.scCar.braking, pitting: !!race.scCar.pitting, standby: !!race.scCar.standby, str: race.scCar.in?.str || 0 } : null,
       trucks: (race.trucks || []).map(tr => ({
@@ -212,7 +213,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       cars: race.cars.map((c, i) => ({
         id: c.id, p: c.p, s: c.s, d: c.d, x: c.x, y: c.y, z: c.z || 0,
         theta: c.theta, yaw: c.yaw || 0, pitch: c.pitch || 0, roll: c.roll || 0,
-        v: c.v || 0, braking: !!c.braking, boost: c.boost || '', fire: c.fire || 0,
+        v: c.v || 0, braking: !!c.braking, energy: c.energy, boost: c.boost || '', fire: c.fire || 0,
         done: !!c.done, ghost: !!c.ghost, laps: c.laps, lastLap: c.lastLap, mode: c.mode, stops: c.stops, wear: c.wear, tireTemp: c.tireTemp,
         intent: c.intent, rec: c.rec, recState: c.recState, spinT: c.spinT, vx: c.vx, vy: c.vy,
         omega: c.omega, wheels: wheelState(c, prev?.cars[i]?.wheels),
@@ -297,7 +298,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         pitch: c0.pitch + wrapAngDiff(c0.pitch, c1.pitch) * k,
         roll: c0.roll + wrapAngDiff(c0.roll, c1.roll) * k,
         v: c0.v + (c1.v - c0.v) * k,
-        braking: c0.braking, boost: c0.boost, fire: c0.fire, out: c0.out,
+        braking: c0.braking, energy: c0.energy, boost: c0.boost, fire: c0.fire, out: c0.out,
         pitT: c0.pitT, pitState: c0.pitState,
         in: { str: c0.str + (c1.str - c0.str) * k, thr: c0.thr, brk: c0.brk },
         frontAeroLoss: c0.frontAeroLoss, rearAeroLoss: c0.rearAeroLoss, damage: c0.damage,
@@ -333,7 +334,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     });
     // standings() needs the frame's car objects, in classification order.
     const order = (R.order || []).map(c => cars[c.id]).filter(c => c.done);
-    return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar,
+    return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, localYellows: f0.localYellows, scPhase: f0.scPhase, scCar,
       surfaceDeform: f0.hasTerrain ? terrain || R.surfaceDeform : null,
       trackEvolution: f0.trackEvolution && (road || f0.trackEvolution), debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }

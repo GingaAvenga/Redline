@@ -50,6 +50,10 @@ export function createDrivetrain(tierId, vmaxMps = 65) {
 // Leave headroom above solo terminal speed for tow, upgrades and overtaking aids.
 const TOP_GEAR_MARGIN = 1.105;
 
+export function shiftCutSeconds(count) {
+  return count === 4 ? 0.09 : count === 8 ? 0.03 : 0.05;
+}
+
 export function stepDrivetrain(st, car, dt, opts, vLon = car.vLon ?? car.v ?? 0, spec = null) {
   const p = st.prof;
   const h = clamp(dt || 0.016, 0.001, 0.1);
@@ -110,7 +114,7 @@ export function stepDrivetrain(st, car, dt, opts, vLon = car.vLon ?? car.v ?? 0,
       st.shiftCount++;
       st.lastShiftDir = 1;
       st.shiftCool = 0.22;
-      st.shiftCutT = stock ? 0.09 : count === 8 ? 0.03 : 0.05;
+      st.shiftCutT = shiftCutSeconds(count);
       st.pop = 1;
     } else if (speed < low * (brk > 0.15 ? 0.83 : 0.77)) {
       st.gear--;

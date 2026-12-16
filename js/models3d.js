@@ -63,6 +63,20 @@ function buildRoadSurface(ctx) {
   const aUv = new Float32Array(VN * nCols * 2);
   const aCol = new Float32Array(VN * nCols * 3);
   const aRub = new Float32Array(VN * nCols);
+  const pools = new Float32Array(VN * nCols);
+  ctx.flood = { value: 0 };
+  ctx.lightRoad = (index, side) => {
+    const radius = Math.ceil(32 * VN / G.L);
+    for (let j = -radius; j <= radius; j++) {
+      const row = (index + j + VN) % VN;
+      for (let c = 0; c < nCols; c++) {
+        const k = row * nCols + c;
+        const pool = (1 - (j / radius) ** 2) ** 2 * (1 - 0.32 * (trackCols[c] - side * 0.35) ** 2);
+        pools[k] = Math.max(pools[k], pool);
+      }
+    }
+  };
+  ctx.lightRoad(0, 0);
   const aIdx = new Uint32Array(VN * (nCols - 1) * 6);
   const leftEdge1 = [], leftEdge2 = [], rightEdge1 = [], rightEdge2 = [];
   const edgeW = Math.max(0.32, G.hw * 0.055);
@@ -111,6 +125,7 @@ function buildRoadSurface(ctx) {
   const dirtAttr = new THREE.BufferAttribute(deposits, 2);
   asphaltGeo.setAttribute('aContamination', dirtAttr);
   asphaltGeo.setAttribute('aRubber', rubAttr);
+  asphaltGeo.setAttribute('aPool', new THREE.BufferAttribute(pools, 1));
   asphaltGeo.setAttribute('aMarbles', looseAttr);
   // Sample the live wheel-contact grid at road vertices. Limit uploads and
   // reuse the existing road draw, including when seeking backwards.
@@ -148,7 +163,8 @@ function buildRoadSurface(ctx) {
     vertexColors: true, roughness: 0.80, metalness: 0.04,
     depthWrite: T.id === 'suzuka',
     polygonOffset: true, polygonOffsetFactor: -0.6, polygonOffsetUnits: -1.2,
-  }), scale);
+  }), scale, ctx.flood);
+  ctx.trackMat = trackMat;
   const trackMesh = new THREE.Mesh(asphaltGeo, trackMat);
   trackMesh.receiveShadow = true;
   trackMesh.castShadow = T.id === 'suzuka';
@@ -469,6 +485,7 @@ function buildPitLane(ctx) {
       depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -0.3, polygonOffsetUnits: -0.6,
     }), scale));
+    ctx.pitMat = pitMesh.material;
     pitMesh.receiveShadow = true;
     pitMesh.renderOrder = 9;
     pitMesh.userData.surfaceLayer = 'pitLane';
@@ -1442,17 +1459,31 @@ function buildTrackFlags(ctx, buildings) {
     const x = v.cx[i] + v.nx[i] * d, y = v.cy[i] + v.ny[i] * d;
     if (clearance.asphaltClearance(x, y) < 1 || overlapsBuildings(buildings, x, y, 0.6)) continue;
     const w = toWorld(x, y);
-    sites.push({ x: w.x, z: w.z, y: profile.surfaceYAt(v.s[i], side * G.hw), dx: -v.ny[i], dz: v.nx[i] });
+    ctx.lightRoad(i, side);
+    sites.push({ s: v.s[i], x: w.x, z: w.z, y: profile.surfaceYAt(v.s[i], side * G.hw), dx: -v.ny[i], dz: v.nx[i] });
   }
   if (!sites.length) return null;
   const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09 * scale, 0.12 * scale, 5 * scale, 5),
     new THREE.MeshBasicMaterial({ color: 0xc9cdd2 }), sites.length);
+  const panels = new THREE.InstancedMesh(new THREE.BoxGeometry(0.18 * scale, 0.78 * scale, 1.45 * scale),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), sites.length);
+  panels.name = 'Caution panels';
+  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(1.6 * scale, 0.38 * scale, 0.65 * scale), ctx.lampMat, sites.length);
+  const dark = new THREE.Color(0x161e27), amber = new THREE.Color(0xffc400);
   const pos = [], colors = [], indices = [], pole = new THREE.Object3D();
   const palette = [0xec342b, 0x1361bd, 0x121c31, 0x038672];
   for (const [k, site] of sites.entries()) {
     pole.position.set(site.x, site.y + 2.5 * scale, site.z);
     pole.updateMatrix();
     poles.setMatrixAt(k, pole.matrix);
+    pole.rotation.y = -Math.atan2(site.dz, site.dx);
+    pole.position.y = site.y + 2.75 * scale;
+    pole.updateMatrix();
+    panels.setMatrixAt(k, pole.matrix);
+    panels.setColorAt(k, dark);
+    pole.position.y = site.y + 5.25 * scale;
+    pole.updateMatrix();
+    lamps.setMatrixAt(k, pole.matrix);
     for (let j = 0; j < 8; j++) {
       const n = pos.length / 3;
       const col = new THREE.Color(j === 2 || j === 3 ? 0xfff8e9 : palette[k % palette.length]);
@@ -1472,10 +1503,22 @@ function buildTrackFlags(ctx, buildings) {
   cloth.name = 'Trackside flags';
   ctx.markOccluder(poles, true);
   ctx.markOccluder(cloth, true);
-  group.add(poles, cloth);
+  group.add(poles, cloth, panels, lamps);
   let yellow = false;
   const caution = new THREE.Color(0xffcf00);
-  return (time, neutralized) => {
+  return (time, neutralized, zones) => {
+    const flash = time * 3 % 1 < 0.56;
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i];
+      const on = flash && (neutralized || !!zones?.some(zone => {
+        const ds = (zone.s - site.s + 1.5 * G.L) % G.L - 0.5 * G.L;
+        return ds >= -(zone.lenHalf || 8) && ds <= Math.max(zone.r || 0, G.L / count);
+      }));
+      if (site.on === on) continue;
+      site.on = on;
+      panels.setColorAt(i, on ? amber : dark);
+      panels.instanceColor.needsUpdate = true;
+    }
     if (yellow !== neutralized) {
       yellow = neutralized;
       const attr = geo.getAttribute('color');
@@ -1594,6 +1637,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
   const gHeight = Math.max(0.85, 6.2 * scale), gSpan = hw * 2.45;
   const gBar = setShadow(new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.14, 1.2 * scale), Math.max(0.16, 1.15 * scale), gSpan), makeStdMat(0x181c24, 0.45, 0.3)));
   gBar.position.set(0, gHeight, 0); gantryGroup.add(gBar);
+  addBox(gantryGroup, 1.35 * scale, 0.14 * scale, gSpan * 0.88, ctx.lampMat, 0, gHeight - Math.max(0.08, 0.575 * scale), 0);
   const gTrim = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.16, 1.3 * scale), Math.max(0.04, 0.25 * scale), gSpan * 1.01), makeStdMat(0xe3261b, 0.42, 0.18));
   gTrim.position.set(0, gHeight + Math.max(0.09, 0.62 * scale), 0); gantryGroup.add(gTrim);
   const postW = Math.max(0.08, 0.65 * scale), gSteelMat = makeStdMat(0x28313e, 0.38, 0.62);
@@ -1627,6 +1671,7 @@ function buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands) {
     addBox(garGroup, gLen, gH, gDep, makeStdMat(0x3a4350, 0.65, 0.18), 0, gH * 0.5, 0);
     addBox(garGroup, gLen * 1.03, gH * 0.14, gDep * 1.15, makeStdMat(0xe8ecf0, 0.52, 0.12), 0, gH * 1.02, -G.pit.side * gDep * 0.08);
     const bayMat = new THREE.MeshStandardMaterial({ color: 0xffe4a8, emissive: 0xffc864, emissiveIntensity: 1.65, roughness: 0.35 });
+    ctx.bayMat = bayMat;
     const bayFaceZ = -G.pit.side * (gDep * 0.5 + 0.015);
     const baySlotW = gar.aligned
       ? Math.min(gLen / 10, Math.abs(((G.pit.stalls[1] ?? 0) - (G.pit.stalls[0] ?? 0)) * scale) || gLen / 10)
@@ -1754,6 +1799,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
   buildTrackVergesAndGrass(ctx, surfaceFlags, osmExcludePolys, osmBuildingsBox);
   const barrierRuns = buildSafetyBarriers(ctx, osmBarrierGeos);
   buildCameraPosts(ctx);
+  ctx.lampMat = new THREE.MeshStandardMaterial({ color: 0xc4ccd4, emissive: 0xc4e2ff, emissiveIntensity: 0 });
   const updateFlags = buildTrackFlags(ctx, osmBuildingsBox);
   const { setStartLights, fasciaInst } = buildTrackFurniture(ctx, osmBuildingsBox, hasOsmGrandstands);
   buildTrees(ctx, treeList, osmBuildingsBox, osmExcludePolys);
@@ -1879,6 +1925,12 @@ export function buildTrackScene(G, T, toWorld, scale) {
     setStartLights,
     setPitTeams,
     updatePitCrew,
+    roadMaterials: [ctx.trackMat, ctx.pitMat].filter(Boolean),
+    setFloodlights(power) {
+      ctx.flood.value = power;
+      ctx.lampMat.emissiveIntensity = 6 * power;
+      if (ctx.bayMat) ctx.bayMat.emissiveIntensity = 0.38 + power * 2.4;
+    },
     updateRoad: ctx.updateRoad,
     updateCrowd(R, dt) {
       const action = ctx.crowdAction;
@@ -1902,12 +1954,12 @@ export function buildTrackScene(G, T, toWorld, scale) {
       grassUniforms.dispose();
     },
     grassUniforms,
-    update(timeSec, camInfo = null, surfaceDeform = undefined, neutralized = false) {
+    update(timeSec, camInfo = null, surfaceDeform = undefined, neutralized = false, zones = null) {
       updateGrassSharedUniforms(grassUniforms, timeSec, camInfo, scale, surfaceDeform);
       if (waterMat) waterMat.uniforms.uTime.value = timeSec;
       if (updateYachts) updateYachts(timeSec);
       crowdTime.value = timeSec;
-      if (updateFlags) updateFlags(timeSec, neutralized);
+      if (updateFlags) updateFlags(timeSec, neutralized, zones);
     },
   };
 }

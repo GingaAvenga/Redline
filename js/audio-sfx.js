@@ -106,7 +106,7 @@ export function createEventSfx(getState) {
 
       const startAt = now + ac.delaySec;
       const panner = ctx.createPanner();
-      panner.panningModel = 'HRTF';
+      panner.panningModel = 'equalpower';
       panner.distanceModel = 'inverse';
       panner.rolloffFactor = 0;
       setPannerPos(panner, ac.carX, ac.carY, ac.carZ, now);
@@ -215,7 +215,7 @@ export function createEventSfx(getState) {
         scrapeFlt.Q.value = isSoftBarrier ? 0.9 : 2.1;
         const scrapeEnv = ctx.createGain();
         scrapeEnv.gain.setValueAtTime(0.0001, startAt);
-        scrapeEnv.gain.exponentialRampToValueAtTime(peak * (isSoftBarrier ? 0.38 : 0.62), startAt + 0.006);
+        scrapeEnv.gain.exponentialRampToValueAtTime(peak * (isSoftBarrier ? 0.38 : 0.68), startAt + 0.003);
         scrapeEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur * 1.15);
         scrapeSrc.connect(scrapeFlt);
         scrapeFlt.connect(scrapeEnv);
@@ -318,7 +318,7 @@ export function createEventSfx(getState) {
         subOsc.frequency.exponentialRampToValueAtTime((isSoftBarrier ? 26 : 32) * pitchVar, startAt + 0.21 * decayVar);
         const subEnv = ctx.createGain();
         subEnv.gain.setValueAtTime(0.0001, startAt);
-        subEnv.gain.exponentialRampToValueAtTime(peak * 0.92, startAt + 0.008);
+        subEnv.gain.exponentialRampToValueAtTime(peak * 0.92, startAt + 0.005);
         subEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.23 * decayVar);
         subOsc.connect(subEnv);
         subEnv.connect(occLpf);
@@ -335,14 +335,13 @@ export function createEventSfx(getState) {
         crunchFlt.Q.value = isSoftBarrier ? 0.9 : 1.5;
         const crunchEnv = ctx.createGain();
         crunchEnv.gain.setValueAtTime(0.0001, startAt);
-        crunchEnv.gain.exponentialRampToValueAtTime(peak * (isSoftBarrier ? 0.72 : 0.82), startAt + 0.012);
+        crunchEnv.gain.exponentialRampToValueAtTime(peak * (isSoftBarrier ? 0.72 : 0.82), startAt + 0.006);
         crunchEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
 
         crunchSrc.connect(crunchFlt);
         if (ctx.createWaveShaper) {
           const shaper = ctx.createWaveShaper();
           shaper.curve = crunchCurve;
-          shaper.oversample = '2x';
           crunchFlt.connect(shaper);
           shaper.connect(crunchEnv);
           cleanupNodes.push(shaper);

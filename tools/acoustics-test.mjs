@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { audioBudget } from './audio-budget.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
@@ -543,3 +544,6 @@ for (const tier of TIERS) {
 }
 
 console.log(`acoustics-test: PASS (18 tracks built in ${buildMs.toFixed(1)} ms, all invariants verified)`);
+
+await audioBudget(true);
+await audioBudget(false);

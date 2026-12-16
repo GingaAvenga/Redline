@@ -2,6 +2,7 @@
 // Measures car draws/build, track build/draws/tris, FX draws/churn, render/HUD frame time, sim ms/step, and acoustics.
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { audioBudget } from './audio-budget.mjs';
 import { cpus } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { TIER } from '../js/data.js';
@@ -493,7 +494,7 @@ function createThreeBenchMock() {
   }
   class PMREMGenerator {
     compileEquirectangularShader() {}
-    fromScene() { return { texture: new Texture(), dispose() {} }; }
+    fromScene() { counts.bakes = (counts.bakes || 0) + 1; return { texture: new Texture(), dispose() {} }; }
     dispose() {}
   }
   const ShapeUtils = {
@@ -513,7 +514,7 @@ function createThreeBenchMock() {
       Shape, CatmullRomCurve3, Texture, CanvasTexture, DataTexture,
       MeshStandardMaterial, MeshPhysicalMaterial, MeshBasicMaterial, ShaderMaterial, SpriteMaterial, LineBasicMaterial,
       Object3D, Group, Scene, Mesh, InstancedMesh, Sprite, Line,
-      OrthographicCamera, PerspectiveCamera, Fog, HemisphereLight, DirectionalLight, PointLight: DirectionalLight,
+      OrthographicCamera, PerspectiveCamera, Fog, HemisphereLight, DirectionalLight, PointLight: DirectionalLight, SpotLight: DirectionalLight,
       WebGLRenderer, PMREMGenerator, ShapeUtils,
       RepeatWrapping: 1, ClampToEdgeWrapping: 2, SRGBColorSpace: 'srgb', DoubleSide: 2, BackSide: 1,
       RGBAFormat: 1023, LinearFilter: 1006, PCFShadowMap: 1, ACESFilmicToneMapping: 4,
@@ -823,6 +824,16 @@ if (want('render')) {
     assert.ok(Math.hypot(mic.camX - perch.x, mic.camY - perch.y, mic.camZ - site.height) < 1e-6);
     assert.ok(counts.camera.fov >= 1.5 && counts.camera.fov <= 32);
   }
+  const { R: hyper } = benchRace(TIER.hyper, 'monza');
+  const bakes = counts.bakes;
+  for (const progress of [0, 0.35, 0.62, 1, 0]) {
+    hyper.cars[0].p = hyper.laps * progress;
+    view.draw(hyper, 'hyper', [], .016);
+    const spot = counts.scene.children.find(o => o.distance > 0 && o.target);
+    if (progress === 1) assert.ok(spot?.intensity > 0 && counts.scene.environmentIntensity < .1);
+    if (!progress) assert.equal(counts.scene.environmentIntensity, .42);
+    assert.equal(counts.bakes, bakes);
+  }
   globalThis.window = prevWin;
 }
 
@@ -866,6 +877,8 @@ if (want('sim')) {
 
 // 6. Acoustics benchmark
 if (want('acoustics')) {
+  await audioBudget(true);
+  await audioBudget(false);
   console.log('\n=== 6. Acoustics ===');
   for (const id of ['monaco', 'lemans']) {
     const G = geo(TRACKS[id]);

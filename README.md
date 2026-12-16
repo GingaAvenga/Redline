@@ -29,12 +29,16 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 - **Physics and simulation:** Headless 2D rigid-body vehicle model with Pacejka lateral tires, oval banking, surface friction (`asphalt`, `pit`, `kerb`, `grass`, `gravel`), OBB car-car and car-wall impulse collisions, physical drivable pit lanes, spin/crash recovery, safety cars/cautions, and recovery trucks.
 - **Series systems:** DRS (Formula 2), Overtake Mode and active aero (Grand Prix), push-to-pass (Indy NXT/IndyCar), hybrid ERS (IndyCar/Hypercar), drafting and two-tire stops (stock cars), Balance of Performance success ballast (GT4/GT3), and fuel stints (LMP2/Hypercar).
 - **Real-world circuits:** 18 circuits (2 kart, 8 road, 2 street, 6 banked ovals) scaled in real meters with surrounding environment geometry imported from OpenStreetMap.
-- **Rendering and camera:** Three.js 3D isometric diorama (`models3d.js`, `track3d-math.js`, `render.js`) with regional daylight themes, procedural sky-dome IBL and PBR textures, animated water, extruded OSM buildings/grandstands/forests, smooth follow/overview camera, a TV camera that cuts to the most exciting battle or incident on track, interactive minimap, crash effects, and `prefers-reduced-motion` support.
+- **Rendering and camera:** Three.js 3D isometric diorama (`models3d.js`, `track3d-math.js`, `render.js`) with regional skies that change from daylight to floodlit night, procedural sky-dome IBL and PBR textures, animated water, extruded OSM buildings/grandstands/forests, smooth follow/overview camera, a TV camera that cuts to the most exciting battle or incident on track, interactive minimap, crash effects, and `prefers-reduced-motion` support.
 - **Race control:** Conserve/Normal/Push modes, manual or automated pit wall policy (wear threshold, safety-car pits, late push, wear conservation, auto-start), `1×`/`2×`/`5×`/`10×` speed with auto-slow on close battles, incidents, pit windows, and the final lap, live input telemetry, and keyboard shortcuts (`1`–`3` mode, `[` `]` speed, `B` box, `F` follow, `T` TV camera, `Space` start/next).
 - **Goals and race story:** a next-goals strip (upgrade to save for, promotion progress, championship fight), a championship rival tagged in every race, a post-race story (grid to finish, laps led, fastest lap, clean race, rival result) and a fastest-lap bonus (cash, fame and a championship point for a top-10 finisher).
 - **Progression:** Per-series Car, Driver, and Team Operations skill trees; real-world-scale budgets ($40K Kart Club to $140M Grand Prix, 1.6× cost growth per level); position, lap, and sector payouts; persistent 10-car seasons with championship bonuses; 10-race sponsor contracts (lap, podium, or clean-race bonuses); browser `localStorage` saves (`redline-v3`); and offline progression at half rate for up to 8 hours. Promotion requires both enough feeder-series fame and a completed feeder garage.
 
 ### Reading a race
+
+The leader’s progress sets the time of day. As daylight fades, the circuit lights come on. Closed cars and service vehicles light the road ahead. Yellow panels flash near local hazards or around the circuit during a safety car or virtual safety car period. Brake discs heat up under braking and cool with airflow.
+
+The four most audible race cars get full engine voices. The mix follows the camera microphone and accounts for barriers. Gear changes trigger cuts on the audio clock, even when the display misses the short cut.
 
 The timing panel follows your car even when TV cuts away. The arrows show places gained or lost since the grid. The driving mode reflects pit-wall overrides. After each lap the panel compares your time with your previous best in this series at this track. With sound enabled, two rising notes mark an improvement. During a stop, the panel shows service time and any wait for a safe release.
 
@@ -110,7 +114,8 @@ Race earnings include sector payments already credited during the race, the fini
 | `node tools/force-physics-test.mjs` | Integration tests for force physics, drivable pit lane, and track completion |
 | `npm run pacing:test` | Lap time, sector event, and `isExciting` auto-slow checks (`tools/pacing-test.mjs`) |
 | `npm run geo:test` | Real-meter track widths, spline smoothing, and car scale checks (`tools/geometry-scale-test.mjs`) |
-| `npm run render:test` | Headless mock-canvas checks for environment themes and track rendering (`tools/render-env-test.mjs`) |
+| `npm run render:test` | Environment, track materials, headlight beams and caution panels across 18 circuits |
+| `npm run acoustics:test` | Spatial audio, WAV loading, connected nodes, automation rates and shift cuts. The mock graph cannot measure hardware underruns. |
 | `npm run osm:test` | OSM way filtering, loop stitching, and environment pruning tests (`tools/osm-test.mjs`) |
 | `npm test` | Regression suite including 45 seeded races across up to eight workers and a deterministic fingerprint |
 | `npm run battles` | [Session 0 race baseline](tools/session0-races.jsonl) for GP at half garage progression, seeds 9–11 on Monza, Spa, Monaco and Silverstone. Add `-- monza` to filter. Each pass requires a full car length on both sides of a swap. Repasses count within 20 seconds. `later` and `closeSec` start after the first lap of either car, with close battles under three car lengths. `onTV` counts both cars in the director's focus group at the swap and `setup` requires four continuous seconds of prior coverage. Plans count once per distinct plan observed at 100 ms intervals. |

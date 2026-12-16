@@ -1261,6 +1261,14 @@ export function addCyl(group, rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0, 
   m.position.set(x, y, z);
   if (rx || ry || rz) m.rotation.set(rx, ry, rz);
   group.add(m);
+  if (mat === _shared?.mats.exhaust) {
+    // Cylinder +Y points out of the rotated tailpipe. Keep the inset with its damage slot.
+    const inner = makeStdMat(0x190e0c, 0.5, 0.2, { emissive: 0xff3708, emissiveIntensity: 0 });
+    inner.userData.hotTip = true;
+    const depth = h * 0.51;
+    addCyl(group, rt * 0.78, rt * 0.78, h * 0.03, seg, inner,
+      x - Math.cos(ry) * depth, y, z + Math.sin(ry) * depth, rx, ry, rz).castShadow = false;
+  }
   return m;
 }
 
@@ -1406,7 +1414,9 @@ function buildWheelAssembly(opts) {
   mergeGroupInPlace([lipMesh, hubMesh, ...spinGroup.children.filter(c => c.material === mats.rim && c !== lipMesh && c !== hubMesh)]);
 
   // 5. Stationary brake rotor + caliper + open-wheel brake duct (attached to uprightGroup, NOT spinGroup)
-  const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, mats.rotor, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);
+  const disc = makeStdMat(0x8e98a6, 0.38, 0.85, { emissive: 0xff1904, emissiveIntensity: 0 });
+  uprightGroup.userData.disc = disc;
+  const rotor = addCyl(uprightGroup, r * 0.43, r * 0.43, w * 0.12, 16, disc, 0, 0, -sideSign * (hw * 0.12), Math.PI / 2, 0, 0);
   rotor.castShadow = false;
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(r * 0.24, r * 0.34, w * 0.22), mats.caliper);
   caliper.position.set(isFront ? -r * 0.34 : r * 0.34, r * 0.08, -sideSign * (hw * 0.14));
@@ -1467,7 +1477,7 @@ export function addBrakeLights(group, xRear, y, zOff, L) {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xff2222,
     emissive: 0xff1100,
-    emissiveIntensity: 3.4,
+    emissiveIntensity: 5.0,
     roughness: 0.2,
   });
   const glowMat = new THREE.MeshBasicMaterial({
@@ -1476,7 +1486,7 @@ export function addBrakeLights(group, xRear, y, zOff, L) {
     opacity: 0.42,
     depthWrite: false,
   });
-  const s = Math.max(0.025, L * 0.052);
+  const s = L * 0.041;
   for (const sgn of [-1, 1]) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(s * 0.65, s * 0.72, s * 1.6), mat);
     m.position.set(xRear, y, sgn * zOff);

@@ -534,7 +534,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
     poleGeo.translate(0, towH * 0.5, 0);
     const poleInst = setShadow(new THREE.InstancedMesh(poleGeo, makeStdMat(0x525a63, 0.55, 0.5), towers.length), true, true);
     const headGeo = new THREE.BoxGeometry(Math.max(0.08, 0.30 * scale), Math.max(0.07, 0.38 * scale), Math.max(0.18, (isKartT ? 0.95 : 1.35) * scale));
-    const headInst = new THREE.InstancedMesh(headGeo, makeStdMat(0xf5f7fa, 0.3, 0.2, { emissive: 0xfff3d6, emissiveIntensity: 0.45 }), towers.length);
+    const headInst = new THREE.InstancedMesh(headGeo, ctx.lampMat, towers.length);
     for (let i = 0; i < towers.length; i++) {
       const t = towers[i];
       dummy.position.set(t.x, t.y, t.z); dummy.rotation.set(0, t.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();

@@ -91,6 +91,10 @@ export function registerHyperParts() {
     // Smoked glass-lensed full-width rear LED light bar
     addTaillightCluster(g, -L * 0.460, L * 0.098, 0, L * 0.018, L * 0.016, W * 0.78, 0, 0, 0, { intensity: 2.2 });
 
+    const rain = addBox(g, L * 0.014, L * 0.021, W * 0.035,
+      makeStdMat(0x891008, 0.25, 0.1, { emissive: 0xff1100 }), -L * 0.49, L * 0.069, 0);
+    rain.userData.rainLight = true;
+
     // Nose number decal
     const noseNumGeo = new THREE.PlaneGeometry(L * 0.072, L * 0.072);
     noseNumGeo.rotateX(-Math.PI / 2);

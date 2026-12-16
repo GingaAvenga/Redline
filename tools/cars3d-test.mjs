@@ -213,6 +213,7 @@ function loadCarModules() {
 }
 
 const {
+  createVehicleLights,
   OPEN_WHEEL_SLOTS,
   CLOSED_AERO_SLOTS,
   OVAL_SLOTS,
@@ -769,3 +770,25 @@ for (const kind of ['proto', 'hyper']) {
 }
 
 console.log('cars3d-test: all assertions passed');
+
+for (const kind of ['gp', 'formula', 'indy', 'gt', 'proto', 'hyper', 'stock', 'truck', 'kart']) {
+  const rig = buildCarMesh(kind, 5, '#abcdef', '#ff0000');
+  const light = createVehicleLights(rig);
+  const car = { v: 65, in: { brk: 1, thr: 0 }, drivetrain: { shiftCount: 0, lastShiftDir: 1 } };
+  const discs = rig.wheels.map(w => w.userData.disc);
+  let tip;
+  rig.group.traverse(o => { if (o.material?.userData?.hotTip) tip = o.material; });
+  assert.ok(tip, kind);
+  light(car, 0, 0);
+  light(car, 0.9, 0);
+  const peak = discs[0].emissiveIntensity;
+  assert.ok(peak > discs[3].emissiveIntensity && peak > 0);
+  car.in = { brk: 0, thr: 1 };
+  car.drivetrain.shiftCount++;
+  light(car, 1.2, 1);
+  assert.ok(tip.emissiveIntensity > 8 && discs[0].emissiveIntensity < peak);
+  light(car, 1.4, 1);
+  assert.ok(tip.emissiveIntensity > 0 && tip.emissiveIntensity < 3);
+  light(car, 0, 0);
+  assert.equal(tip.emissiveIntensity + discs[0].emissiveIntensity, 0);
+}

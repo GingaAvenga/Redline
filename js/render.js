@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { tracksideShot, holdingPost } from './trackside.js';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
-import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, computeRigidTumbleBlend } from './cars3d.js';
+import { createHeadlights } from './shaders3d.js';
+import { createVehicleLights, buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, computeRigidTumbleBlend } from './cars3d.js';
 import { buildTrackScene } from './models3d.js';
 import {
   computeShadowFrustum,
@@ -141,13 +142,16 @@ function createSkyMaterial(sunDir, palette) {
           vec2 uv = d.xz / (h + 0.18) * 1.15;
           float n = vnoise(uv) * 0.55 + vnoise(uv * 2.3 + 7.1) * 0.30 + vnoise(uv * 4.8 + 13.7) * 0.15;
           float cloud = smoothstep(0.56, 0.80, n) * smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.65, 0.98, h));
-          col = mix(col, mix(uSunCol, vec3(1.0), 0.45), cloud * 0.38);
+          col = mix(col, mix(uSunCol, uMidSky, 0.24), cloud * 0.38);
         }
 
         float sunAmt = max(dot(d, uSunDir), 0.0);
         col += uSunCol * pow(sunAmt, 12.0) * 0.42;
         col += uSunCol * pow(sunAmt, 220.0) * 2.4;
+        col += uSunCol * smoothstep(0.9997, 0.9999, sunAmt) * 6.0;
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -177,7 +181,8 @@ export function makeView(cv) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  const sunDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
+  const dayDir = new THREE.Vector3(SUN.dx, 0.82, SUN.dy).normalize();
+  const sunDir = dayDir.clone();
   const defaultSkyPal = SKY_PALETTES.lush;
   scene.background = new THREE.Color(defaultSkyPal.horizon);
   const horizonFog = new THREE.Fog(defaultSkyPal.horizon, 260, 1150);
@@ -187,7 +192,7 @@ export function makeView(cv) {
   const getEnvRT = key => {
     let rt = envCache.get(key);
     if (!rt) {
-      rt = createSkyEnvMap(renderer, sunDir, SKY_PALETTES[key] || defaultSkyPal);
+      rt = createSkyEnvMap(renderer, dayDir, SKY_PALETTES[key] || defaultSkyPal);
       envCache.set(key, rt);
     }
     return rt;
@@ -219,6 +224,45 @@ export function makeView(cv) {
   const rim = new THREE.DirectionalLight(0xaad0ff, 0.24);
   rim.position.set(-70, 38, -60);
   scene.add(rim);
+
+  const beams = createHeadlights();
+  const spot = new THREE.SpotLight(0xe6f4ff, 0, 1, 0.31, 0.68, 2);
+  scene.add(spot, spot.target);
+  let night = 0;
+  const skyKeys = [
+    [0x265792, 0xf09c65, 0xffb260, 0x865835, 0xffa343, 0xffac61, 0x9dafea],
+    [0x171439, 0x614387, 0xda6473, 0x362642, 0xef5230, 0xff7648, 0x9c91ed],
+    [0x03061a, 0x101d42, 0x273757, 0x10172a, 0x000000, 0xadcfff, 0x809cdf],
+  ].map(row => row.map(c => new THREE.Color(c)));
+  const colors = ['uZenith', 'uMidSky', 'uHorizon', 'uGround', 'uSunCol'].map(k => skyMat.uniforms[k].value);
+  colors.push(sun.color, hemi.color);
+  let dayColors = colors.map(c => c.clone()), daySun = 3.5;
+  function updateLighting(R) {
+    let leader = 0;
+    if (R?.laps) for (const c of R.cars) leader = Math.max(leader, (c.p || 0) / R.laps);
+    const phase = Math.min(3, Math.max(0, (leader - 0.09) * 3.75));
+    const stage = Math.min(2, Math.floor(phase));
+    const f = phase - stage, t = f * f * (3 - 2 * f);
+    const a = stage ? skyKeys[stage - 1] : dayColors;
+    for (let i = 0; i < colors.length; i++) colors[i].set(a[i]).lerp(skyKeys[stage][i], t);
+    night = stage === 0 ? 0 : stage === 1 ? 0.68 * t : 0.68 + 0.32 * t;
+    const az = Math.atan2(SUN.dy, SUN.dx) + phase * 0.49;
+    const elevation = stage === 0 ? 0.82 - t * 0.52 : stage === 1 ? 0.30 - t * 0.22 : 0.08 + t * 0.65;
+    sunDir.set(Math.cos(az), elevation, Math.sin(az)).normalize();
+    skyMat.uniforms.uSunDir.value.set(Math.cos(az), stage === 2 ? 0.08 - t * 0.48 : elevation, Math.sin(az)).normalize();
+    sun.intensity = stage === 0 ? daySun + (2.85 - daySun) * t : stage === 1 ? 2.85 - 2.1 * t : 0.75 - 0.35 * t;
+    hemi.intensity = 0.36 + night * 0.30;
+    rim.intensity = 0.24 + night * 0.66;
+    scene.environmentIntensity = 0.42 - night * 0.34;
+    renderer.toneMappingExposure = 1.04 + night * 0.12;
+    scene.background.set(colors[2]);
+    horizonFog.color.set(colors[2]);
+    horizonFog.near = scale * (220 - night * 168);
+    horizonFog.far = scale * (1700 - night * 1050);
+    trackObj?.setFloodlights(night);
+    beams.reset(scale, night);
+    spot.intensity = 0;
+  }
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.02, 2200);
@@ -400,6 +444,7 @@ export function makeView(cv) {
     toWorld,
     carWorldPose,
     getCarMeshes: () => carMeshes,
+    beams,
     getSunDir: () => sunDir,
     getCameraFocus: () => ({
       x: cx0 + cam.panX / Math.max(1e-6, scale),
@@ -721,11 +766,14 @@ export function makeView(cv) {
     sun.color.setHex(isMed ? 0xffe4b5 : 0xffefd2);
     sun.intensity = isMed ? 3.6 : 3.4;
     hemi.color.setHex(isMed ? 0x90c8ff : 0xa4d4ff);
+    dayColors = colors.map(c => c.clone());
+    daySun = sun.intensity;
     shadowExtent = 0;
     lastShExtent = 0; lastShNear = 0; lastShFar = 0;
     lastCamHalfW = 0; lastCamHalfH = 0;
 
     trackObj = buildTrackScene(G, T, (x, y) => ({ x: (x - cx0) * scale, y: 0, z: (y - cy0) * scale }), scale);
+    for (const mat of trackObj.roadMaterials) beams.receive(mat);
     trackGroup = trackObj.group || trackObj;
     scene.add(trackGroup);
     layout();
@@ -1253,7 +1301,16 @@ export function makeView(cv) {
           mesh.traverse(o => { if (o.isMesh && !o.renderOrder && !o.material?.transparent) o.renderOrder = 15; });
           mesh.rotation.order = 'YXZ';
           scene.add(mesh);
+          beams.receive(built.mat1, true);
+          beams.receive(built.mat2, true);
+          built.slots?.diffuser?.traverse(o => {
+            if (!o.material?.userData?.shared) return;
+            o.material = o.material.clone();
+            o.material.userData.shared = false;
+            beams.receive(o.material, true);
+          });
           entry = {
+            lights: createVehicleLights(built),
             mesh,
             shadow: sh,
             shadowFadeMat: null,
@@ -1312,7 +1369,7 @@ export function makeView(cv) {
           const airFade = airH > 0.02 ? Math.max(0.35, 1 - airH * 0.22) : 1;
           const shScale = entry.shadowBaseScale * (airH > 0.02 ? Math.max(0.65, 1 - airH * 0.12) : 1);
           // Anchor ground contact shadow flat on the road plane so chassis roll/dive reads clearly against it
-          entry.shadow.position.set(w.x + SUN.dx * airLift * 0.65, w.y + 0.001, w.z + SUN.dy * airLift * 0.65);
+          entry.shadow.position.set(w.x - sunDir.x * airLift * 0.65, w.y + 0.001, w.z - sunDir.z * airLift * 0.65);
           entry.shadow.renderOrder = 17;
           entry.shadow.rotation.set(bankRoll, -ang, bridgePitch);
           entry.shadow.scale.set(shScale, 1, shScale * (entry.shadowWidthRatio || 1));
@@ -1373,6 +1430,17 @@ export function makeView(cv) {
 
         if (entry.brakeLights) {
           entry.brakeLights.visible = !!(c.braking && c.pitT <= 0 && !c.out);
+        }
+        entry.lights(c, R.t, night);
+        if (night && !entry.open && !c.ghost && !useDotAssist && tumble < 0.5) {
+          beams.add(w, ang, carL * 0.46);
+          if (c.id === cam.targetId) {
+            const dx = Math.cos(ang), dz = Math.sin(ang), nose = carL * 0.49;
+            spot.position.set(w.x + dx * nose, w.y + 0.72 * scale, w.z + dz * nose);
+            spot.target.position.set(w.x + dx * 24 * scale, w.y + bridgePitch * 24 * scale, w.z + dz * 24 * scale);
+            spot.distance = 54 * scale;
+            spot.intensity = 108 * scale * scale * night;
+          }
         }
         if (entry.boostMesh) {
           const showBoost = !!(c.boost && c.pitT <= 0 && !c.out);
@@ -1638,9 +1706,10 @@ export function makeView(cv) {
         scMesh.position.set(sw.x, sw.y + 0.007 + scAirLift, sw.z);
         scMesh.rotation.set(scBankRoll - scPhysRoll * scTumble, -_sqOut.a, scBridgePitch + scPhysPitch * scTumble);
         scMesh.visible = !useDotAssist;
+        if (scMesh.visible) beams.add(sw, _sqOut.a, carL * 0.47);
         if (scShadow) {
           scShadow.visible = !useDotAssist;
-          scShadow.position.set(sw.x + SUN.dx * scAirLift * 0.65, sw.y + 0.004, sw.z + SUN.dy * scAirLift * 0.65);
+          scShadow.position.set(sw.x - sunDir.x * scAirLift * 0.65, sw.y + 0.004, sw.z - sunDir.z * scAirLift * 0.65);
           scShadow.renderOrder = 17;
           scShadow.rotation.set(scBankRoll, -_sqOut.a, scBridgePitch);
         }
@@ -1740,6 +1809,7 @@ export function makeView(cv) {
           tm.mesh.position.set(tw.x, tw.y + 0.008, tw.z);
           tm.mesh.rotation.set(trRoll, -tq.a, trPitch);
           tm.mesh.visible = !useDotAssist;
+          if (tm.mesh.visible) beams.add(tw, tq.a, carL * 0.68);
           if (tm.updateTruck) tm.updateTruck(tr, fxT);
           if (tm.beacon && tm.beacon.material) tm.beacon.material.emissiveIntensity = (Math.floor(fxT * (tr.counterFlow ? 14 : 10)) % 2) ? 3.5 : 0.4;
 
@@ -1788,6 +1858,7 @@ export function makeView(cv) {
 
   function draw(R, kind, floaters, dt = 0.016, playbackRate = 1) {
     fxT += dt;
+    updateLighting(R);
     if (R?.L) lastCarL = R.L;
     fxSys.tickShakeFlash(dt, calm);
 
@@ -1831,9 +1902,9 @@ export function makeView(cv) {
     if (!onboard) syncVehicles(R, kind, carL, useDotAssist, dt);
     if (trackObj && trackObj.update) {
       _trackUpd.mode = camMode; _trackUpd.targetX = targetX; _trackUpd.targetZ = targetZ; _trackUpd.halfH = halfH;
-      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null, !!(R?.sc || R?.vsc));
+      trackObj.update(fxT, _trackUpd, R ? R.surfaceDeform : null, !!(R?.sc || R?.vsc), R?.localYellows);
     }
-    fxSys.update(R, dt);
+    fxSys.update(R, dt, sun, night);
 
     if (trackObj && trackObj.setOccluderView) {
       if (camMode === 'trackside' && tgt) {

@@ -3,9 +3,14 @@ import { clamp } from './data.js';
 
 export { clamp };
 
+const targets = new WeakMap();
 export function safeSet(param, value, now, tau = 0.03) {
   if (!param || !Number.isFinite(value)) return;
   const v = clamp(value, -1e6, 1e6);
+  const prev = targets.get(param);
+  if (v === prev || (tau > 0 && v !== 0 && Math.abs(v - prev) < Math.max(0.00001, Math.abs(v) * 0.0001))) return;
+  targets.set(param, v);
+  param.cancelScheduledValues?.(now);
   if (tau <= 0) param.setValueAtTime(v, now);
   else param.setTargetAtTime(v, now, tau);
 }
@@ -32,6 +37,9 @@ class CombustionProcessor extends AudioWorkletProcessor {
 
   constructor() {
     super();
+    this.stopped = false;
+    this.port.onmessage = () => { this.stopped = true; };
+    this.offsets = new Float64Array(12);
     this.phase = Math.random();
     this.turboPhase = 0;
     this.ersPhase = 0;
@@ -53,6 +61,7 @@ class CombustionProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs, parameters) {
+    if (this.stopped) return false;
     const out = outputs[0][0];
     if (!out) return true;
     const rpm = parameters.rpm[0];
@@ -83,6 +92,10 @@ class CombustionProcessor extends AudioWorkletProcessor {
     const sr = sampleRate;
     const bpQ = 0.92;
     const invCyl = 1 / cyl;
+    const bpCoeff = 2 * Math.sin(Math.PI * Math.min(0.42, (exhHz * 1.6) / sr));
+    for (let c = 0; c < cyl; c++) {
+      this.offsets[c] = c * invCyl + lope * ((c % 2 === 0 ? 0.038 : -0.024) + (c % 3 === 0 ? 0.015 : 0));
+    }
 
     for (let i = 0; i < out.length; i++) {
       this.sRpm += 0.004 * (rpm - this.sRpm);
@@ -95,7 +108,7 @@ class CombustionProcessor extends AudioWorkletProcessor {
       const tInc = (1100 + sRpm * 0.22) / sr;
       const eInc = (650 + sRpm * 0.16) / sr;
       const fCutoff = Math.min(0.45, (exhHz * (1 + sLoad * 1.4 + (sRpm / 12000))) / sr);
-      const bpCoeff = 2 * Math.sin(Math.PI * Math.min(0.42, (exhHz * 1.6) / sr));
+
 
       this.phase += dPhase;
       if (this.phase >= 1) this.phase -= 1;
@@ -103,8 +116,7 @@ class CombustionProcessor extends AudioWorkletProcessor {
       // Sum firing-order cylinder combustion impulses
       let sum = 0;
       for (let c = 0; c < cyl; c++) {
-        const lopeOff = lope * ((c % 2 === 0 ? 0.038 : -0.024) + (c % 3 === 0 ? 0.015 : 0));
-        let p = this.phase + c * invCyl + lopeOff;
+        let p = this.phase + this.offsets[c];
         p = p - Math.floor(p);
         // Sharp combustion pressure rise + exponential exhaust decay
         const pulse = p < 0.14
@@ -174,7 +186,7 @@ export function createNoiseBuffer(ctx, seconds = 2.0) {
 
 export function createVenueIR(ctx, kind) {
   const sr = ctx.sampleRate;
-  const dur = kind === 'concrete' ? 2.1 : kind === 'forest' ? 1.6 : 1.4;
+  const dur = kind === 'concrete' ? 1.05 : kind === 'forest' ? 0.8 : 0.65;
   const len = Math.floor(sr * dur);
   const buf = ctx.createBuffer(2, len, sr);
   let seed = kind === 'concrete' ? 11111 : kind === 'forest' ? 22222 : 33333;
@@ -195,7 +207,7 @@ export function createVenueIR(ctx, kind) {
       const t = i / sr;
       if (t < preDelay) { d[i] = 0; continue; }
       const tr = t - preDelay;
-      let env = Math.exp(-tr * decay) * Math.min(1, tr / 0.005);
+      let env = Math.exp(-tr * decay) * Math.min(1, tr / 0.005, (dur - t) / 0.12);
       // Staggered stereo early slap echoes for concrete canyons & stadium bowls
       if (kind === 'concrete') {
         if (Math.abs(t - slaps[0]) < 0.002 || Math.abs(t - slaps[1]) < 0.002 || Math.abs(t - slaps[2]) < 0.0025) {
@@ -254,9 +266,9 @@ export function setPannerPos(panner, x, y, z, now) {
   if (!panner) return;
   // Web Audio right-handed: X = track x, Y = altitude z, Z = track y
   if (panner.positionX) {
-    safeSet(panner.positionX, x, now, 0.04);
-    safeSet(panner.positionY, z, now, 0.04);
-    safeSet(panner.positionZ, y, now, 0.04);
+    safeSet(panner.positionX, x, now, 0.022);
+    safeSet(panner.positionY, z, now, 0.022);
+    safeSet(panner.positionZ, y, now, 0.022);
   } else {
     panner.setPosition(x, z, y);
   }

@@ -229,7 +229,7 @@ function createThreeMock() {
       this.instanceMatrix = { needsUpdate: false };
     }
     setMatrixAt() {}
-    setColorAt() {}
+    setColorAt(i, color) { this.instanceColor[i] = color; }
   }
   const ShapeUtils = {
     triangulateShape(contour) {
@@ -289,7 +289,7 @@ function loadTrackModules(THREE_MOCK) {
 }
 
 // Realistic Three.js r170 MeshStandardMaterial shader templates for compile-hook verification
-const STD_VERT_STUB = `
+const STD_VERT_STUB = `#define STANDARD
 #include <common>
 void main() {
   #include <begin_vertex>
@@ -307,6 +307,7 @@ void main() {
   #include <roughnessmap_fragment>
   #include <normal_fragment_begin>
   #include <normal_fragment_maps>
+  #include <lights_fragment_end>
 }
 `;
 
@@ -359,6 +360,16 @@ for (const id of TEST_IDS) {
   assert.ok(flags.length <= 1, 'cloth must stay batched');
   if (id === 'spa' || id === 'monza') assert.equal(flags.length, 1);
   if (flags.length) {
+    const panels = meshes.find(m => m.name === 'Caution panels');
+    const lit = () => Array.from({ length: panels.count }, (_, i) => panels.instanceColor[i].r > 0.9).filter(Boolean).length;
+    sceneObj.update(1, null, undefined, true);
+    assert.equal(lit(), panels.count);
+    sceneObj.update(1.2, null, undefined, true);
+    assert.equal(lit(), 0);
+    if (id === 'monza') {
+      sceneObj.update(1, null, undefined, false, [{ s: 0, r: 400 }]);
+      assert.ok(lit() > 0 && lit() < panels.count, 'local caution wraps at start/finish');
+    }
     const positions = flags[0].geometry.getAttribute('position').array;
     const colors = flags[0].geometry.getAttribute('color').array;
     sceneObj.update(1);
@@ -404,7 +415,7 @@ for (const id of TEST_IDS) {
     }
     if (m.userData.distantHills) hillMeshes.push(m);
     if (m.userData.transitionSkirt) skirtMeshes.push(m);
-    if (key === 'redline-asphalt-v2') asphaltMesh = m;
+    if (key === 'redline-asphalt-v3') asphaltMesh = m;
     if (key?.startsWith('redline-barrier-v1')) barrierMeshes.push(m);
     if (key === 'redline-kerb-v1') kerbMeshes.push(m);
     if (m.userData.catchFence) fenceMeshes.push(m);
@@ -523,6 +534,20 @@ for (const id of TEST_IDS) {
   // 3. Asphalt & runoff surface variation
   assert.ok(asphaltMesh, `${id}: expected enhanced asphalt mesh`);
   assert.equal(asphaltMesh.material.map.userData?.shared, true, `${id}: asphalt map must be shared across track switches`);
+  const beams = shaders3d.createHeadlights();
+  beams.receive(asphaltMesh.material);
+  const road = compileMaterialHook(asphaltMesh.material, id);
+  assert.doesNotMatch(road.vertexShader, /}#define/);
+  assert.match(road.fragmentShader, /vBeam \* vec3/);
+  assert.ok(asphaltMesh.geometry.getAttribute('aPool').array.some(p => p > 0.8));
+  sceneObj.setFloodlights(0.7);
+  assert.equal(road.uniforms.uFlood.value, 0.7);
+  beams.reset(scale, 1);
+  for (let i = 0; i < 10; i++) beams.add({ x: 0, y: 0, z: 0 }, Math.PI / 2, 2 * scale);
+  assert.equal(road.uniforms.uBeamCount.value, 10);
+  assert.ok(Math.abs(road.uniforms.uBeams.value[37] / scale - 2) < 1e-5);
+  beams.reset(scale, 0);
+  assert.equal(road.uniforms.uBeamCount.value, 0);
   const aRub = asphaltMesh.geometry.getAttribute('aRubber');
   let maxRub = 0, minRub = 1;
   for (let i = 0; i < aRub.count; i++) {
