@@ -2,7 +2,7 @@
 import { lineAt, idx, pose, project, surfaceAt, pathCurvature, pitOffsetAt, surfaceDeformDMax } from './geometry.js';
 import { maxCornerSpeedTrig, stepVehicle } from './physics.js';
 import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, solveTowCableConstraint } from './collisions.js';
-import { getPartSpec, clamp, wrapA } from './data.js';
+import { getPartSpec, clamp, wrapA, MAX_SPILLS } from './data.js';
 import { getSurfaceProfile, isDeformableRoadSurface } from './tracks.js';
 
 export { clamp, wrapA };
@@ -204,6 +204,8 @@ function pitTrafficCap(R, c, sRel, tgtV) {
 
     // Fast-lane priority & deadlock tie-breaker for side-by-side or merging conflicts
     if (ds <= 0.15) {
+      // A car already inside the lane must clear the entrance for its queued follower.
+      if (c.pitState === 'lane' && o.pitState === 'entry' && ds < 0) continue;
       if (cInFast && !oInFast) continue; // fast lane always wins
       if (!cInFast && oInFast && ds > -R.L * 1.2) return 0; // merging car yields to alongside fast-lane car
       if (ds > -0.15 && (ds > 0 || (ds === 0 && o.id < c.id))) return 0; // furthest-forward proceeds
@@ -375,6 +377,8 @@ export function pitLane(R, c, h, rng, ev) {
           c.underfloorDragPen = 0;
           c.underfloorAeroPen = 0;
           c.debrisCutRisk = 0;
+          c.looseParts = false;
+          c.leakT = c.jolt = 0;
           c.dragPen = 0;
           c.massDelta = 0;
           if (c.slotDmg) {
@@ -386,6 +390,8 @@ export function pitLane(R, c, h, rng, ev) {
                 entry.detached = false;
                 entry.biasSign = 0;
                 entry.stage = 0;
+                entry.loose = false;
+                entry.fatigue = 0;
                 entry.dents = [];
                 entry.dentVer = 0;
               }
@@ -491,8 +497,10 @@ export function ensureSurfaceDeform(R, opts = null) {
     roadSurface,
     profile,
     data: new Uint8Array(width * height * 4),
+    recordScar: R.recordScar,
     ver: 0,
   };
+  R.surfaceDeform.words = new Uint32Array(R.surfaceDeform.data.buffer);
   return R.surfaceDeform;
 }
 
@@ -505,11 +513,12 @@ export function resetSurfaceDeform(R, force = false) {
   return true;
 }
 
-export function sampleSurfaceDeform(deform, s, d) {
-  if (!deform || !deform.data) return { depth: 0, berm: 0, tear: 0, wear: 0 };
+export function sampleSurfaceDeform(deform, s, d, out = {}) {
+  if (!deform?.data || !Number.isFinite(s) || !Number.isFinite(d) || Math.abs(d) > deform.dMax) {
+    out.depth = out.berm = out.tear = out.wear = 0;
+    return out;
+  }
   const { width, height, L, dMax, invL, inv2DMax, isLoop, data } = deform;
-  if (!Number.isFinite(s) || !Number.isFinite(d)) return { depth: 0, berm: 0, tear: 0, wear: 0 };
-  if (d < -dMax || d > dMax) return { depth: 0, berm: 0, tear: 0, wear: 0 };
   let fx, x0, x1, tx;
   if (isLoop) {
     const u = (((s % L) + L) % L) * invL;
@@ -539,12 +548,11 @@ export function sampleSurfaceDeform(deform, s, d) {
   const w10 = tx * (1 - ty) / 255;
   const w01 = (1 - tx) * ty / 255;
   const w11 = tx * ty / 255;
-  return {
-    depth: data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11,
-    berm: data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11,
-    tear: data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11,
-    wear: data[i00 + 3] * w00 + data[i10 + 3] * w10 + data[i01 + 3] * w01 + data[i11 + 3] * w11,
-  };
+  out.depth = data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11;
+  out.berm = data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11;
+  out.tear = data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11;
+  out.wear = data[i00 + 3] * w00 + data[i10 + 3] * w10 + data[i01 + 3] * w01 + data[i11 + 3] * w11;
+  return out;
 }
 
 function stampSurfaceFootprint(deform, s0, d0, s1, d1, widthM, depthAmt, bermAmt, tearAmt, wearAmt) {
@@ -660,6 +668,7 @@ function stampSurfaceFootprint(deform, s0, d0, s1, d1, widthM, depthAmt, bermAmt
       if (wTrough <= 0 && wBerm <= 0) continue;
 
       const idx4 = (rowBase + ix) * 4;
+      const before = deform.words?.[idx4 >> 2];
       if (wTrough > 0) {
         const targetR = Math.min(255, Math.round(depth255 * wTrough));
         if (targetR > data[idx4]) {
@@ -702,6 +711,7 @@ function stampSurfaceFootprint(deform, s0, d0, s1, d1, widthM, depthAmt, bermAmt
           changed = true;
         }
       }
+      if (deform.recordScar) deform.recordScar(idx4 >> 2, before ^ deform.words[idx4 >> 2]);
     }
   }
   return changed;
@@ -787,7 +797,7 @@ export function addSpill(R, s, d, kind, amount, r = 1.8, ang = null) {
       return sp;
     }
   }
-  if (R.spills.length >= 120) {
+  if (R.spills.length >= MAX_SPILLS) {
     let minIdx = 0;
     for (let i = 1; i < R.spills.length; i++) {
       if (R.spills[i].amount < R.spills[minIdx].amount) minIdx = i;
@@ -909,8 +919,6 @@ export function vscTick(R, act, h, ev, rng) {
       wrecksClear = true;
     }
     if (wrecksClear && R.vscT >= 6) {
-      if (R.debris && R.debris.length) R.debris.length = 0;
-      if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
       R.vsc = 2;
       R.vscEndT = 4.0;
       ev.push({ type: 'vscEnding' });
@@ -1190,7 +1198,9 @@ export function scTick(R, act, h, ev, rng) {
   } else if (phase === 'PACING') {
     const same = train.filter(c => c.p > lead.p - 1);
     const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 7);
-    let ready = bunched && recoveryComplete(R) && R.scT > 8;
+    // Once pickup times out, limping cars may never close the gap to the train.
+    const gathered = bunched || R.scPickT > R.base * 2.5 || R.scT > R.base * 3;
+    let ready = gathered && recoveryComplete(R) && R.scT > 8;
     if (R.scT > R.base * 7.5) {
       // Anti-deadlock: recall the crews, then force the track clear
       for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'marshal_wait' || c.rec === 'marshal_pull' || c.rec === 'work' || c.rec === 'towed') clearWreck(R, c);
@@ -1198,8 +1208,6 @@ export function scTick(R, act, h, ev, rng) {
       if (R.trucks.length === 0 || R.scT > R.base * 7.5 + R.base * 0.8) { R.trucks.length = 0; ready = true; }
     }
     if (ready) {
-      if (R.debris && R.debris.length) R.debris.length = 0;
-      if (R.localYellows && R.localYellows.length) R.localYellows.length = 0;
       R.scPhase = 'RETURNING_TO_PITS'; R.scInCalled = true; R.scInT = 0; ev.push({ type: 'scIn' });
     }
   } else if (phase === 'RETURNING_TO_PITS') {
@@ -1651,6 +1659,19 @@ export function trucksTick(R, h, rng, ev) {
     const dir = tr.dir || 1;
     const inPitSpan = !!(pit && sRel >= pit.entryStartS - 30 && sRel <= pit.exitEndS + 20);
     tr.counterFlow = dir < 0;
+
+    // Never tension a cable through the solid pit wall. Hand a stranded
+    // trackside car to the local crew when the truck is already inside.
+    if (pit && (tr.state === 'stage' || tr.state === 'align' || tr.state === 'work' || tr.state === 'tow')
+        && sRel >= pit.limitStartS && sRel <= pit.limitEndS) {
+      const targetS = sRelOf(G, tgt.s);
+      const wall = (G.hw + Math.abs(pit.laneD) - pit.halfW) * 0.5;
+      if (targetS >= pit.limitStartS && targetS <= pit.limitEndS && tr.d * pit.side > wall && tgt.d * pit.side < wall) {
+        tr.hooked = false;
+        tr.state = 'return';
+        tgt.rec = 'wait';
+      }
+    }
 
     if (tr.state === 'enroute') {
       const stg = computeStaging(tr, tgt);
@@ -2165,6 +2186,7 @@ export function initMarshalPosts(R) {
     }
     posts.push(post);
   }
+  R.marshals = posts.flatMap(p => p.marshals);
   return posts;
 }
 
@@ -2178,14 +2200,26 @@ const moveToward = (m, tx, ty, speed, h) => {
   return dist - st;
 };
 
+function pickupGap(R, act, deb, seconds) {
+  const L = R.G.L;
+  for (let i = -1; i < act.length; i++) {
+    const car = i < 0 ? R.scCar : act[i];
+    if (!car || car.standby) continue;
+    const gap = (deb.s - car.s + L) % L;
+    const closing = Math.min(R.veh.vmax, Math.max(10, car.v + 2 * seconds));
+    if (gap > L - R.L * 2 || gap < R.L * 2 + closing * seconds) return false;
+  }
+  return true;
+}
+
+const marshalProjection = {};
 export function marshalsTick(R, act, h, ev) {
   const G = R.G, posts = R.marshalPosts;
   if (!posts || !posts.length) return;
   const ly = R.localYellows || (R.localYellows = []);
   for (let i = ly.length - 1; i >= 0; i--) if (ly[i].source === 'marshal') ly.splice(i, 1);
   for (const p of posts) p.flag = 'green';
-  const marshals = [];
-  for (const p of posts) for (const m of p.marshals) marshals.push(m);
+  const marshals = R.marshals;
 
   for (const c of R.cars) {
     if (!c.out || c.rec === 'done' || c.rec === 'none') continue;
@@ -2223,11 +2257,56 @@ export function marshalsTick(R, act, h, ev) {
     }
   }
 
+  // Stage at the nearest barrier, reserving time to get back off the racing surface.
+  for (const deb of R.debris) {
+    if (!deb.settled || deb.debrisClass !== 'heavy' || Math.abs(deb.d) >= G.hw) continue;
+    let runner = null, best = Infinity;
+    for (const p of posts) {
+      const dist = Math.abs(sGapOf(G, p, deb));
+      if (dist >= best) continue;
+      best = dist;
+      runner = p;
+    }
+    runner.flag = 'double_yellow';
+    if (deb.claimed) continue;
+    const side = Math.sign(deb.d) || runner.side;
+    const wall = (side > 0 ? G.wallPos?.[deb.segIdx] : G.wallNeg?.[deb.segIdx]) ?? R.wall;
+    const exitT = (G.hw + 1 - Math.abs(deb.d)) / MARSHAL_JOG_BACK;
+    if (!pickupGap(R, act, deb, (wall + 1 - Math.abs(deb.d)) / MARSHAL_JOG_OUT + exitT + 1)) continue;
+    for (const m of runner.marshals) {
+      if (m.state !== 'post') continue;
+      const start = pose(G, deb.s, side * (wall + 1), marshalProjection);
+      m.x = m.stageX = start.x; m.y = m.stageY = start.y;
+      m.segIdx = deb.segIdx;
+      m.targetDebris = deb;
+      m.debrisId = deb.id;
+      m.exitT = exitT;
+      deb.claimed = true;
+      m.state = 'jog_out';
+      break;
+    }
+  }
   for (const m of marshals) {
     const post = posts[m.post], c = m.targetCarId != null ? R.cars[m.targetCarId] : null;
     m.flag = post.flag;
     if (m.state === 'post') { m.x = m.homeX; m.y = m.homeY; continue; }
-    if (!c || c.rec === 'done') {
+    if (m.targetDebris) {
+      const deb = m.targetDebris;
+      const index = R.debris.indexOf(deb);
+      const time = Math.hypot(m.x - deb.x, m.y - deb.y) / MARSHAL_JOG_OUT + m.exitT;
+      if (index < 0 || deb.id !== m.debrisId || !deb.settled || !pickupGap(R, act, deb, time)) {
+        m.state = 'jog_back';
+      } else if (moveToward(m, deb.x, deb.y, MARSHAL_JOG_OUT, h) < 0.3) {
+        R.debris.splice(index, 1);
+        ev.push({ type: 'debrisClear', debrisId: deb.id, s: deb.s, d: deb.d });
+        m.state = 'jog_back';
+      }
+      if (m.state === 'jog_back') {
+        if (deb.id === m.debrisId) deb.claimed = false;
+        m.targetDebris = null;
+      }
+    }
+    if (!m.targetDebris && (!c || c.rec === 'done')) {
       if (m.state !== 'jog_back') m.state = 'jog_back';
     }
     if (m.state === 'wait_gap') {
@@ -2239,7 +2318,7 @@ export function marshalsTick(R, act, h, ev) {
         if (g > -6 && g < 22 + o.v * 1.6 && Math.abs(o.d - c.d) < G.hw * 1.4) { clear = false; break; }
       }
       if (clear || m.waitT >= (R.vsc > 0 ? 3 : 5)) m.state = 'jog_out';
-    } else if (m.state === 'jog_out') {
+    } else if (m.state === 'jog_out' && !m.targetDebris) {
       const side = Math.abs(c.d) > 0.2 ? Math.sign(c.d) : post.side, hd = G.ang[c.segIdx];
       const nx = -Math.sin(hd) * side, ny = Math.cos(hd) * side, tx = Math.cos(hd), ty = Math.sin(hd);
       const px = c.x - nx * (R.W * 0.5 + 0.55) + tx * m.pushOff, py = c.y - ny * (R.W * 0.5 + 0.55) + ty * m.pushOff;
@@ -2291,7 +2370,14 @@ export function marshalsTick(R, act, h, ev) {
       const bx = m.stageX ?? m.homeX, by = m.stageY ?? m.homeY;
       if (moveToward(m, bx, by, MARSHAL_JOG_BACK, h) < 0.3) { m.x = m.homeX; m.y = m.homeY; m.state = 'post'; m.theta = post.a; m.arrived = false; }
     }
-    const pr = project(G, m.x, m.y, m.segIdx);
+    const pr = project(G, m.x, m.y, m.segIdx, marshalProjection);
     m.segIdx = pr.segIdx; m.s = pr.s; m.d = pr.d;
+    if (m.debrisId != null) {
+      if (m.state === 'post') m.debrisId = null;
+      else if (m.state === 'jog_back') {
+        post.flag = 'double_yellow';
+        ly.push({ s: m.s, d: m.d, r: 45, source: 'marshal', doubleYellow: true });
+      }
+    }
   }
 }

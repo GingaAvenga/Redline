@@ -1,5 +1,5 @@
 // The simulation owns all contact history. Rendering and planning only sample it.
-import { clamp, freshTire, stampSurfaceDeform } from './sim-control.js';
+import { clamp, freshTire, sampleSurfaceDeform, stampSurfaceDeform } from './sim-control.js';
 import { isDeformableRoadSurface } from './tracks.js';
 
 function createRoadGrid(G) {
@@ -9,13 +9,16 @@ function createRoadGrid(G) {
     rows, cols, revision: 0,
     rubber: new Float32Array(rows * cols),
     marbles: new Float32Array(rows * cols),
+    dirt: new Float32Array(rows * cols),
+    gravel: new Float32Array(rows * cols),
+    dirtRevision: 0,
   };
 }
 
 // Cells are centered at (row + .5, col + .5). Traffic lays down rubber
 // where it actually drove, so two heavily used lines can both gain grip.
 function roadDelta(grid, i) {
-  return 0.010 * grid.rubber[i] - 0.050 * grid.marbles[i];
+  return 0.010 * grid.rubber[i] - 0.050 * grid.marbles[i] - 0.28 * grid.dirt[i] - 0.22 * grid.gravel[i];
 }
 
 export function sampleRoadGrip(R, s, d) {
@@ -43,6 +46,24 @@ function depositRubber(R, c, tire, i, s, d, h) {
   const j = row * cols + col;
   // Integrate per metre of contact, not per frame or second spent in a bend.
   const distance = c.v * h * rows / G.L;
+  const coating = c.tireDirt[i];
+  if (coating > 0.02 || grid.dirt[j] || grid.gravel[j]) {
+    const before = Math.round(grid.dirt[j] * 255) | (Math.round(grid.gravel[j] * 255) << 8);
+    const kind = c.tireDirtKind[i];
+    // Scale with material leaving the tread. A faint coating cannot foul an entire straight.
+    const shed = coating > 0.02 ? distance * coating * coating * (kind === 'dark_mud' ? 0.48 : 0.34) : 0;
+    const sweep = Math.max(0, 1 - distance * 0.14);
+    const dirt = grid.dirt[j] * sweep + (kind === 'gravel' ? 0 : shed);
+    const gravel = grid.gravel[j] * sweep + (kind === 'gravel' ? shed : 0);
+    const total = Math.max(1, dirt + gravel);
+    grid.dirt[j] = dirt < 0.001 ? 0 : dirt / total;
+    grid.gravel[j] = gravel < 0.001 ? 0 : gravel / total;
+    if (R.recordScar) {
+      const after = Math.round(grid.dirt[j] * 255) | (Math.round(grid.gravel[j] * 255) << 8);
+      R.recordScar(~j, before ^ after);
+    }
+    grid.dirtRevision++;
+  }
   const abrasion = distance * tire.load * (0.5 + tire.temp) * (1 + tire.scrub * 1.5);
   rubber[j] += (1 - rubber[j]) * Math.min(1, 0.012 * abrasion);
   marbles[j] *= Math.max(0, 1 - distance * tire.load * 0.4);
@@ -57,6 +78,7 @@ function depositRubber(R, c, tire, i, s, d, h) {
   grid.revision++;
 }
 
+const rut = {}, stamp = {};
 function stampWheelRut(R, c, tire, i, s, d, rally) {
   const G = R.G;
   const width = clamp(R.W * 0.135, 0.22, 0.36) * (0.92 + 0.14 * tire.scrub);
@@ -75,15 +97,16 @@ function stampWheelRut(R, c, tire, i, s, d, rally) {
   if (dist < 0.14) return;
   // wheelGrassWear already accounts for weight, slip and previous passes.
   // Don't amplify existing wear simply by reading back last step's stamp.
-  const dig = rally ? clamp(tire.load * 0.2 + tire.scrub * 0.5, 0, 1) : c.wheelGrassWear[i];
-  stampSurfaceDeform(R, s, d, {
-    prevS: dist < 8 ? tire.rutS : undefined,
-    prevD: dist < 8 ? tire.rutD : undefined,
-    widthM: width,
-    depth: 0.12 + dig * 0.68, berm: 0.04 + dig * 0.18,
-    tear: dig * 0.95, wear: dig,
-    profile: rally && Math.abs(d) <= G.hw ? R.surfaceDeform?.roadSurface || R.T?.roadSurface || R.roadSurface : 'grass',
-  });
+  const dig = c.wheelGrassWear[i] || clamp(tire.load * 0.2 + tire.scrub * 0.5, 0, 1);
+  stamp.prevS = dist < 8 ? tire.rutS : undefined;
+  stamp.prevD = dist < 8 ? tire.rutD : undefined;
+  stamp.widthM = width;
+  stamp.depth = 0.12 + dig * 0.82;
+  stamp.berm = 0.05 + dig * 0.36;
+  stamp.tear = dig * 0.95;
+  stamp.wear = dig;
+  stamp.profile = rally && Math.abs(d) <= G.hw ? R.surfaceDeform?.roadSurface || R.T?.roadSurface || R.roadSurface : 'grass';
+  stampSurfaceDeform(R, s, d, stamp);
   tire.rutS = s;
   tire.rutD = d;
 }
@@ -95,27 +118,32 @@ export function tireGrip(wear, temp = 0.5) {
 }
 
 // Called before the force solve. Loads and slip come from the previous step.
-export function evolveWheelContact(R, c, i, s, d, surface, h) {
+export function evolveWheelContact(R, c, i, s, d, surface, h, verge = null) {
   if (!c.tireState) c.tireState = Array.from({ length: 4 }, () => freshTire(c.wear, c.tireTemp));
   const tire = c.tireState[i];
   const contact = c.fz[i] > 0 && !c.cornerDmg[i].detached && !c.isAirborne;
   let roadGrip = 1;
   const deform = R.surfaceDeform;
   const rally = isDeformableRoadSurface(deform?.roadSurface || R.T?.roadSurface || R.roadSurface);
-  if (contact && c.v > 0.5 && (surface === 'grass' || rally)) {
-    stampWheelRut(R, c, tire, i, s, d, rally);
+  tire.bump = tire.extraCrr = 0;
+  if (surface === 'grass' || surface === 'gravel' || surface === 'dirt' || rally) {
+    const r = verge || sampleSurfaceDeform(deform, s, d, rut);
+    tire.bump = 0.035 * r.berm - 0.065 * r.depth * r.depth;
+    tire.extraCrr = 0.07 * r.depth * r.depth + 0.015 * r.berm;
+    if (contact && c.v > 0.5) stampWheelRut(R, c, tire, i, s, d, rally);
+    else tire.rutS = null;
   } else {
     tire.rutS = null;
     if (surface === 'asphalt' && !rally && Math.abs(d) <= R.G.hw) {
       roadGrip = sampleRoadGrip(R, s, d);
+      if (R.trackEvolution?.dirtRevision) tire.extraCrr = 0.18 * Math.max(0, 0.99 - roadGrip);
       if (contact && c.v > 3 && c.pitState === 'none') depositRubber(R, c, tire, i, s, d, h);
     }
   }
-  tire.bump = 0;
   if (tire.flatSpot > 0) {
     tire.angle = (tire.angle + h * c.wheelOmega[i]) % (2 * Math.PI);
     const flat = Math.max(0, Math.cos(tire.angle));
-    tire.bump = -0.002 * tire.flatSpot * flat * flat;
+    tire.bump -= 0.002 * tire.flatSpot * flat * flat;
   }
   // The pace planner already accounts for the mean tire set. Apply only
   // the difference here, preserving asymmetry through the force solve.

@@ -1,6 +1,7 @@
 // Procedural 3D car builders: kart, open-wheel dispatch, stock/GT/prototype, safety car, and tow truck.
 import * as THREE from 'three';
 import { CAR, CAR_SHAPES } from './data.js';
+import { getPooledMat } from './cars3d-geom.js';
 import { setShadow, makeStdMat, makePaintMat, getSharedAssets, makeNumberDecalMaterial, buildLoftedHull, makeFacetedRing, buildWingBladeGeo, makeStrut, aimStrut, addBox, addCyl, addStandardWheels, addBrakeLights, addBoostMesh, buildDebrisGeometry, getDebrisGeometry, mergeStaticMeshes, SUSPENSION_VIS, computeRigidTumbleBlend, computeWheelVisualY, createChassisRig } from './cars3d-geom.js';
 import { OPEN_WHEEL_SLOTS, CAR_PART_REGISTRY, PART_SPECS, registerPartSpec, getPartSpec, registerCarPart, createOpenWheelRig, attachCrumpledStub, applySlotDamageVisuals, applyCornerStageVisual } from './cars3d-openwheel.js';
 import { registerGtParts } from './cars3d-gt.js';
@@ -48,10 +49,6 @@ function createSlotAnchors(group, slotNames, chassisGroup = group) {
     slots[slotName] = anchor;
   }
   return slots;
-}
-
-function applySlotDamageVisibility(slots, slotDmg, kind, L, W) {
-  applySlotDamageVisuals(slots, slotDmg, kind, L, W);
 }
 
 /* ---------- High-Detail Procedural CIK Racing Kart ---------- */
@@ -264,7 +261,7 @@ function createKartRig(L, W, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg, 'kart', L, W);
+    applySlotDamageVisuals(slots, state?.slotDmg, 'kart', L, W, state);
     chassisRig.update(state, dt, scale);
 
     swPivot.rotation.x = steer * 1.15;
@@ -466,7 +463,7 @@ export function buildCarMesh(kind, L, c1, c2, opts = {}) {
     const wheelLock = state?.wheelLock;
     const wheelSpin = state?.wheelSpin;
     const cornerDmg = state?.cornerDmg;
-    applySlotDamageVisibility(slots, state?.slotDmg, kind, L, W);
+    applySlotDamageVisuals(slots, state?.slotDmg, kind, L, W, state);
     chassisRig.update(state, dt, scale);
     const frontLoss = state?.frontAeroLoss || 0;
     const totalDmg = state?.damage || 0;
@@ -566,9 +563,9 @@ export function buildDebrisPartMesh(carKind, slot, variantId, L, c1, c2, fallbac
   }
   const builder = !shattered && (CAR_PART_REGISTRY[carKind]?.[slot]?.[variantId] || CAR_PART_REGISTRY[carKind]?.[slot]?.default);
   if (builder && slot !== 'wheels') {
-    const mat1 = makePaintMat(c1 || '#d03030');
-    const mat2 = makePaintMat(c2 || '#ffffff');
-    const numMat = makeNumberDecalMaterial(7, mat1.color);
+    const mat1 = getPooledMat('debris_' + c1, () => makePaintMat(c1 || '#d03030'));
+    const mat2 = getPooledMat('debris_' + c2, () => makePaintMat(c2 || '#ffffff'));
+    const numMat = mat2;
     const m = {
       isGP: carKind === 'gp',
       isIndy: carKind === 'indy',
@@ -596,9 +593,9 @@ export function buildDebrisPartMesh(carKind, slot, variantId, L, c1, c2, fallbac
   const col = fallbackKind === 'wheel' || fallbackKind === 'rubber' ? '#141414'
     : (fallbackKind === 'body' || fallbackKind === 'wing' || fallbackKind === 'endplate') ? (c1 || '#1a1d22')
     : '#1a1d22';
-  const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.48, metalness: 0.28 });
+  const mat = getPooledMat('shard_' + col, () => makeStdMat(col, 0.48, 0.28));
   const mesh = new THREE.Mesh(getDebrisGeometry(fallbackKind), mat);
-  const sz = Math.max(0.04, W * (shattered ? 0.14 : 0.24));
+  const sz = W * (shattered ? 0.14 : 0.24);
   mesh.scale.set(sz, sz, sz);
   mesh.castShadow = true;
   return mesh;

@@ -105,9 +105,10 @@ function applySlotMeshDents(anchor, dmg, L, W) {
   ud.appliedDentVer = ver;
 }
 
-export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
+export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0, state = null) {
   if (!slots) return;
-  for (const [slotName, anchor] of Object.entries(slots)) {
+  for (const slotName in slots) {
+    const anchor = slots[slotName];
     if (slotName === 'wheels' || slotName === 'suspension') continue;
     const dmg = slotDmg?.[slotName];
     const partGroup = anchor.children[0];
@@ -142,9 +143,16 @@ export function applySlotDamageVisuals(slots, slotDmg, kind, L = 4.8, W = 2.0) {
       const df = spec?.deform || { dx: -0.012, dy: -0.008, dz: 0.012, rx: 0.14, ry: 0.10, rz: -0.14 };
       anchor.position.set(df.dx * Dv * L, df.dy * Dv * L, df.dz * Dv * W * sign);
       anchor.rotation.set(df.rx * Dv * sign, df.ry * Dv * sign, df.rz * Dv);
+      if (dmg.loose) {
+        const load = Math.min(2, (state?.v || 0) ** 2 / 3600 + (state?.jolt || 0));
+        const phase = (state?.time || 0) * (slotName === 'rearWing' ? 59 : 73);
+        const flap = load * (D - 0.25) * (Math.sin(phase) + 0.34 * Math.sin(phase * 1.73));
+        anchor.rotation.x += sign * 0.09 * flap;
+        anchor.rotation.z += 0.035 * flap;
+      }
     }
     if (partGroup?.userData?.crumpledStub) {
-      const heavy = D >= 0.5;
+      const heavy = D >= 0.5 && !dmg.loose;
       partGroup.userData.crumpledStub.visible = heavy;
       if (spec?.detachable !== false && partGroup.userData.intactChildren) {
         for (const ch of partGroup.userData.intactChildren) ch.visible = !heavy;
@@ -1136,7 +1144,7 @@ export function createOpenWheelRig(kind, L, W, c1, c2, opts = {}) {
     const rearLoss = state?.rearAeroLoss || 0;
     const totalDmg = state?.damage || 0;
     const fire = state?.fire || 0;
-    applySlotDamageVisuals(slots, state?.slotDmg, kind, L, W);
+    applySlotDamageVisuals(slots, state?.slotDmg, kind, L, W, state);
     if (!state?.slotDmg?.rearWing) {
       slots.rearWing.visible = !(rearLoss > 0.35 || totalDmg > 0.78);
     }

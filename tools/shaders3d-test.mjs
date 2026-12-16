@@ -533,9 +533,12 @@ for (const id of TEST_IDS) {
 
   const loose = asphaltMesh.geometry.getAttribute('aMarbles');
   const clean = aRub.array.slice();
-  sceneObj.updateRoad(1, { rows: 1, cols: 1, revision: 2, rubber: [0.8], marbles: [0.1] });
+  const deposits = asphaltMesh.geometry.getAttribute('aContamination');
+  sceneObj.updateRoad(1, { rows: 1, cols: 1, revision: 2, rubber: [0.8], marbles: [0.1], dirt: [0.25], gravel: [0.5] });
+  assert(deposits.array.every((v, i) => v === (i % 2 ? 0.5 : 0.25)));
   assert.ok(aRub.array.every(v => v === 1) && loose.array.every(v => v === 0.5));
   sceneObj.updateRoad(1.1, { rows: 1, cols: 1, revision: 1, packed: true, rubber: [0], marbles: [0] });
+  assert(deposits.array.every(v => v === 0));
   assert.ok(aRub.array.every(v => v <= 0.46 + 1e-6) && loose.array.every(v => v === 0));
   sceneObj.updateRoad(1.2, null);
   assert.deepEqual(aRub.array, clean);

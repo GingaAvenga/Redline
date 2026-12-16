@@ -40,6 +40,21 @@ function wrapA(a) {
   return a < 0 ? a + Math.PI : a - Math.PI;
 }
 
+// A limping car far behind cannot indefinitely extend an otherwise clear caution.
+{
+  const { R, rng } = makeField('gp', 'monza', 9, 1);
+  deploySafetyCar(R);
+  R.scPhase = 'PACING';
+  R.scT = R.base * 3.1;
+  R.cars[1].p = R.cars[0].p - 0.3;
+  R.trucks.push({});
+  scTick(R, R.cars, 0.01, [], rng);
+  assert.equal(R.scPhase, 'PACING');
+  R.trucks.length = 0;
+  scTick(R, R.cars, 0.01, [], rng);
+  assert.equal(R.scPhase, 'RETURNING_TO_PITS');
+}
+
 // With an unreachable leader and a clear circuit, recall through pit
 // entry. Keep the caution while crews work or the leader can still catch up.
 for (const scenario of ['clear', 'truck', 'marshal', 'closing', 'new leader']) {

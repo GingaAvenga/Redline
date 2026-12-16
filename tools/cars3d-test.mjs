@@ -494,6 +494,15 @@ for (const [kind, expectedSlots, testSlot] of [
   assert.equal(spAnchor.visible, true);
   assert.equal(spPart.userData.crumpledStub.visible, true, 'crumpledStub must show at D >= 0.5');
   assert.equal(spPart.userData.intactChildren[0].visible, false, 'intact geometry must hide at D >= 0.5 on detachable slot');
+  const flutter = (time, v, jolt = 0) => {
+    gt.updateRig({ time, v, jolt, slotDmg: { splitter: { D: 0.7, loose: true } } });
+    return spAnchor.rotation.z;
+  };
+  const rest = flutter(0, 0), fast = flutter(0.01, 60);
+  assert(Math.abs(fast - rest) > 3.9 * Math.abs(flutter(0.01, 30) - rest));
+  assert.equal(flutter(0.01, 0, 1), fast);
+  assert.equal(flutter(0, 60), rest);
+  assert(spPart.userData.intactChildren[0].visible);
   // Detached (D >= 1): anchor hidden
   gt.updateRig({ v: 30, slotDmg: { splitter: { D: 1, intact: false, detached: true, biasSign: 1 } } }, 0.016, 1, 4.6);
   assert.equal(spAnchor.visible, false, 'detached slot anchor must hide');
@@ -505,6 +514,9 @@ for (const [kind, expectedSlots, testSlot] of [
   }
   const mShard = buildDebrisPartMesh('gp', 'frontWing', 'default', 4.8, '#e3261b', '#ffffff', 'carbon', true);
   assert.ok(mShard && mShard.geometry, 'shattered debris must use shared shard geometry');
+  const scaled = buildDebrisPartMesh('gp', 'frontWing', 'default', 0.24, '#e3261b', '#ffffff', 'carbon', true);
+  assert.ok(Math.abs(scaled.scale.x * 20 - mShard.scale.x) < 1e-6, 'shards scale with circuit world units');
+  assert.equal(mShard.material, buildDebrisPartMesh('gp', 'rearWing', 'default', 4.8, '#ffffff', '#000000', 'carbon', true).material);
 }
 
 // 9. Verify mergeStaticMeshes batches matching materials, bakes transforms, and respects skip/numDecal/visibility

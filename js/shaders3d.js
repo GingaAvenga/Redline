@@ -622,6 +622,8 @@ export function enhanceAsphaltMaterial(mat, scale) {
         `#include <common>
         attribute float aRubber;
         attribute float aMarbles;
+        attribute vec2 aContamination;
+        varying vec2 vContamination;
         varying float vRubber;
         varying float vMarbles;
         varying vec3 vAsphWorldPos;`
@@ -631,6 +633,7 @@ export function enhanceAsphaltMaterial(mat, scale) {
         `#include <project_vertex>
         vRubber = aRubber;
         vMarbles = aMarbles;
+        vContamination = aContamination;
         vAsphWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -640,6 +643,7 @@ export function enhanceAsphaltMaterial(mat, scale) {
         uniform float uInvScale;
         varying float vRubber;
         varying float vMarbles;
+        varying vec2 vContamination;
         varying vec3 vAsphWorldPos;
         ${WORLD_NOISE_GLSL}`
       )
@@ -654,7 +658,10 @@ export function enhanceAsphaltMaterial(mat, scale) {
         float flecks = smoothstep(0.64, 0.81, rlNoise2(aMeter * 19.0));
         float closeView = 1.0 - smoothstep(0.04, 0.15, length(fwidth(aMeter)));
         diffuseColor.rgb *= aAlbedoVar * mix(1.0, 0.76, aRub)
-          * (1.0 - vMarbles * (0.06 + closeView * flecks * 0.75));`
+          * (1.0 - vMarbles * (0.06 + closeView * flecks * 0.75));
+        vec2 deposit = clamp(vContamination * (1.4 + aPatch + closeView * flecks), 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.095, 0.047, 0.019) * (0.7 + aMacro), deposit.x);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.32, 0.24, 0.15) * (0.65 + flecks * closeView), deposit.y);`
       )
       .replace(
         '#include <roughnessmap_fragment>',

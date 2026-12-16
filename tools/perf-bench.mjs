@@ -666,7 +666,7 @@ if (want('fx')) {
   const toWorld = (x, y) => ({ x: (x - cx0) * scale, y: 0, z: (y - cy0) * scale });
   const scene = new THREE.Scene();
   const cars = Array.from({ length: 10 }, (_, i) => ({ id: i, s: i * 40, d: 0, v: 55, c1: '#e3261b', c2: '#fff' }));
-  const carMeshes = new Map(cars.map(c => [c.id, { prevPose: null, prevWheels: null }]));
+  const carMeshes = new Map(cars.map(c => [c.id, {}]));
   const R = { L: 4.8, W: 2.0, carKind: 'gp', veh: { lf: 1.5, lr: 1.5, trackW: 1.6, mass: 800 }, cars, spills: [], debris: [] };
   const fx = mods.render_fx.createFxSystem(scene, {
     getG: () => G,
@@ -698,6 +698,26 @@ if (want('fx')) {
   console.log(
     `fx 120f    | total=${ms.toFixed(1)}ms (${(ms / 120).toFixed(3)}ms/f) | peakDraws=${peakDraws} | matsCreated=${counts.materialsCreated - mBefore} | matsDisposed=${counts.materialsDisposed - dBefore}`
   );
+  assert.ok(fx.getDebrisStats().length <= 520);
+  R.spills = Array.from({ length: dataMod.MAX_SPILLS }, (_, id) =>
+    ({ id, s: 0, d: 0, wx: 0, wy: 0, r: 1, peak: 0.6, kind: id % 2 ? 'oil' : 'coolant', seed: id, ang: 0 }));
+  R.debris = Array.from({ length: dataMod.MAX_TRACK_DEBRIS }, (_, id) =>
+    ({ id, x: 0, y: 0, s: 0, d: 0, slot: 'frontWing', shattered: id % 2 === 0, debrisKind: 'carbon', c1: '#e3261b', c2: '#fff' }));
+  fx.update(R, 0.016);
+  const mats = counts.materialsCreated, canvases = canvasStats.canvases;
+  fx.reset();
+  for (const d of [...R.spills, ...R.debris]) d.id += 1000;
+  fx.update(R, 0.016);
+  assert.equal(canvasStats.canvases, canvases);
+  assert.equal(counts.materialsCreated, mats);
+  let decals = 0;
+  scene.traverse(obj => {
+    if (obj.renderOrder !== 16 || !obj.material?.map) return;
+    assert.equal(obj.scale.x, scale, 'one-metre spill matches the simulated radius');
+    decals++;
+  });
+  assert.equal(decals, R.spills.length);
+  console.log(`FX refill  | decals=${R.spills.length} | parts=${R.debris.length} | no new canvases or materials`);
 }
 
 function benchRace(t, trackId) {

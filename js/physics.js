@@ -96,6 +96,7 @@ const _fzEff = new Float64Array(4);
 const _driveSplit = new Float64Array(4);
 const _det = new Uint8Array(4);
 const _col = new Uint8Array(4);
+const _sag = new Float64Array(4);
 
 function axleShare(a, b) {
   const s = _fzEff[a] + _fzEff[b];
@@ -183,6 +184,9 @@ export function stepVehicle(c, spec, h, env = {}) {
   const Fdown = q * spec.ClA * downforceScale;
   const FdownF = Fdown * spec.aeroBal * (1 - clamp(c.frontAeroLoss, 0, 1));
   const FdownR = Fdown * (1 - spec.aeroBal) * (1 - clamp(c.rearAeroLoss, 0, 1));
+  // The intact chassis is trimmed. Apply the lost load at its own axle.
+  const lostF = Fdown * spec.aeroBal - FdownF;
+  const lostR = Fdown * (1 - spec.aeroBal) - FdownR;
 
   // Banking normal & lateral gravity component
   const bankRad = env.bankRad || 0;
@@ -283,6 +287,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     sumFzW += fz_i;
     const collapsedI = !_det[i] && !!(dmg && (dmg.collapsed || dmg.stage >= 2));
     _col[i] = collapsedI ? 1 : 0;
+    _sag[i] = spec.rideH * (collapsedI ? 0.78 : 0.65 * (dmg?.D || 0));
     if (collapsedI && v > 1) {
       // Stage 2: broken corner rim/floor drags on the asphalt and drags the car sideways (crab-walk)
       const scrapeC = -0.32 * m * GRAV * 0.25 * (Math.abs(vLon) > 0.2 ? Math.sign(vLon) : 0);
@@ -307,7 +312,7 @@ export function stepVehicle(c, spec, h, env = {}) {
     const brkSplit = isFront
       ? spec.brakeBias * 0.5
       : (spec.solidRearAxle ? (1 - spec.brakeBias) * (i === 2 ? rShare : (1 - rShare)) : (1 - spec.brakeBias) * 0.5);
-    const split = braking ? brkSplit : _driveSplit[i];
+    const split = braking ? brkSplit * (1 - 0.65 * (dmg?.D || 0)) : _driveSplit[i];
     const FxReq_i = FxReq * split + (braking && !rev ? drive * _driveSplit[i] : 0);
     const retarding = braking || (!rev && drive < 0);
     const maxFx_i = mu_i * fz_i;
@@ -465,6 +470,9 @@ export function stepVehicle(c, spec, h, env = {}) {
   const roofH = spec.openWheel ? 0.52 : 0.72;
   let roofFricImpulse = 0;
   let digLatImpulse = 0;
+  const looseFloor = Math.max(c.slotDmg.floor?.D || 0, (c.underfloorAeroPen || 0) * 4);
+  const looseNose = c.slotDmg.splitter || c.slotDmg.frontWing;
+  const noseDrop = looseNose && !looseNose.detached ? looseNose.D : 0;
   for (let sub = 0; sub < 4; sub++) {
     const cosP = Math.cos(c.pitch);
     const cosR = Math.cos(c.roll);
@@ -485,18 +493,25 @@ export function stepVehicle(c, spec, h, env = {}) {
     groundedWheels = 0;
     if (!inverted) {
       for (let i = 0; i < 4; i++) {
-        const comp = Math.max(0, spec.rideH - _zCorner[i]);
+        const travel = spec.rideH - _zCorner[i] - _sag[i];
+        const comp = Math.max(0, travel);
         c.comp[i] = comp;
         let fz = 0;
-        if (!_det[i] && _zCorner[i] <= spec.rideH) {
+        if (!_det[i] && travel >= 0) {
           const bumpEx = Math.max(0, comp - spec.bumpGap);
           const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
-          fz = Math.max(0, (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
+          fz = Math.max(0, (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + travel * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
         } else if (!_det[i]) {
-          const fSpring = (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) + _arbSign[i];
+          const fSpring = (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + travel * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) + _arbSign[i];
           if (fSpring > 0) fz = Math.max(0, fSpring - _vzCorner[i] * spec.cSusp);
         }
         if (!_det[i] && fz > 0) groundedWheels++;
+        const hang = i < 2 ? Math.max(looseFloor, noseDrop) : looseFloor;
+        if (hang > 0.18 && _zCorner[i] < hang * spec.rideH && v > 2) {
+          const rub = Math.min(1, (hang * spec.rideH - _zCorner[i]) / 0.012);
+          c.cornerScrape[i] = Math.max(c.cornerScrape[i], rub);
+          scrapeDragSum += rub * m * GRAV * 0.006;
+        }
         if (_zCorner[i] <= 0 && !(wheelZ && wheelZ[i] > 0.01)) {
           const pen = -_zCorner[i];
           if (pen > maxFloorPen) maxFloorPen = pen;
@@ -591,8 +606,8 @@ export function stepVehicle(c, spec, h, env = {}) {
     // Inertial weight transfer moments: braking (axLon < 0) pitches nose DOWN (-pitch); left turn (ayLat > 0) rolls right (+roll)
     const pitchTransfer = spec.mass * axLon * spec.hcg;
     const rollTransfer = spec.mass * ayLat * spec.hcg;
-    const az = (sumFz - FzNormal - Fdown) / spec.mass;
-    const pitchAcc = (sumPitchM + pitchTransfer) / spec.Iy;
+    const az = (sumFz - FzNormal - Fdown + lostF + lostR) / spec.mass;
+    const pitchAcc = (sumPitchM + pitchTransfer + lostF * spec.lf - lostR * spec.lr) / spec.Iy;
     const rollAcc = (sumRollM + rollTransfer + digRollM) / spec.Ix;
     const prevZ = c.z;
     let landed = false;
@@ -652,7 +667,7 @@ export function stepVehicle(c, spec, h, env = {}) {
         if (_det[i]) continue;
         const groundZ_i = wheelZ ? (wheelZ[i] || 0) : kerbOff;
         const zC = spec.rideH + c.z + _lx[i] * sinP2 + _ly[i] * sinR2 - groundZ_i;
-        const fL = _fStat[i] + (spec.rideH - zC) * spec.kSusp;
+        const fL = _fStat[i] + (spec.rideH - zC - _sag[i]) * spec.kSusp;
         if (fL > c.fz[i]) c.fz[i] = fL;
       }
       if (hardLand) break;

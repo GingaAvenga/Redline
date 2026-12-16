@@ -107,6 +107,9 @@ function buildRoadSurface(ctx) {
   const marbles = new Float32Array(aRub.length);
   const rubAttr = new THREE.BufferAttribute(aRub, 1);
   const looseAttr = new THREE.BufferAttribute(marbles, 1);
+  const deposits = new Float32Array(aRub.length * 2);
+  const dirtAttr = new THREE.BufferAttribute(deposits, 2);
+  asphaltGeo.setAttribute('aContamination', dirtAttr);
   asphaltGeo.setAttribute('aRubber', rubAttr);
   asphaltGeo.setAttribute('aMarbles', looseAttr);
   // Sample the live wheel-contact grid at road vertices. Limit uploads and
@@ -120,6 +123,7 @@ function buildRoadSurface(ctx) {
     if (!grid) {
       aRub.set(baseRubber);
       marbles.fill(0);
+      deposits.fill(0);
     } else {
       const unit = grid.packed ? 1 / 255 : 1;
       for (let i = 0; i < VN; i++) {
@@ -129,10 +133,12 @@ function buildRoadSurface(ctx) {
           const k = row * grid.cols + Math.min(grid.cols - 1, Math.floor(col * grid.cols / (nCols - 1)));
           aRub[j] = Math.min(1, baseRubber[j] * 0.46 + 1.45 * grid.rubber[k] * unit);
           marbles[j] = Math.min(1, grid.marbles[k] * unit * 5);
+          deposits[2 * j] = (grid.dirt?.[k] || 0) * unit;
+          deposits[2 * j + 1] = (grid.gravel?.[k] || 0) * unit;
         }
       }
     }
-    rubAttr.needsUpdate = looseAttr.needsUpdate = true;
+    rubAttr.needsUpdate = looseAttr.needsUpdate = dirtAttr.needsUpdate = true;
   };
   asphaltGeo.setIndex(new THREE.BufferAttribute(aIdx, 1));
   asphaltGeo.computeVertexNormals();

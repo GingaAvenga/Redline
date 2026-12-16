@@ -368,8 +368,8 @@ export function makeView(cv) {
     out.z = (y - cy0) * scale;
     return out;
   }
-  function toWorld(x, y, s = 0, d = 0) {
-    return { x: (x - cx0) * scale, y: surfaceYAt(s, d), z: (y - cy0) * scale };
+  function toWorld(x, y, s = 0, d = 0, out = {}) {
+    return toWorldInto(x, y, s, d, out);
   }
   function P(s, d = 0) {
     if (!G) return { x: 0, y: 0, z: 0.06, a: 0 };
@@ -388,12 +388,8 @@ export function makeView(cv) {
     out.x = q ? q.x : 0; out.y = q ? q.y : 0; out.a = q ? q.a : 0;
     return out;
   }
-  function carWorldPose(c) {
-    if (Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.theta) && !(c.pitT > 0 && (!c.pitState || c.pitState === 'none'))) {
-      return { x: c.x, y: c.y, a: c.theta };
-    }
-    if (c.pitT > 0 && G && G.pit) return pose(G, G.pit.stalls[c.id % 10], G.pit.boxD ?? G.pit.laneD);
-    return G ? pose(G, c.s, c.d) : { x: 0, y: 0, a: 0 };
+  function carWorldPose(c, out = {}) {
+    return carWorldPoseInto(c, out);
   }
 
   const fxSys = createFxSystem(scene, {
@@ -1255,6 +1251,8 @@ export function makeView(cv) {
           );
           _rigState.steer = c.in?.str || 0;
           _rigState.v = c.v || 0;
+          _rigState.time = R.t;
+          _rigState.jolt = c.jolt || 0;
           _rigState.roll = physRoll;
           _rigState.pitch = physPitch;
           _rigState.heave = cz;
@@ -1435,9 +1433,8 @@ export function makeView(cv) {
             if (!entry.updateRig || c.cornerDmg[wi]?.tethered === false) {
               entry.wheels[wi].visible = !det;
             }
-            const cdW = c.cornerDmg[wi];
-            const scrapeW = (c.cornerScrape?.[wi] || 0) > 0.1 || cdW?.collapsed || det;
-            if (scrapeW && c.v > 2.5 && !c.out) {
+            const scrapeW = (c.cornerScrape?.[wi] || 0) > 0.1;
+            if (scrapeW && c.v > 2.5 && !c.isAirborne && (c.wheelSurf?.[wi] === 'asphalt' || c.wheelSurf?.[wi] === 'kerb')) {
               // Continuous rooster tail: sparks thrown rearward from the scraping corner
               if (!trigInit) { cosA = Math.cos(ang); sinA = Math.sin(ang); trigInit = true; }
               const lx = wi < 2 ? R.L * 0.3 : -R.L * 0.3;
@@ -1767,7 +1764,7 @@ export function makeView(cv) {
       entry.wheelSlipT?.fill(0);
       entry.wheelSmokeAcc?.fill(0);
       entry.prevCarXY = entry.prevEngXY = null;
-      entry.prevPose = entry.prevWheels = null;
+      entry.sweep = null;
     }
     fxSys.reset();
   }

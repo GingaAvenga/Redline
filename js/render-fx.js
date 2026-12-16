@@ -1,6 +1,7 @@
 // 3D race FX system: contact-patch tire/mud ribbons, pixel-volumetric smoke & fire, sparks with glow sprites, debris, shockwave rings, and track spills.
 import * as THREE from 'three';
 import { pose } from './geometry.js';
+import { MAX_TRACK_DEBRIS, MAX_SPILLS } from './data.js';
 import { computeImpactShake } from './track3d-math.js';
 import { getDebrisGeometry, buildDebrisPartMesh } from './cars3d.js';
 
@@ -8,6 +9,8 @@ export function createFxSystem(scene, view) {
   const { toWorld, carWorldPose } = view;
   const MAX_RIBBON_QUADS = 3000, MAX_VOL = 4096, MAX_SCORCH = 64, MAX_PARTS = 420, MAX_DEBRIS = 520, MAX_RINGS = 16;
   let wheelTrails = new Map(), volTime = 0, sparks = [], debris = [], rings = [], spillMeshes = new Map(), trackDebrisMeshes = new Map(), shake = 0, flashT = 0;
+  let fragmentHead = 0, sparkHead = 0;
+  const spareFragments = [], spareSparks = [];
 
   const fxGroup = new THREE.Group();
   scene.add(fxGroup);
@@ -502,6 +505,8 @@ export function createFxSystem(scene, view) {
     debrisPools[dk] = makeInstPool(debrisGeos[dk] || debrisGeo, mat, MAX_DEBRIS, { hasAlpha: true, hasColor: true, castShadow: true });
   }
   const spillGeo = new THREE.PlaneGeometry(2, 2);
+  const decalPool = [], activeSpillIds = new Set(), activeDebrisIds = new Set();
+  const sweepCars = [], debCounts = {}, carPose = {}, worldPos = {};
   spillGeo.rotateX(-Math.PI / 2);
   const makeSpillTex = kind => {
     const c = document.createElement('canvas');
@@ -510,9 +515,10 @@ export function createFxSystem(scene, view) {
     const isGravel = kind === 'gravel';
     const isGrass = kind === 'grass_clippings';
     const isMud = kind === 'dark_mud';
+    const fluid = kind === 'oil' || kind === 'coolant';
     let seed = isGravel ? 1337 : isGrass ? 7331 : isMud ? 9001 : 4242;
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-    const streakCol = isGravel ? '184,164,130' : isGrass ? '82,114,42' : isMud ? '50,36,24' : '96,72,46';
+    const streakCol = kind === 'oil' ? '13,14,22' : kind === 'coolant' ? '69,149,139' : isGravel ? '184,164,130' : isGrass ? '82,114,42' : isMud ? '50,36,24' : '96,72,46';
     // Wispy longitudinal streaks (no round polka-dot blob)
     for (let s = 0; s < 14; s++) {
       const x0 = 8 + rnd() * 34;
@@ -526,7 +532,7 @@ export function createFxSystem(scene, view) {
       lg.addColorStop(0.70, `rgba(${streakCol},${(aPeak * 0.72).toFixed(2)})`);
       lg.addColorStop(1, `rgba(${streakCol},0)`);
       g.strokeStyle = lg;
-      g.lineWidth = (isMud ? 3.2 : 2.5) + rnd() * 6.5;
+      g.lineWidth = (fluid ? 12 : isMud ? 3.2 : 2.5) + rnd() * 6.5;
       g.lineCap = 'round';
       g.beginPath();
       g.moveTo(x0, y0);
@@ -534,7 +540,7 @@ export function createFxSystem(scene, view) {
       g.stroke();
     }
     // Scattered loose grains, shredded blades, or wet mud clods flung along the streak
-    const nGrains = isGravel ? 240 : isGrass ? 230 : isMud ? 180 : 190;
+    const nGrains = fluid ? 0 : isGravel ? 240 : isGrass ? 230 : isMud ? 180 : 190;
     for (let k = 0; k < nGrains; k++) {
       const u = (rnd() + rnd()) * 0.5; // denser in middle along length
       const x = 6 + u * 116;
@@ -564,6 +570,8 @@ export function createFxSystem(scene, view) {
   };
   const SPILL_TEX_SIZE = 128;
   const SPILL_TEX = {
+    oil: makeSpillTex('oil'),
+    coolant: makeSpillTex('coolant'),
     gravel: makeSpillTex('gravel'),
     dirt: makeSpillTex('dirt'),
     grass_clippings: makeSpillTex('grass_clippings'),
@@ -581,14 +589,19 @@ export function createFxSystem(scene, view) {
     ctx.drawImage(src, -SPILL_TEX_SIZE * 0.5, -SPILL_TEX_SIZE * 0.5, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
     ctx.restore();
   }
-  function createSpillCanvas(kind, ang, seed) {
+  function createSpillDecal() {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = SPILL_TEX_SIZE;
     const ctx = canvas.getContext('2d');
-    stampSpillTexture(ctx, kind, ang, seed, 1);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    return { canvas, ctx, tex };
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1,
+    });
+    const mesh = new THREE.Mesh(spillGeo, mat);
+    mesh.renderOrder = 16;
+    return { mesh, ctx, tex, depositVer: 0, dirty: false };
   }
 
   function disposeDebrisMesh(obj) {
@@ -615,11 +628,14 @@ export function createFxSystem(scene, view) {
     if (sparkGlowPool) sparkGlowPool.inst.count = 0;
     ringPool.inst.count = 0;
     for (const dk in debrisPools) debrisPools[dk].inst.count = 0;
-    for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); rec.mesh.material.dispose(); rec.tex.dispose(); }
+    for (const rec of spillMeshes.values()) { fxGroup.remove(rec.mesh); decalPool.push(rec); }
     for (const obj of trackDebrisMeshes.values()) { fxGroup.remove(obj); disposeDebrisMesh(obj); }
     spillMeshes.clear();
     trackDebrisMeshes.clear();
-    debris = []; volActive = 0; sparks = []; rings = [];
+    while (debris.length) spareFragments.push(debris.pop());
+    while (sparks.length) spareSparks.push(sparks.pop());
+    sparkHead = fragmentHead = volActive = 0;
+    rings.length = 0;
   }
 
   function resetFx() {
@@ -635,22 +651,21 @@ export function createFxSystem(scene, view) {
     const w = toWorld(wx, wy, s, 0);
     const sz = isSpark ? rMeters * scale : Math.max(0.02, rMeters * scale * 1.05);
     if (isSpark) {
-      if (sparks.length >= MAX_PARTS) sparks.shift();
+      const p = sparks.length < MAX_PARTS ? spareSparks.pop() || {} : sparks[sparkHead++ % MAX_PARTS];
+      if (sparks.length < MAX_PARTS) sparks.push(p);
       _dummy.position.set(w.x, w.y + sz * 0.5, w.z);
       _dummy.rotation.set(0, 0, 0);
       _dummy.scale.setScalar(sz);
       _dummy.lookAt(w.x + vx * scale, w.y + sz * 0.5 + 2.8 * scale, w.z + vy * scale);
       _dummy.updateMatrix();
       _col.set(col);
-      sparks.push({
-        x: w.x, y: w.y + sz, z: w.z, groundY: w.y + sz * 0.5,
-        vx: vx * scale, vy: 2.8 * scale, vz: vy * scale,
-        length: scale * Math.min(1.35, 0.24 + Math.hypot(vx, vy) * 0.025),
-        rx: _dummy.rotation.x, ry: _dummy.rotation.y, rz: _dummy.rotation.z,
-        s: sz, t: 0, life,
-        r: _col.r * 1.6, g: _col.g * 1.6, b: _col.b * 1.6,
-        gr: _col.r, gg: _col.g, gb: _col.b,
-      });
+      p.x = w.x; p.y = w.y + sz; p.z = w.z; p.groundY = w.y + sz * 0.5;
+      p.vx = vx * scale; p.vy = 2.8 * scale; p.vz = vy * scale;
+      p.length = scale * Math.min(1.35, 0.24 + Math.hypot(vx, vy) * 0.025);
+      p.rx = _dummy.rotation.x; p.ry = _dummy.rotation.y; p.rz = _dummy.rotation.z;
+      p.s = sz; p.t = 0; p.life = life;
+      p.r = _col.r * 1.6; p.g = _col.g * 1.6; p.b = _col.b * 1.6;
+      p.gr = _col.r; p.gg = _col.g; p.gb = _col.b;
       return;
     }
     let idx = volActive;
@@ -765,7 +780,8 @@ export function createFxSystem(scene, view) {
 
   function spawnDebris(wx, wy, s, vx, vz, kind, col, carW, opts) {
     const scale = view.getScale();
-    if (debris.length >= MAX_DEBRIS) debris.shift();
+    const d = debris.length < MAX_DEBRIS ? spareFragments.pop() || {} : debris[fragmentHead++ % MAX_DEBRIS];
+    if (debris.length < MAX_DEBRIS) debris.push(d);
     const w = toWorld(wx, wy, s, 0);
     const worldUnits = !!(opts && (opts.worldUnits || Number.isFinite(opts.sxM)));
     const dk = debrisPools[kind] ? kind : 'carbon';
@@ -796,20 +812,19 @@ export function createFxSystem(scene, view) {
     const spinDamp = opts && Number.isFinite(opts.spinDamp) ? opts.spinDamp : 1;
     const settleFadeSec = opts && Number.isFinite(opts.settleFadeSec) ? opts.settleFadeSec : 0;
     const maxLifeSec = opts && Number.isFinite(opts.maxLifeSec) ? opts.maxLifeSec : 0;
-    debris.push({
-      kind: dk,
-      x: w.x, y: y0, z: w.z, groundY,
-      rotX: opts?.rotX ?? 0, rotY: opts?.rotY ?? 0, rotZ: opts?.rotZ ?? 0,
-      sx, sy, sz,
-      vx: vx * scale, vy, vz: vz * scale,
-      grav, settleVy, restitution, spinDamp,
-      rx: opts?.rx ?? (Math.random() - 0.5) * spin,
-      ry: opts?.ry ?? (Math.random() - 0.5) * spin,
-      rz: opts?.rz ?? (Math.random() - 0.5) * spin,
-      drag, vertDrag, t: 0, settledT: 0, settleFadeSec, maxLifeSec,
-      moving: true, sweeps: 0, fade: 1,
-      r: _col.r, g: _col.g, b: _col.b,
-    });
+    d.kind = dk;
+    d.x = w.x; d.y = y0; d.z = w.z; d.groundY = groundY;
+    d.rotX = opts?.rotX ?? 0; d.rotY = opts?.rotY ?? 0; d.rotZ = opts?.rotZ ?? 0;
+    d.sx = sx; d.sy = sy; d.sz = sz;
+    d.vx = vx * scale; d.vy = vy; d.vz = vz * scale;
+    d.grav = grav; d.settleVy = settleVy; d.restitution = restitution; d.spinDamp = spinDamp;
+    d.rx = opts?.rx ?? (Math.random() - 0.5) * spin;
+    d.ry = opts?.ry ?? (Math.random() - 0.5) * spin;
+    d.rz = opts?.rz ?? (Math.random() - 0.5) * spin;
+    d.drag = drag; d.vertDrag = vertDrag; d.t = d.settledT = 0;
+    d.settleFadeSec = settleFadeSec; d.maxLifeSec = maxLifeSec;
+    d.moving = true; d.sweeps = 0; d.fade = 1;
+    d.r = _col.r; d.g = _col.g; d.b = _col.b;
   }
 
   function spawnGrassRoost(wx, wy, s, tireAng, wheelRadius, vWx, vWy, speedMps, slipG, spinningW, torn, count) {
@@ -1028,6 +1043,7 @@ export function createFxSystem(scene, view) {
           emit(q.x, q.y, e.s, (Math.random() - 0.5) * u * 1.0, (Math.random() - 0.5) * u * 1.0, carW * 0.14, 0x26282c, 0.36, 'wreck');
         }
       } else if (e.type === 'spill' || e.type === 'spillKick') {
+        if (e.kind === 'oil' || e.kind === 'coolant') continue;
         const col = e.kind === 'gravel' ? 0xc8b28e : e.kind === 'grass_clippings' ? 0x6b5a42 : e.kind === 'dark_mud' ? 0x3b2c1d : 0x7d6245;
         const hexCol = e.kind === 'gravel' ? '#b8a484' : e.kind === 'grass_clippings' ? '#4f7628' : e.kind === 'dark_mud' ? '#2f2216' : '#6b533b';
         const wx = Number.isFinite(e.wx) ? e.wx : pose(G, e.s, e.d).x;
@@ -1109,30 +1125,28 @@ export function createFxSystem(scene, view) {
     const carW = R.W || R.L * 0.42;
       // Sync dynamic dirt/gravel spill patches on track and carve clean lines where vehicles drive through
       const spills = R.spills || [];
-      const activeSpillIds = new Set();
-      for (let i = 0; i < spills.length; i++) {
+      activeSpillIds.clear();
+      const spillCount = Math.min(MAX_SPILLS, spills.length);
+      for (let i = 0; i < spillCount; i++) activeSpillIds.add(spills[i].id);
+      for (const [id, rec] of spillMeshes) {
+        if (!activeSpillIds.has(id)) {
+          fxGroup.remove(rec.mesh);
+          decalPool.push(rec);
+          spillMeshes.delete(id);
+        }
+      }
+      for (let i = 0; i < spillCount; i++) {
         const sp = spills[i];
-        activeSpillIds.add(sp.id);
         let rec = spillMeshes.get(sp.id);
         if (!rec) {
-          const { canvas, ctx, tex } = createSpillCanvas(sp.kind, sp.ang, sp.seed);
-          const mat = new THREE.MeshBasicMaterial({
-            map: tex,
-            transparent: true,
-            opacity: 0.5,
-            depthWrite: false,
-            polygonOffset: true,
-            polygonOffsetFactor: -0.5,
-            polygonOffsetUnits: -1,
-          });
-          const mesh = new THREE.Mesh(spillGeo, mat);
-          const w = toWorld(sp.wx, sp.wy, sp.s, sp.d);
-          mesh.position.set(w.x, w.y + 0.0055, w.z);
-          mesh.rotation.y = 0;
-          mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
-          mesh.renderOrder = 16;
-          fxGroup.add(mesh);
-          rec = { mesh, canvas, ctx, tex, depositVer: sp.depositVer || 1, dirty: false };
+          rec = decalPool.pop() || createSpillDecal();
+          rec.ctx.clearRect(0, 0, SPILL_TEX_SIZE, SPILL_TEX_SIZE);
+          stampSpillTexture(rec.ctx, sp.kind, sp.ang, sp.seed);
+          rec.tex.needsUpdate = true;
+          rec.depositVer = sp.depositVer || 1;
+          const w = toWorld(sp.wx, sp.wy, sp.s, sp.d, worldPos);
+          rec.mesh.position.set(w.x, w.y + 0.0055, w.z);
+          fxGroup.add(rec.mesh);
           spillMeshes.set(sp.id, rec);
         } else if ((sp.depositVer || 1) > rec.depositVer) {
           stampSpillTexture(rec.ctx, sp.kind, sp.ang, (sp.seed || 0) + sp.depositVer * 17, 0.55);
@@ -1140,24 +1154,23 @@ export function createFxSystem(scene, view) {
           rec.tex.needsUpdate = true;
         }
         rec.mesh.material.opacity = Math.min(0.88, 0.18 + (sp.peak ?? sp.amount) * 0.72);
-        rec.mesh.scale.setScalar(Math.max(0.15, sp.r * scale));
+        rec.mesh.scale.setScalar(sp.r * scale);
       }
-      for (const [id, rec] of spillMeshes.entries()) {
-        if (!activeSpillIds.has(id)) {
-          fxGroup.remove(rec.mesh);
-          rec.mesh.material.dispose();
-          rec.tex.dispose();
-          spillMeshes.delete(id);
-        }
-      }
-
       // Sync persistent physics-simulated track debris (R.debris) using real detached part geometry when available
       const tDebris = R.debris || [];
-      const activeDebrisIds = new Set();
+      activeDebrisIds.clear();
+      const partCount = Math.min(MAX_TRACK_DEBRIS, tDebris.length);
+      for (let i = 0; i < partCount; i++) activeDebrisIds.add(tDebris[i].id);
+      for (const [id, obj] of trackDebrisMeshes) {
+        if (!activeDebrisIds.has(id)) {
+          fxGroup.remove(obj);
+          disposeDebrisMesh(obj);
+          trackDebrisMeshes.delete(id);
+        }
+      }
       const carLWorld = (R.L || 4.8) * scale;
-      for (let i = 0; i < tDebris.length; i++) {
+      for (let i = 0; i < partCount; i++) {
         const deb = tDebris[i];
-        activeDebrisIds.add(deb.id);
         let obj = trackDebrisMeshes.get(deb.id);
         if (!obj) {
           obj = buildDebrisPartMesh(deb.carKind || R.carKind, deb.slot, deb.variantId || 'default', carLWorld, deb.c1, deb.c2, deb.debrisKind || 'carbon', !!deb.shattered);
@@ -1165,44 +1178,43 @@ export function createFxSystem(scene, view) {
           fxGroup.add(obj);
           trackDebrisMeshes.set(deb.id, obj);
         }
-        const w = toWorld(deb.x, deb.y, deb.s, deb.d);
-        obj.position.set(w.x, w.y + 0.02 + Math.max(0, deb.z || 0) * scale, w.z);
+        const w = toWorld(deb.x, deb.y, deb.s, deb.d, worldPos);
+        const clearance = deb.shattered ? 0.025 : deb.slot === 'wheels' ? 0.30 : 0.09;
+        obj.position.set(w.x, w.y + (clearance + Math.max(0, deb.z || 0)) * scale, w.z);
         obj.rotation.set(deb.rx || 0, -(deb.theta || 0), deb.rz || 0);
-      }
-      for (const [id, obj] of trackDebrisMeshes.entries()) {
-        if (!activeDebrisIds.has(id)) {
-          fxGroup.remove(obj);
-          disposeDebrisMesh(obj);
-          trackDebrisMeshes.delete(id);
-        }
       }
 
       // Collect moving vehicles to carve clean tracks through spills and sweep settled 3D debris
-      const sweepCars = [];
+      sweepCars.length = 0;
       const lfSw = R.veh ? R.veh.lf : R.L * 0.30;
       const lrSw = R.veh ? R.veh.lr : R.L * 0.30;
       const halfTSw = R.veh ? R.veh.trackW * 0.5 : carW * 0.42;
       for (const c of R.cars) {
         const entry = carMeshes.get(c.id);
         if (!entry) continue;
-        const wq = carWorldPose(c);
+        const wq = carWorldPose(c, carPose);
         const ang = Number.isFinite(c.theta) ? wq.a : wq.a + (c.yaw || 0);
         const cosA = Math.cos(ang), sinA = Math.sin(ang);
-        const curWheels = [
-          { x: wq.x + cosA * lfSw - sinA * halfTSw, y: wq.y + sinA * lfSw + cosA * halfTSw },
-          { x: wq.x + cosA * lfSw + sinA * halfTSw, y: wq.y + sinA * lfSw - cosA * halfTSw },
-          { x: wq.x - cosA * lrSw - sinA * halfTSw, y: wq.y - sinA * lrSw + cosA * halfTSw },
-          { x: wq.x - cosA * lrSw + sinA * halfTSw, y: wq.y - sinA * lrSw - cosA * halfTSw },
-        ];
-        if (c.v > 2 && (c.z || 0) < 0.35 && entry.prevPose && entry.prevWheels) {
-          const segDist = Math.hypot(wq.x - entry.prevPose.x, wq.y - entry.prevPose.y);
+        const sw = entry.sweep ??= { wheels: [{}, {}, {}, {}], prevWheels: [{}, {}, {}, {}] };
+        const cur = sw.prevWheels;
+        sw.prevWheels = sw.wheels;
+        sw.wheels = cur;
+        for (let i = 0; i < 4; i++) {
+          const x = i < 2 ? lfSw : -lrSw, y = i % 2 ? -halfTSw : halfTSw;
+          cur[i].x = wq.x + cosA * x - sinA * y;
+          cur[i].y = wq.y + sinA * x + cosA * y;
+        }
+        sw.px = sw.x; sw.py = sw.y;
+        sw.x = wq.x; sw.y = wq.y;
+        if (c.v > 2 && (c.z || 0) < 0.35 && sw.px !== undefined) {
+          const segDist = Math.hypot(sw.x - sw.px, sw.y - sw.py);
           if (segDist > 0.04 && segDist < 16) {
-            const cw = toWorld(wq.x, wq.y, c.s, c.d);
-            sweepCars.push({ c, x: wq.x, y: wq.y, px: entry.prevPose.x, py: entry.prevPose.y, wx: cw.x, wz: cw.z, cosA, sinA, v: c.v, segDist, wheels: curWheels, prevWheels: entry.prevWheels });
+            const cw = toWorld(sw.x, sw.y, c.s, c.d, worldPos);
+            sw.wx = cw.x; sw.wz = cw.z; sw.cosA = cosA; sw.sinA = sinA;
+            sw.c = c; sw.v = c.v; sw.segDist = segDist;
+            sweepCars.push(sw);
           }
         }
-        entry.prevPose = { x: wq.x, y: wq.y };
-        entry.prevWheels = curWheels;
       }
 
       if (spills.length && sweepCars.length) {
@@ -1254,7 +1266,6 @@ export function createFxSystem(scene, view) {
       // Update 3D FX particles, debris, and shockwave rings (instanced pools)
       const halfDebLenBase = R.L * 0.58 * scale;
       const halfDebWid = carW * 0.72 * scale;
-      const debCounts = {};
       for (const dk in debrisPools) debCounts[dk] = 0;
 
       for (let i = debris.length - 1; i >= 0; i--) {
@@ -1290,7 +1301,9 @@ export function createFxSystem(scene, view) {
         if (d.sweeps >= 4 || autoFade) {
           d.fade -= dt * 1.4;
           if (d.fade <= 0) {
-            debris.splice(i, 1);
+            spareFragments.push(d);
+            debris[i] = debris[debris.length - 1];
+            debris.pop();
             continue;
           }
         } else if (!d.moving && d.t >= 0.35 && sweepCars.length) {
@@ -1592,7 +1605,12 @@ export function createFxSystem(scene, view) {
       let sparkCount = 0;
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i]; p.t += dt;
-        if (p.t >= p.life) { sparks.splice(i, 1); continue; }
+        if (p.t >= p.life) {
+          spareSparks.push(p);
+          sparks[i] = sparks[sparks.length - 1];
+          sparks.pop();
+          continue;
+        }
         p.vy -= 9.81 * scale * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;

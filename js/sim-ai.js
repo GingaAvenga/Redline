@@ -1,7 +1,7 @@
 // AI driver: tactical racing line, overtaking/defence, speed planning, steering, pedals, and spin recovery.
 import { lineAt, idx, pose, project, pitOffsetAt } from './geometry.js';
 import { maxCornerSpeedTrig } from './physics.js';
-import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, refLineAt, refLineD1At, clampInside, querySpill, retire, pitTargetD } from './sim-control.js';
+import { clamp, wrapA, gauss, gapOf, sGapOf, onTrack, wreckOnTrack, sRelOf, refLineAt, refLineD1At, clampInside, retire, pitTargetD } from './sim-control.js';
 
 import { sampleRoadGrip } from './track-evolution.js';
 
@@ -791,6 +791,7 @@ export function planSpeed(R, c, act, pace, lim, rng) {
     }
   }
   vd = applyTrafficBraking(R, c, act, vd, lim, cn, dragK, planTgt, vLatTrack, inLocalYellowSpeed);
+  if (c.hazardLift && !R.sc && !R.vsc) vd *= 1 - c.hazardLift;
   // Proactive kinematic speed curve while approaching a blocked or narrow hazard corridor
   if (c.intent === 'AVOIDING' && c._hazTight && c.recState === 'NORMAL') {
     const gW = c._hazGapW ?? 0;
@@ -944,8 +945,8 @@ export function steer(R, c) {
     else if (c.d < sense.wallLo) wallSteer = clamp((sense.wallLo - c.d) * 0.18, 0, 0.14);
   }
   const deltaTrack = (grassTouch ? deltaFF * 0.72 : deltaFF) + kPsi * (ePsi + psiEy) + edgeDamp + wallSteer;
-  // Compensate for bent suspension (steerBias) so a damaged car tracks straight instead of pulling into walls
-  const biasComp = (c.steerBias || 0) * 0.85;
+  // A driver can trim a steady pull, less so under braking and high aero load.
+  const biasComp = (c.steerBias || 0) * (0.53 + 0.26 * (c.drv?.skill ?? 0.6) - 0.14 * c.in.brk - 0.08 * Math.min(1, c.v * c.v / 4900));
   const grassStab = grassTouch ? 1.40 : (grassGuard ? 1.20 : 1.0);
   const rawStr = (deltaTrack / R.veh.maxSteer) * (1 - 0.30 * slideBlend) + (kBetaStr * grassStab) * betaClamped - (kOmega * grassStab) * ((c.omega || 0) - omegaRef) - biasComp;
   let strTgt = clamp(rawStr + (c.recState === 'NORMAL' && c.pitState === 'none' ? c.strNoise : 0), -1, 1);
@@ -1554,10 +1555,6 @@ export function think(R, c, act, rng, lim) {
       );
   if (R.sc <= 0 && cnNow < 0.15) {
     wantD = clamp(wantD, segLo, segHi);
-    const spAhead = querySpill(R, c.s + R.L * 3, wantD);
-    if (spAhead && spAhead.density > 0.25) {
-      wantD += (baseLine - wantD) * 0.5;
-    }
   }
   let A = null, ag = 1e9, lapper = false, haz = null, hg = 1e9; c.threat = false;
   let packNear = 0;
@@ -1799,9 +1796,17 @@ export function think(R, c, act, rng, lim) {
 
   // Skill-scaled avoidance of visible settled/slow track debris ahead
   let debHaz = null, debGap = 1e9, debHeavy = false;
-  if (R.debris && R.debris.length && c.pitState === 'none') {
+  c.hazardLift = 0;
+  if ((R.debris?.length || R.spills?.length || R.trackEvolution?.dirtRevision) && c.pitState === 'none') {
     const skill = c.drv?.skill ?? 0.6;
-    const debScan = clamp(R.L * 5 + c.v * (0.55 + 0.55 * skill), R.L * 6, R.L * 18);
+    let debScan = clamp(R.L * 5 + c.v * (0.55 + 0.55 * skill), R.L * 6, R.L * 18);
+    if (A && Math.abs(A.d - c.d) < R.W * 0.7) debScan = Math.min(debScan, ag + R.L * (1 + skill));
+    for (let g = 6; g < debScan; g += 6) {
+      if (Math.abs(wrapA(G.ang[idx(G, c.s + g)] - G.ang[c.segIdx])) > 0.48 + skill * 0.4) {
+        debScan = g;
+        break;
+      }
+    }
     let bestPrio = -1;
     for (let di = 0; di < R.debris.length; di++) {
       const deb = R.debris[di];
@@ -1823,6 +1828,7 @@ export function think(R, c, act, rng, lim) {
       }
     }
     if (debHaz) {
+      c.hazardLift = (debHeavy ? 0.14 : 0.035) * (0.5 + 0.5 * skill);
       const clr = R.W * 0.5 + (debHaz.radius || 0.4) + (debHeavy ? 0.55 : 0.25) * (0.7 + 0.6 * skill);
       const leftD = Math.max(lo, debHaz.d - clr);
       const rightD = Math.min(hi, debHaz.d + clr);
@@ -1834,6 +1840,30 @@ export function think(R, c, act, rng, lim) {
       if (debHeavy && debGap < R.L * 4.5 && c.reactT <= 0) {
         c.intent = 'AVOIDING';
         c.intentT = 0.22;
+      }
+    } else {
+      let worst = 0, patchD = 0;
+      for (let i = 0; i < R.spills.length; i++) {
+        const sp = R.spills[i], g = sGapOf(G, sp, c);
+        if (g <= 0 || g > debScan || Math.abs(sp.d - wantD) > sp.r + R.W * 0.45) continue;
+        const risk = sp.amount * (sp.kind === 'oil' ? 1 : sp.kind === 'coolant' ? 0.8 : 0.45);
+        if (risk > worst) { worst = risk; patchD = sp.d; }
+      }
+      if (R.trackEvolution?.dirtRevision) {
+        for (let g = 3; g < debScan; g += 5) {
+          for (let side = -1; side <= 1; side += 2) {
+            const d = wantD + side * R.veh.trackW * 0.5;
+            const risk = (0.95 - sampleRoadGrip(R, c.s + g, d)) * 3;
+            if (risk > worst) { worst = risk; patchD = d; }
+          }
+        }
+      }
+      if (worst > 0.1) {
+        c.hazardLift = worst * (0.08 + 0.12 * skill);
+        if (!beside && !haz) {
+          const side = Math.abs(wantD - patchD) > 0.2 ? Math.sign(wantD - patchD) : (hi - patchD > patchD - lo ? 1 : -1);
+          wantD = clamp(wantD + side * R.W * worst * skill, lo, hi);
+        }
       }
     }
   }

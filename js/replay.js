@@ -5,7 +5,7 @@ const wrapAngDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI
 const fmtClock = s => { const m = Math.floor(Math.max(0, s) / 60), r = Math.floor(Math.max(0, s) % 60); return `${m}:${String(r).padStart(2, '0')}`; };
 
 const fxTypes = new Set(['contact', 'wall', 'wheelRub', 'rub', 'interlock', 'rollImpact', 'partBreak',
-  'aeroLoss', 'landing', 'lockup', 'spin', 'kerbScrape', 'debrisShatter', 'blowup']);
+  'aeroLoss', 'landing', 'lockup', 'spin', 'kerbScrape', 'debrisShatter', 'debrisHit', 'blowup']);
 
 // Most wheel flags, surfaces and dirt values are unchanged for entire laps.
 // Reuse immutable snapshots without retaining mutable simulation arrays.
@@ -48,7 +48,7 @@ function damageSnapshot(slots, prev) {
   const result = {};
   for (const [name, part] of Object.entries(slots)) {
     const old = prev?.[name];
-    result[name] = old && old.D === part.D && old.dentVer === part.dentVer &&
+    result[name] = old && old.D === part.D && old.dentVer === part.dentVer && old.loose === part.loose &&
       old.detached === part.detached && old.biasSign === part.biasSign && old.intact === part.intact
       ? old : { ...part, dents: part.dents?.map(d => ({ ...d })) };
   }
@@ -102,6 +102,48 @@ export function findReplayPasses(race, frames) {
 }
 
 export function createReplayController({ $, esc, view, getRace, setPhase, showOv, onEvents }) {
+  // XOR is reversible. Keep changed RGBA texels and packed road cells (negative
+  // indices) in one 8 MiB ring, plus a single working copy while playing.
+  const capacity = 1 << 20;
+  let changes, head = 0, cursor = 0, terrain, road, lastRoad;
+  function recordScar(index, delta) {
+    if (!delta) return;
+    changes ??= new Int32Array(capacity * 2);
+    const slot = (head++ % capacity) * 2;
+    changes[slot] = index;
+    changes[slot + 1] = delta;
+  }
+  function seekScars(R, frame) {
+    if (!changes) return;
+    if (!terrain && !road) {
+      cursor = head;
+      if (R.surfaceDeform) {
+        const data = R.surfaceDeform.data.slice();
+        terrain = { ...R.surfaceDeform, data, words: new Uint32Array(data.buffer), recordScar: null };
+      }
+      if (R.trackEvolution) {
+        const pack = a => Uint8Array.from(a, v => Math.round(v * 255));
+        road = { dirt: pack(R.trackEvolution.dirt), gravel: pack(R.trackEvolution.gravel) };
+      }
+    }
+    let roadChanged = false;
+    while (cursor !== frame.scarHead) {
+      const slot = ((cursor < frame.scarHead ? cursor++ : --cursor) % capacity) * 2;
+      const i = changes[slot], delta = changes[slot + 1];
+      if (i >= 0) {
+        terrain.words[i] ^= delta;
+        terrain.ver++;
+      } else {
+        road.dirt[~i] ^= delta & 255;
+        road.gravel[~i] ^= delta >> 8;
+        roadChanged = true;
+      }
+    }
+    if (road && (roadChanged || lastRoad !== frame.trackEvolution)) {
+      lastRoad = frame.trackEvolution;
+      road = { ...lastRoad, dirt: road.dirt, gravel: road.gravel };
+    }
+  }
   const effects = [];
   let nextEffect = 0, passes = [], selectedPass = null;
   function seekEffects(t, includeStart = false) {
@@ -112,6 +154,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
   let replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
 
   function resetReplay() {
+    changes = terrain = road = lastRoad = null;
+    head = cursor = 0;
     effects.length = nextEffect = 0;
     selectedPass = null; passes = [];
     replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
@@ -120,8 +164,12 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   function captureReplayFrame(race) {
     if (!race) return;
-    if (replay.frames.length >= REPLAY_MAX_FRAMES) {
-      replay.frames.shift();
+    if (!replay.frames.length) {
+      race.recordScar = recordScar;
+      if (race.surfaceDeform) race.surfaceDeform.recordScar = recordScar;
+    }
+    if (replay.frames.length >= REPLAY_MAX_FRAMES || head - replay.frames[0]?.scarHead > capacity) {
+      do { replay.frames.shift(); } while (head - replay.frames[0]?.scarHead > capacity);
       const tMin = replay.frames[0]?.t ?? 0;
       while (effects.length && effects[0].t < tMin) effects.shift();
       if (replay.incidents.length && replay.incidents[0].t < tMin) {
@@ -131,12 +179,13 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const prev = replay.frames[replay.frames.length - 1];
     replay.frames.push({
       t: race.t,
+      scarHead: head, hasTerrain: !!race.surfaceDeform,
       trackEvolution: roadSnapshot(race, prev?.trackEvolution),
       debris: (race.debris || []).map((d, i) => {
         const old = prev?.debris[i];
         if (old?.id === d.id && old.settled && d.settled && old.x === d.x && old.y === d.y && old.shattered === d.shattered) return old;
         return { id: d.id, carKind: d.carKind, slot: d.slot, variantId: d.variantId, c1: d.c1, c2: d.c2,
-          debrisKind: d.debrisKind, shattered: d.shattered, settled: d.settled,
+          debrisKind: d.debrisKind, debrisClass: d.debrisClass, shattered: d.shattered, settled: d.settled,
           x: d.x, y: d.y, z: d.z, s: d.s, d: d.d, theta: d.theta, rx: d.rx, rz: d.rz };
       }),
       spills: (race.spills || []).map((s, i) => {
@@ -167,6 +216,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         done: !!c.done, ghost: !!c.ghost, laps: c.laps, lastLap: c.lastLap, mode: c.mode, stops: c.stops, wear: c.wear, tireTemp: c.tireTemp,
         intent: c.intent, rec: c.rec, recState: c.recState, spinT: c.spinT, vx: c.vx, vy: c.vy,
         omega: c.omega, wheels: wheelState(c, prev?.cars[i]?.wheels),
+        jolt: c.jolt || 0, isAirborne: !!c.isAirborne,
         out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
         str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
         frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
@@ -190,7 +240,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     for (const e of evs) {
       if (fxTypes.has(e.type)) {
         // Keep the impact point and impulse, never references to live cars.
-        const { a, b, c, launched, ...data } = e;
+        const { a, b, c, launched, deb, ...data } = e;
         effects.push({ t: race.t, data, a: a?.id, b: b?.id, c: c?.id });
       }
       let type = '', carId = 0, label = '';
@@ -220,6 +270,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       if (frames[mid].t <= tc) lo = mid; else hi = mid;
     }
     const f0 = frames[lo], f1 = frames[hi];
+    seekScars(R, f0);
     const a = f1.t > f0.t ? (tc - f0.t) / (f1.t - f0.t) : 0;
     const L = R.G.L;
     const cars = f0.cars.map((c0, idx) => {
@@ -234,6 +285,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         done: c0.done, ghost: c0.ghost, laps: c0.laps, lastLap: c0.lastLap, mode: c0.mode, stops: c0.stops, wear: c0.wear, tireTemp: c0.tireTemp,
         intent: c0.intent, rec: c0.rec, recState: c0.recState, spinT: c0.spinT, vx: c0.vx, vy: c0.vy,
         omega: c0.omega, ...c0.wheels,
+        jolt: c0.jolt + (c1.jolt - c0.jolt) * k, isAirborne: c0.isAirborne,
         p: c0.p + (c1.p - c0.p) * k,
         s: ((c0.s + ds * k) % L + L) % L,
         d: c0.d + (c1.d - c0.d) * k,
@@ -270,10 +322,20 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         in: { str: s0.str + (s1.str - s0.str) * k },
       };
     }
+    const debris = f0.debris.map((d, i) => {
+      if (d.settled || !Number.isFinite(d.theta) || !a) return d;
+      const next = f1.debris[i]?.id === d.id ? f1.debris[i] : f1.debris.find(o => o.id === d.id);
+      if (!next) return d;
+      const ds = next.s - d.s;
+      return { ...d, x: d.x + (next.x - d.x) * a, y: d.y + (next.y - d.y) * a, z: d.z + (next.z - d.z) * a,
+        s: (d.s + (ds - Math.round(ds / L) * L) * a + L) % L, d: d.d + (next.d - d.d) * a,
+        theta: d.theta + wrapAngDiff(d.theta, next.theta) * a, rx: d.rx + (next.rx - d.rx) * a, rz: d.rz + (next.rz - d.rz) * a };
+    });
     // standings() needs the frame's car objects, in classification order.
     const order = (R.order || []).map(c => cars[c.id]).filter(c => c.done);
     return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar,
-      trackEvolution: f0.trackEvolution, debris: f0.debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
+      surfaceDeform: f0.hasTerrain ? terrain || R.surfaceDeform : null,
+      trackEvolution: f0.trackEvolution && (road || f0.trackEvolution), debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {

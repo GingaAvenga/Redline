@@ -252,7 +252,7 @@ export function getSharedAssets() {
   return _shared;
 }
 
-function getPooledMat(key, factory) {
+export function getPooledMat(key, factory) {
   const map = getSharedAssets().extraMats;
   let m = map.get(key);
   if (!m) {

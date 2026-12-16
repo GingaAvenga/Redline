@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as geometryMod from '../js/geometry.js';
+import * as dataMod from '../js/data.js';
 
 globalThis.document = {
   createElement() {
@@ -87,12 +88,13 @@ function loadRenderFx(THREE) {
   let src = readFileSync(new URL('../js/render-fx.js', import.meta.url), 'utf8')
     .replace(/^import\s+\*\s+as\s+THREE\s+from\s+['"]three['"];\s*$/gm, '')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/geometry\.js['"];\s*$/gm, 'const {$1} = __geo;')
+    .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/data\.js['"];\s*$/gm, 'const {$1} = __data;')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/track3d-math\.js['"];\s*$/gm, 'const {$1} = __t3d;')
     .replace(/^import\s+\{([^}]+)\}\s+from\s+['"]\.\/cars3d\.js['"];\s*$/gm, 'const {$1} = __cars3d;')
     .replace(/^export\s+function\s+createFxSystem/gm, 'function createFxSystem');
   const __cars3d = { getDebrisGeometry: () => new THREE.BoxGeometry(), buildDebrisPartMesh: () => new THREE.Group() };
   const __t3d = { computeImpactShake: () => 0 };
-  return new Function('THREE', '__geo', '__t3d', '__cars3d', `${src}\nreturn { createFxSystem };`)(THREE, geometryMod, __t3d, __cars3d);
+  return new Function('THREE', '__geo', '__t3d', '__cars3d', '__data', `${src}\nreturn { createFxSystem };`)(THREE, geometryMod, __t3d, __cars3d, dataMod);
 }
 
 const THREE = createThreeMock();
