@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildEnvCache, themeFor } from '../js/render-env.js';
+import { buildEnvCache, inPoly, themeFor } from '../js/render-env.js';
 import { buildTrackArt, drawCar, drawCarDot } from '../js/render-art.js';
 import {
   pitRoadCenterD,
@@ -163,11 +163,14 @@ for (const [id, tr] of Object.entries(TRACKS)) {
   const keptBldgs = [];
   for (const item of envCache) {
     if (!item.f.outer) continue;
-    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3)) {
+    if (item.kind === 'building' && clearance.isPolyClear(item.f.outer, 1.3, item.f.holes)) {
       keptBldgs.push(item.bbox);
       assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.3, `${id} kept building vertex too close`);
     }
-    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2)) {
+    if (item.kind === 'grandstand' && clearance.isPolyClear(item.f.outer, 1.2, item.f.holes)) {
+      for (let i = 0; i < G.N; i += 10) {
+        assert.ok(!inPoly(G.cx[i], G.cy[i], item.f.outer, item.f.holes), id + ' grandstand crosses racing surface');
+      }
       assert.ok(clearance.asphaltClearance(item.f.outer[0][0], item.f.outer[0][1]) >= 1.2, `${id} kept grandstand vertex too close`);
     }
   }

@@ -58,7 +58,7 @@ export function buildOsmScenery(ctx) {
         if (g) polyBuckets.asphalt_paddock.push(g);
         osmExcludePolys.push({ bbox, outer: f.outer, holes: f.holes });
       } else if (kind === 'building') {
-        if (!clearance.isPolyClear(f.outer, 1.3)) continue;
+        if (!clearance.isPolyClear(f.outer, 1.3, f.holes)) continue;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
         const nt = clearance.nearestTrack(cx, cy);
         osmBuildingsBox.push(bbox);
@@ -91,7 +91,7 @@ export function buildOsmScenery(ctx) {
         const ex = extrudeBuildingGeos(f.outer, f.holes, toWorld, 0.02, hWorld, wc, rc, scale, null, isMed ? 12 : 20);
         if (ex) { bldgWallGeos.push(ex.wallGeo); bldgRoofGeos.push(ex.roofGeo); }
       } else if (kind === 'grandstand' && item.gs) {
-        if (!clearance.isPolyClear(f.outer, 1.2)) continue;
+        if (!clearance.isPolyClear(f.outer, 1.2, f.holes)) continue;
         hasOsmGrandstands = true;
         const cx = (bbox.minX + bbox.maxX) * 0.5, cy = (bbox.minY + bbox.maxY) * 0.5;
         const inFront = isCamForeground(cx, cy);
@@ -475,6 +475,7 @@ export function buildChaseScenery(ctx, osmBuildingsBox, barrierRuns = []) {
       dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
       postInst.setMatrixAt(i, dummy.matrix);
     }
+    ctx.markOccluder(postInst);
     group.add(postInst);
 
     if (fenceGeos.length) {
@@ -828,7 +829,7 @@ export function createOccluderGhoster(mask) {
                 float occ = 0.0;
                 vec2 projXZ = vOccWorldPos.xz - vOccWorldPos.y * uOccCam.xy;
                 vec2 muv = (projXZ - uOccBounds.xy) * uOccBounds.zw;
-                if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+                if (uOccCam.z < 1.5 && muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
                   occ = texture2D(uOccMask, muv).r;
                 }
                 if (uOccFocus.w > 0.01) {
@@ -848,7 +849,7 @@ export function createOccluderGhoster(mask) {
                   float bIdx = (2.0 * b0.x + 3.0 * b0.y - 4.0 * b0.x * b0.y) * 4.0
                              + (2.0 * b1.x + 3.0 * b1.y - 4.0 * b1.x * b1.y);
                   float thresh = (bIdx + 0.5) / 16.0;
-                  float keep = mix(1.0, 0.12, occ);
+                  float keep = mix(1.0, uOccCam.z > 1.5 ? 0.0 : 0.12, occ);
                   if (thresh > keep) discard;
                 }
               }
@@ -859,6 +860,13 @@ export function createOccluderGhoster(mask) {
     });
   };
   const setView = (camMode, camOffset, fx, fy, fz, focusR) => {
+    if (camMode === 'trackside') {
+      // Fade only foreground scenery on this post's actual sightline.
+      uniforms.uOccCam.value.set(0, 0, 2, 0.01);
+      uniforms.uOccFocus.value.set(fx, fy, fz, focusR);
+      uniforms.uOccCamDir.value.set(camOffset.x - fx, camOffset.y - fy, camOffset.z - fz).normalize();
+      return;
+    }
     if (camMode === 'ground') {
       uniforms.uOccCam.value.set(0, 0, 0, 0.06);
       uniforms.uOccFocus.value.set(0, 0, 0, 0);

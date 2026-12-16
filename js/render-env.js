@@ -148,7 +148,7 @@ export function inPoly(x, y, outer, holes) {
   return true;
 }
 
-function bboxOfPoints(pts) {
+export function bboxOfPoints(pts) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < pts.length; i++) {
     const x = pts[i][0], y = pts[i][1];

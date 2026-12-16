@@ -818,7 +818,7 @@ function loop(now) {
       view.cutTo(moment.carId);
       $('tvcap').hidden = true;
     } else {
-      const nextId = directShot(tv, drawR, rawDt);
+      const nextId = directShot(tv, drawR, rawDt, view.holdingTrackside(drawR.t));
       view.setFocusGroup(tv.focusIds);
       view.cutTo(nextId);
       const cap = $('tvcap'); cap.hidden = false; if (cap.textContent !== tv.label) cap.textContent = tv.label;

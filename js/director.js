@@ -203,7 +203,7 @@ function scoreCar(d, R, order, i, n) {
 }
 
 // Advance the director by dt seconds of real time; returns the id of the car to follow.
-export function directShot(d, R, dt) {
+export function directShot(d, R, dt, holdCamera = false) {
   // A replay seek invalidates position changes and incident timers.
   if (R.t < d.lastT || R.t - d.lastT > 2) Object.assign(d, createDirector());
   d.lastT = R.t;
@@ -234,7 +234,7 @@ export function directShot(d, R, dt) {
   const rival = R.cars[d.duelId];
   const holdPair = !R.sc && !R.vsc && d.duelT > 0 && cur && rival && !rival.out && !rival.done &&
     cur.pitState === 'none' && rival.pitState === 'none' && Math.abs(cur.p - rival.p) * (R.base || 60) < 0.7;
-  const canSwitch = lost || urgentCut || (!holdPair && clearMargin && d.evalT >= EVAL_INTERVAL && (d.shotT >= MIN_SHOT || d.dullT >= STALE_SHOT));
+  const canSwitch = lost || urgentCut || (!holdCamera && !holdPair && clearMargin && d.evalT >= EVAL_INTERVAL && (d.shotT >= MIN_SHOT || d.dullT >= STALE_SHOT));
 
   if (canSwitch) {
     const pick = best || order.find(c => !c.out && !c.done && c.me) || order.find(c => !c.out && !c.done) || R.cars[0];

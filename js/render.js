@@ -1,7 +1,7 @@
 // Drawing: 3D sunlit isometric diorama with procedural sky IBL, dynamic soft shadows,
 // OSM scenery, broadcast follow camera, vehicle sync, and 2D HUD / FX orchestration.
 import * as THREE from 'three';
-import { tracksideShot } from './trackside.js';
+import { tracksideShot, holdingPost } from './trackside.js';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, computeRigidTumbleBlend } from './cars3d.js';
@@ -221,6 +221,8 @@ export function makeView(cv) {
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.02, 2200);
+  const postAim = new THREE.Vector3();
+  let shotSpread = 0;
   let camMode = 'iso', post = null, lensZoom = 1;
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
@@ -234,7 +236,7 @@ export function makeView(cv) {
   let orbitPitch = ORBIT_DEF_PITCH, targetOrbitPitch = ORBIT_DEF_PITCH;
   let orbitDist = ORBIT_DEF_DIST, targetOrbitDist = ORBIT_DEF_DIST;
   let orbitInit = false, orbitIdleT = 99;
-  let activeCamera = camMode === 'ground' ? perspCamera : camera;
+  let activeCamera = camMode === 'ground' || camMode === 'trackside' ? perspCamera : camera;
   let shadowExtent = 0;
   let camPitch = ELEVATION, targetPitch = ELEVATION;
   let camYaw = AZIMUTH, targetYaw = AZIMUTH;
@@ -972,6 +974,7 @@ export function makeView(cv) {
       const last = post;
       post = tracksideShot(post, R, tgt);
       const perch = P(post.s, post.d);
+      const cut = last !== post;
       const subject = toWorld(tgt.x, tgt.y, tgt.s, tgt.d);
       const other = R.cars[focusGroupIds.find(id => id !== tgt.id)] ||
         R.cars[tgt.battlePlan?.targetId] || R.cars.find(c => c !== tgt && Math.abs(c.p - tgt.p) * G.L < R.L * 2);
@@ -984,16 +987,29 @@ export function makeView(cv) {
         subject.z += (other.y - tgt.y) * scale * mix;
         spread = distance * mix;
       }
-      subject.y += (R.L * 0.14 + (tgt.z || 0)) * scale;
+      // The tripod and its microphone stay still. Lead a moving subject
+      // slightly to absorb pan lag, and bound drift during a close flyby.
+      const velocity = Math.hypot(tgt.vx || 0, tgt.vy || 0);
+      const lead = Math.min(.09, .65 * R.L / Math.max(1, velocity));
+      subject.x += (tgt.vx || 0) * lead * scale;
+      subject.z += (tgt.vy || 0) * lead * scale;
+      subject.y += (R.L * .18 + (tgt.z || 0)) * scale;
+      const snap = cut || calm;
+      const pan = snap ? 1 : expAlpha(dt * playbackRate, .075);
+      postAim.lerp(subject, pan);
+      const error = postAim.distanceTo(subject);
+      if (error > carL * .65) postAim.lerp(subject, 1 - carL * .65 / error);
+      shotSpread += (spread - shotSpread) * (snap ? 1 : expAlpha(dt, spread > shotSpread ? .12 : .4));
       perspCamera.position.set(perch.x, perch.z + post.height * scale, perch.y);
-      const range = Math.max(1, Math.hypot(subject.x - perch.x, subject.z - perch.y, subject.y - perspCamera.position.y) / scale);
-      const span = (2.4 * R.L + spread * 1.4) / Math.min(1.75, aspect);
-      const fov = Math.min(82, Math.max(11, 114.59 * Math.atan(span / (range * lensZoom))));
-      perspCamera.fov += (fov - perspCamera.fov) * (last !== post || calm ? 1 : expAlpha(dt, 0.11));
+      const range = Math.max(1, perspCamera.position.distanceTo(postAim) / scale);
+      const span = (1.95 * R.L + 1.3 * shotSpread) / Math.min(1.85, aspect);
+      const fov = Math.min(68, Math.max(4, 2 * Math.atan(span / (range * lensZoom)) * 180 / Math.PI));
+      const zoomTime = fov > perspCamera.fov ? .10 : .27;
+      perspCamera.fov += (fov - perspCamera.fov) * (snap ? 1 : expAlpha(dt * playbackRate, zoomTime));
       perspCamera.aspect = aspect;
       perspCamera.near = Math.max(0.015, 0.45 * scale);
       perspCamera.updateProjectionMatrix();
-      perspCamera.lookAt(subject.x, subject.y, subject.z);
+      perspCamera.lookAt(postAim);
       if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
       skyMesh.visible = true;
       updateDynamicShadows(subject.x, subject.z, 36, 36);
@@ -1718,17 +1734,21 @@ export function makeView(cv) {
     fxSys.update(R, dt);
 
     if (trackObj && trackObj.setOccluderView) {
-      const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
-      let fx = targetX, fy = 0, fz = targetZ;
-      if (focusCar && G) {
-        const wq = carWorldPoseInto(focusCar, _wqOut);
-        const fw = toWorldInto(wq.x, wq.y, focusCar.s, focusCar.d, _wOut);
-        fx = fw.x; fy = fw.y; fz = fw.z;
+      if (camMode === 'trackside' && tgt) {
+        trackObj.setOccluderView(camMode, perspCamera.position, postAim.x, postAim.y, postAim.z, carL * 1.8);
+      } else {
+        const focusCar = cam.follow ? (tgt || (R && R.cars[0])) : null;
+        let fx = targetX, fy = 0, fz = targetZ;
+        if (focusCar && G) {
+          const wq = carWorldPoseInto(focusCar, _wqOut);
+          const fw = toWorldInto(wq.x, wq.y, focusCar.s, focusCar.d, _wOut);
+          fx = fw.x; fy = fw.y; fz = fw.z;
+        }
+        const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)
+          ? Math.min(Math.max(16 * scale, halfH * 0.36), 42 * scale)
+          : 0;
+        trackObj.setOccluderView(camMode, camOffset, fx, fy, fz, focusR);
       }
-      const focusR = camMode === 'iso' && (cam.follow || cam.zoom > 1.35)
-        ? Math.min(Math.max(16 * scale, halfH * 0.36), 42 * scale)
-        : 0;
-      trackObj.setOccluderView(camMode, camOffset, fx, fy, fz, focusR);
     }
     renderer.render(scene, activeCamera);
     hudOverlay.draw(R, tgt, floaters, targetX, targetZ, halfW, halfH, carL, useDotAssist);
@@ -1760,6 +1780,7 @@ export function makeView(cv) {
     setTarget,
     cutTo,
     setFocusGroup,
+    holdingTrackside: time => camMode === 'trackside' && holdingPost(post, time),
     clearManualZoom,
     zoomBy,
     setPitch,

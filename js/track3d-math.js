@@ -180,8 +180,11 @@ export function makeTrackClearance(G) {
     return best2;
   };
 
-  const isPolyClear = (outer, marginM) => {
+  const isPolyClear = (outer, marginM, holes) => {
     if (!outer || outer.length < 3) return false;
+    // Some stadium outlines enclose the entire course. Their edges and
+    // centroid clear the road but a solid roof would cover every car.
+    if (inPoly(G.cx[0], G.cy[0], outer, holes)) return false;
     let cx = 0, cy = 0;
     for (let i = 0; i < outer.length; i++) {
       const a = outer[i], b = outer[(i + 1) % outer.length];

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { tracksideShot } from '../js/trackside.js';
-import { geo } from '../js/geometry.js';
+import { makeTrackClearance } from '../js/track3d-math.js';
+import { tracksideShot, tracksideSectors, holdingPost } from '../js/trackside.js';
+import { geo, pose } from '../js/geometry.js';
 import { TRACKS } from '../js/tracks.js';
 import { createReplayController, findReplayPasses } from '../js/replay.js';
 import { createDirector, directShot } from '../js/director.js';
@@ -218,7 +219,12 @@ import { createDirector, directShot } from '../js/director.js';
   for (let k = 0; k < 10; k++) {
     assert.equal(directShot(d, R, 0.3), 1, 'must respect MIN_SHOT dwell time while current battle is active');
   }
-  // After MIN_SHOT passes (total > 6s), a clearly better (+30%) player battle takes over
+  // A fresh trackside angle gets time to settle even if the TV subject
+  // has already been on screen for longer than MIN_SHOT.
+  for (let k = 0; k < 12; k++) {
+    assert.equal(directShot(d, R, .3, true), 1, 'hold the subject through a new angle');
+  }
+  // On release a clearly better player battle takes over.
   let switched = false;
   for (let k = 0; k < 15; k++) {
     if (directShot(d, R, 0.3) === 3) { switched = true; break; }
@@ -259,7 +265,7 @@ import { createDirector, directShot } from '../js/director.js';
   const stop = { laps: 10, base: 60, order: [], cars: [mkCar(0, 3), mkCar(1, 3.502), mkCar(2, 3.5)] };
   assert.equal(directShot(pitShot, stop, .2), 2);
   stop.cars[0].pitState = 'box';
-  assert.equal(directShot(pitShot, stop, .8), 0, 'show player service during a routine battle');
+  assert.equal(directShot(pitShot, stop, .8, true), 0, 'show player service during a routine battle');
   assert.deepEqual(pitShot.focusIds, [0]);
 
   // 3d. Final lap lead battle beats midfield battle
@@ -275,6 +281,62 @@ import { createDirector, directShot } from '../js/director.js';
   };
   assert.equal(directShot(dFin, Rfin, 0.25), 1, 'final lap lead battle should win priority');
   assert.ok(dFin.label.includes('Final lap lead battle'), `expected final lap label, got "${dFin.label}"`);
+}
+
+// Check every circuit at reference pace for two laps. Exclude only the
+// partial first shot, since the timing line lies in the middle of a sector.
+for (const track of Object.values(TRACKS)) {
+  const G = geo(track), sites = tracksideSectors(G), clearance = makeTrackClearance(G);
+  assert.equal(tracksideSectors(G), sites);
+  const seen = new Set();
+  for (const site of sites) {
+    const i = Math.round(site.s / G.ds) % G.N;
+    const wall = site.d > 0 ? G.wallPos[i] : G.wallNeg[i];
+    const p = pose(G, site.s, site.d);
+    assert.ok(Math.abs(site.d) > wall && Math.abs(site.d) <= wall + 2, G.id);
+    assert.ok(clearance.asphaltClearance(p.x, p.y) >= .7, G.id);
+    assert.ok((site.height >= 2 && site.height <= 4) || (site.height >= 6 && site.height <= 12), G.id);
+    seen.add(site.s);
+  }
+  assert.equal(seen.size, sites.length);
+  const pace = G.type === 'kart' ? 32 : G.type === 'street' ? 63 : G.type === 'oval' ? 83 : 77;
+  const race = { G, t: 0, L: 4.8 };
+  let shot = null, cuts = 0;
+  for (let distance = 0; distance < 2 * G.L; race.t += .05) {
+    const s = distance % G.L;
+    const next = tracksideShot(shot, race, { s });
+    if (shot && shot !== next) {
+      if (cuts) assert.ok(race.t - shot.t >= 3, G.id + ' short shot');
+      cuts++;
+    }
+    assert.equal(next.site, sites[cuts % sites.length], G.id + ' sector order');
+    shot = next;
+    distance += .05 * pace * Math.max(.32, G.v[Math.floor(s / G.ds)]);
+  }
+  assert.equal(cuts, 2 * sites.length, G.id);
+}
+
+// Follow a nearby car a lap down through the overlap. Do not bounce
+// back when the director returns to the trailing car after the handoff.
+{
+  const G = geo(TRACKS.monza), R = { G, t: 0, L: 4.8 };
+  const edge = tracksideSectors(G)[1];
+  const end = edge.end + edge.overlap;
+  const shot = tracksideShot(null, R, { id: 0, s: edge.end - 1.5 * edge.overlap, p: 1.1 });
+  assert.equal(shot.site, edge);
+  for (const t of [1, 2, 3, 3.5]) {
+    R.t = t;
+    assert.ok(holdingPost(shot, t));
+    assert.equal(tracksideShot(shot, R, { id: 1, s: end + 1, p: .1 }), shot);
+  }
+  R.t = 3.7;
+  assert.ok(!holdingPost(shot, R.t));
+  const incoming = tracksideShot(shot, R, { id: 1, s: end + 5 });
+  assert.notEqual(incoming.site, shot.site);
+  R.t += .1;
+  assert.equal(tracksideShot(incoming, R, { id: 0, s: end - 5 }), incoming);
+  R.t += 5;
+  assert.notEqual(tracksideShot(incoming, R, { s: end - 5 }), incoming);
 }
 
 // Keep the same camera and microphone across the timing line. Switch
