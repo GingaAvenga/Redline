@@ -75,7 +75,11 @@ function applySlotMeshDents(anchor, dmg, L, W) {
     if (!geo.userData) geo.userData = {};
     if (!geo.userData.origPos) geo.userData.origPos = new Float32Array(pos.array);
     const arr = pos.array;
-    const startIdx = Math.min(geo.userData.dentCount || 0, dents.length);
+    // Rebuild the bounded dent history after the oldest hit rolls off.
+    // This also allows replay to jump over several impacts in either direction.
+    const shifted = ver > dents.length || ver < applied;
+    if (shifted) arr.set(geo.userData.origPos);
+    const startIdx = shifted ? 0 : Math.min(geo.userData.dentCount || 0, dents.length);
     for (let di = startIdx; di < dents.length; di++) {
       const d = dents[di];
       const hx = d.lxNorm * L * 0.5, hy = L * 0.07, hz = d.lyNorm * W * 0.5;

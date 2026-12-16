@@ -1,5 +1,6 @@
 // 2D Rigid-Body + Pacejka Tire Physics
 import { clamp } from './data.js';
+import { createDrivetrain, stepDrivetrain, wheelForce } from './drivetrain.js';
 
 export const RHO = 1.225;
 export const GRAV = 9.81;
@@ -45,7 +46,7 @@ export function buildSpec(tier) {
   }
   const rWheel = base.openWheel ? 0.34 : (tier.car === 'kart' ? 0.14 : 0.33);
   const Iwheel = base.openWheel ? 1.15 : (tier.car === 'kart' ? 0.18 : 1.45);
-  return { ...base, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0, alphaPeak, rWheel, Iwheel };
+  return { ...base, tierId: tier.id, openWheel: !!base.openWheel, lr, lf, vmax, FdownMax, P0, alphaPeak, rWheel, Iwheel };
 }
 
 export function buildTruckSpec() {
@@ -218,6 +219,17 @@ export function stepVehicle(c, spec, h, env = {}) {
   // Longitudinal force request
   let FxReq = 0;
   let braking = false;
+  let drive = 0;
+  const driveCap = m * GRAV * spec.maxDriveG * clamp(powerScale, 0.75, 1.4);
+  if (spec.tierId) {
+    const dt = c.drivetrain ??= createDrivetrain(spec.tierId, spec.vmax);
+    stepDrivetrain(dt, c, h, null, vLon, spec);
+    if (!rev && vLon >= 0) drive = wheelForce(dt, spec, powerScale, driveCap);
+    else if (!rev && dt.running && brk <= 0.01) drive = thr * driveCap;
+  } else if (thr > 0.01 && brk <= 0.01) {
+    // Recovery trucks and the safety car use their own calibrated controllers.
+    drive = thr * Math.min((spec.P0 * powerScale) / Math.max(v, 3), driveCap);
+  }
   if (rev) {
     if (vLon > 0.25) {
       braking = true;
@@ -228,11 +240,8 @@ export function stepVehicle(c, spec, h, env = {}) {
   } else if (brk > 0.01) {
     braking = true;
     FxReq = Math.abs(vLon) > 0.15 ? -Math.sign(vLon) * brk * m * GRAV * spec.maxBrakeG : -vLon * m * 20;
-  } else if (thr > 0.01) {
-    const vEff = Math.max(v, 3.0);
-    const Fpower = (spec.P0 * powerScale) / vEff;
-    const FgripMax = m * GRAV * spec.maxDriveG * clamp(powerScale, 0.75, 1.4);
-    FxReq = thr * Math.min(Fpower, FgripMax);
+  } else {
+    FxReq = drive;
   }
 
   if (!c.alpha) c.alpha = [0, 0, 0, 0];
@@ -280,16 +289,12 @@ export function stepVehicle(c, spec, h, env = {}) {
       FxTotal += scrapeC;
       Mz += -_ly[i] * scrapeC;
       c.cornerScrape[i] = Math.min(1, v / 15);
-      c.bottomImp = Math.max(c.bottomImp, 0.5);
     }
     if (_det[i] && Math.abs(vLon) > 0.2) {
       c.cornerScrape[i] = Math.min(1, v / 12);
-    }
-    if (_det[i] && Math.abs(vLon) > 0.2) {
       const scrapeF = -0.35 * m * GRAV * 0.25 * Math.sign(vLon);
       FxTotal += scrapeF;
       Mz += -_ly[i] * scrapeF;
-      c.bottomImp = Math.max(c.bottomImp, 0.8);
     }
     const isFront = i < 2;
     const s_i = (wheelSurf && SURFACE[wheelSurf[i]]) || surf;
@@ -303,7 +308,8 @@ export function stepVehicle(c, spec, h, env = {}) {
       ? spec.brakeBias * 0.5
       : (spec.solidRearAxle ? (1 - spec.brakeBias) * (i === 2 ? rShare : (1 - rShare)) : (1 - spec.brakeBias) * 0.5);
     const split = braking ? brkSplit : _driveSplit[i];
-    const FxReq_i = FxReq * split;
+    const FxReq_i = FxReq * split + (braking && !rev ? drive * _driveSplit[i] : 0);
+    const retarding = braking || (!rev && drive < 0);
     const maxFx_i = mu_i * fz_i;
 
     const u_i = vLon - c.omega * _ly[i];
@@ -321,7 +327,7 @@ export function stepVehicle(c, spec, h, env = {}) {
       c.wheelSpin[i] = false;
       c.slipPower[i] = 0;
       _sat[i] = 0;
-    } else if ((braking && Math.abs(FxReq_i) > maxFx_i) || (collapsedI && dmg.locked && v > 0.5)) {
+    } else if ((retarding && Math.abs(FxReq_i) > maxFx_i) || (collapsedI && dmg.locked && v > 0.5)) {
       c.wheelLock[i] = true;
       c.wheelSpin[i] = false;
       const fSlide = 0.86 * maxFx_i;
@@ -335,7 +341,7 @@ export function stepVehicle(c, spec, h, env = {}) {
         c.slipPower[i] = 0;
       }
       _sat[i] = maxFx_i > 0 ? Math.abs(FxReq_i) / maxFx_i : 1;
-    } else if (!braking && Math.abs(FxReq_i) > maxFx_i) {
+    } else if (Math.abs(FxReq_i) > maxFx_i) {
       c.wheelLock[i] = false;
       c.wheelSpin[i] = true;
       Fx_i = Math.sign(FxReq_i) * 0.86 * maxFx_i;
@@ -371,13 +377,13 @@ export function stepVehicle(c, spec, h, env = {}) {
     } else if (fz_i <= 0) {
       // Airborne: coast with physical rotational inertia + drive/brake torque
       let tauAir = -0.22 * c.wheelOmega[i];
-      if (braking && Math.abs(c.wheelOmega[i]) > 0.1) {
+      if (retarding && Math.abs(c.wheelOmega[i]) > 0.1) {
         tauAir += -Math.sign(c.wheelOmega[i]) * Math.abs(FxReq_i) * rW;
-      } else if (!braking) {
+      } else if (!retarding) {
         tauAir += FxReq_i * rW;
       }
       const nextOm = c.wheelOmega[i] + (tauAir / Iw) * h;
-      c.wheelOmega[i] = (braking && nextOm * c.wheelOmega[i] < 0) ? 0 : clamp(nextOm, -120, 420);
+      c.wheelOmega[i] = (retarding && nextOm * c.wheelOmega[i] < 0) ? 0 : clamp(nextOm, -120, 420);
     } else if (c.wheelLock[i]) {
       const decel = Math.max(60, Math.abs(FxReq_i) * rW / Iw);
       const sgn = Math.sign(c.wheelOmega[i]);
@@ -482,13 +488,11 @@ export function stepVehicle(c, spec, h, env = {}) {
         const comp = Math.max(0, spec.rideH - _zCorner[i]);
         c.comp[i] = comp;
         let fz = 0;
-        if (_det[i]) {
-          c.bottomImp = Math.max(c.bottomImp, 0.8);
-        } else if (_zCorner[i] <= spec.rideH) {
+        if (!_det[i] && _zCorner[i] <= spec.rideH) {
           const bumpEx = Math.max(0, comp - spec.bumpGap);
           const fBump = Math.min(m * GRAV * 1.4, bumpEx * spec.bumpK * (1 + bumpEx * 10));
           fz = Math.max(0, (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) - _vzCorner[i] * spec.cSusp + _arbSign[i] + fBump);
-        } else {
+        } else if (!_det[i]) {
           const fSpring = (_col[i] ? _fStat[i] * 0.25 : _fStat[i]) + (spec.rideH - _zCorner[i]) * (_col[i] ? spec.kSusp * 0.12 : spec.kSusp) + _arbSign[i];
           if (fSpring > 0) fz = Math.max(0, fSpring - _vzCorner[i] * spec.cSusp);
         }

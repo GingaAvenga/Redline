@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { createReplayController } from '../js/replay.js';
+import { tracksideShot } from '../js/trackside.js';
+import { geo } from '../js/geometry.js';
+import { TRACKS } from '../js/tracks.js';
+import { createReplayController, findReplayPasses } from '../js/replay.js';
 import { createDirector, directShot } from '../js/director.js';
 
 // 1. Replay controller: long races (>400s), lap wrap interpolation, incident jump, and scrubbing
@@ -47,12 +50,22 @@ import { createDirector, directShot } from '../js/director.js';
 
   // Record 2 frames across lap + angle wrap-around
   race.cars[0].intent = 'ATTACK_INSIDE';
+  race.cars[0].cornerDmg = [{ stage: 2, camber: .21, toe: .1, grip: .6 }];
   race.cars[0].wheelLock = [true, false, false, false];
   race.cars[0].wheelSurf = ['gravel', 'asphalt', 'asphalt', 'asphalt'];
   race.debris = [{ id: 2, x: 14, y: 5, slot: 'frontWing' }];
   race.spills = [{ id: 1, peak: 0.9, kind: 'gravel' }];
+  race.trackEvolution = { revision: 1, rows: 1, cols: 1, rubber: [0.2], marbles: [0] };
+  race.cars[0].slotDmg = { frontWing: { D: 0.5, dentVer: 1, dents: [{ seed: 42 }] } };
+  race.cars[0].battlePlan = { targetId: 1, kind: 'link', phase: 'setup' };
   race.t = 0;
   ctl.recordStep(race, []);
+  race.cars[0].slotDmg.frontWing.dents.length = 0;
+  race.cars[0].slotDmg.frontWing.dentVer++;
+  race.cars[0].battlePlan.phase = 'attack';
+  race.trackEvolution.rubber[0] = 1;
+  race.trackEvolution.revision++;
+  Object.assign(race.cars[0].cornerDmg[0], { stage: 0, camber: 0, toe: 0, grip: 1 });
   race.cars[0].wheelLock[0] = false;
   race.cars[0].wheelSurf[0] = 'asphalt';
   race.debris[0].x = 40;
@@ -104,7 +117,12 @@ import { createDirector, directShot } from '../js/director.js';
   assert.equal(c0.done, false);
   assert.equal(c0.ghost, false);
   assert.equal(c0.intent, 'ATTACK_INSIDE');
+  assert.equal(c0.cornerDmg[0].camber, .21);
+  assert.equal(c0.cornerDmg[0].stage, 2);
   assert.equal(c0.wheelLock[0], true);
+  assert.equal(midR.trackEvolution.rubber[0], 51);
+  assert.equal(c0.slotDmg.frontWing.dents[0].seed, 42);
+  assert.equal(c0.battlePlan.phase, 'setup');
   assert.equal(c0.wheelSurf[0], 'gravel');
   assert.equal(midR.debris[0].x, 14);
   assert.equal(midR.spills[0].peak, 0.9);
@@ -257,6 +275,67 @@ import { createDirector, directShot } from '../js/director.js';
   };
   assert.equal(directShot(dFin, Rfin, 0.25), 1, 'final lap lead battle should win priority');
   assert.ok(dFin.label.includes('Final lap lead battle'), `expected final lap label, got "${dFin.label}"`);
+}
+
+// Keep the same camera and microphone across the timing line. Switch
+// posts on an actual flyby and reset them when scrubbing back in time.
+{
+  const G = geo(TRACKS.monza), R = { G, t: 100, L: 4.8 };
+  const car = { id: 0, v: 55, s: G.L - 5, p: 1 - 5 / G.L };
+  const first = tracksideShot(null, R, car);
+  R.t += .2;
+  car.s = 6; car.p = 1 + 6 / G.L;
+  assert.equal(tracksideShot(first, R, car), first);
+  car.s = 208; car.p = 1 + 208 / G.L;
+  const next = tracksideShot(first, R, car);
+  assert.notEqual(next.s, first.s);
+  R.t = 50;
+  assert.notEqual(tracksideShot(next, R, car), next);
+}
+
+{
+  const car = (id, p) => ({ id, num: id + 1, name: 'Test', p, pitState: 'none', recState: 'NORMAL' });
+  const race = { L: 5, G: { L: 1000 }, cars: [car(0, 1.1), car(1, 1.11)] };
+  const first = { t: 10, cars: race.cars };
+  const last = { t: 13, cars: [car(0, 1.2), car(1, 1.19)] };
+  const overlap = { t: 12, cars: [car(0, 1.18), car(1, 1.179)] };
+  assert.equal(findReplayPasses(race, [first, overlap]).length, 0);
+  assert.deepEqual(findReplayPasses(race, [first, overlap, last])[0].pair, [0, 1]);
+  assert.equal(findReplayPasses(race, [first, { ...overlap, vsc: 1 }, last]).length, 0);
+  overlap.cars[1].pitState = 'lane';
+  assert.equal(findReplayPasses(race, [first, overlap, last]).length, 0);
+  const director = createDirector();
+  race.cars[0].battlePlan = { targetId: 1, kind: 'feint', phase: 'show' };
+  directShot(director, { ...race, t: 10, laps: 6, base: 60, order: [] }, 0.1);
+  assert.match(director.label, /Showing the nose/);
+  assert.deepEqual(director.focusIds, [0, 1]);
+}
+
+// Two overtakes in the same frame should be separately selectable.
+{
+  const car = id => ({ id, num: id + 1, p: id * .01, s: id * 10, recState: 'NORMAL' });
+  const race = { L: 5, G: { L: 1000 }, t: 0, cars: [car(0), car(1), car(2)] };
+  let group = [], following = false;
+  const ctl = createReplayController({
+    $: () => null, getRace: () => race, setPhase() {}, showOv() {},
+    view: { cutTo() {}, setFollow(on) { following = on; }, setFocusGroup(ids) { group = ids; } },
+  });
+  ctl.recordStep(race, []);
+  race.t = 10;
+  race.cars[0].p = .03;
+  ctl.recordStep(race, []);
+  race.t = 15;
+  ctl.recordStep(race, []);
+  ctl.enter();
+  ctl.nextPass();
+  assert.equal(ctl.tick(0).t, 4);
+  assert.ok(following);
+  assert.deepEqual(group, [0, 1]);
+  ctl.nextPass();
+  assert.deepEqual(group, [0, 2]);
+  ctl.tick(10);
+  assert.deepEqual(group, []);
+  assert.equal(ctl.focusedIncident(), null);
 }
 
 console.log('replay-director-test: all assertions passed');

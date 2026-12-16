@@ -38,7 +38,13 @@ Append `#dev` to the URL for the developer bar (`+ cash`, `+ fame`, `1×`, `4×`
 
 The timing panel follows your car even when TV cuts away. The arrows show places gained or lost since the grid. The driving mode reflects pit-wall overrides. After each lap the panel compares your time with your previous best in this series at this track. With sound enabled, two rising notes mark an improvement. During a stop, the panel shows service time and any wait for a safe release.
 
-TV captions identify both drivers in a battle and show their separation along the circuit. Replay restores the running order and race-control messages at the selected time. Jumping to an incident holds the camera on the selected car through the impact.
+Press **S** or click **Send it** when your driver is closing on another car. The call lasts up to 20 seconds of race time. It lets the driver take a marginal opening if they can reach the other car and have room to pull out. Power, grip and driving mode stay the same. Committing starts a 25-second cooldown. Pitting, a caution affecting your car or losing control cancels the call.
+
+On road courses, drivers can show the nose to invite a defensive move, leave space to accelerate earlier or take the outside to gain the inside at the next turn. Each driver remembers how often individual rivals covered the line or locked up or went off in those encounters. TV (**T**) looks for the setup and holds close pairs through a counterattack. Cycle cameras with **V**. In **Trackside**, the lens pans from a fixed post with a matching microphone. Try it at 1× with sound (**M**) for a flyby.
+
+Hover over the tire temperature to see wear, heat and flat spots by wheel. Traffic puts down rubber and scatters marbles. These affect grip and the choice of line. A two-tire stop replaces the more worn or flat-spotted side and keeps the other pair.
+
+Use **Next pass** in replay to see up to six seconds of buildup. A pass requires the cars to trade a full car length on either side of the swap. The detector resets during safety cars, stops, spins and recovery. Replay restores the running order, drivetrain, tire condition and damage. The road surface is sampled every five simulated seconds.
 
 Race earnings include sector payments already credited during the race, the finish prize, eligible fastest-lap cash and sponsor payments. Season bonuses appear separately.
 
@@ -51,6 +57,10 @@ Race earnings include sector payments already credited during the race, the fini
 | `js/osm-data.js` | Imported OpenStreetMap track centerlines and environment polygons for all 18 circuits |
 | `js/tracks.js` | Circuit metadata (corner weight, wear/crash multipliers, pit loss, oval banking) |
 | `js/geometry.js` | Catmull-Rom smoothing of the OSM centrelines, even resampling, minimum-curvature racing line, speed profile, banking, pit-lane geometry, surface lookup |
+| `js/drivetrain.js` | Series gearing, engine speed, shift timing, torque delivery and engine braking shared by physics and sound |
+| `js/track-evolution.js` | Per-wheel tire condition, rut formation, rubber deposition and grip sampling |
+| `js/pit-call.js` | Send it eligibility, expiry and cooldown |
+| `js/trackside.js` | Trackside camera and microphone placement |
 | `js/physics.js` | 2D rigid-body vehicle dynamics, 4-corner suspension, Pacejka lateral tire model, and surface grip |
 | `js/collisions.js` | 2D OBB collision detection, sequential impulse contact solver, and barrier/pit-wall impacts |
 | `js/sim.js` | Headless race simulation loop, vehicle stepping, collisions, boosts, scoring, telemetry, and excitement detection |
@@ -60,7 +70,7 @@ Race earnings include sector payments already credited during the race, the fini
 | `js/economy.js` | Series garage budgets, 1.6× upgrade pricing, position/lap/sector prize formulas |
 | `js/season.js` | Persistent seasons, standings, championship bonuses, 10-race sponsor contracts, offline progression |
 | `js/flavor.js` | Team journal upgrade story lines per series and level |
-| `js/acoustics.js` | Pure-JS drivetrain RPM/gear model and 2.5D spatial acoustic raytracing (occlusion, reflections, reverb) |
+| `js/acoustics.js` | 2.5D spatial acoustic raytracing (occlusion, reflections, reverb) |
 | `js/audio-dsp.js` | Combustion AudioWorklet processor source, procedural noise/venue IR buffers, and WAV bank mixing |
 | `js/audio-sfx.js` | Spatial event SFX synthesis for car contacts, wall crashes, and part breaks |
 | `js/audio.js` | Web Audio 3D engine: voice graph lifecycle, baked WAV bank loader, Doppler delay, and reverb sends |
@@ -98,7 +108,8 @@ Race earnings include sector payments already credited during the race, the fini
 | `npm run geo:test` | Real-meter track widths, spline smoothing, and car scale checks (`tools/geometry-scale-test.mjs`) |
 | `npm run render:test` | Headless mock-canvas checks for environment themes and track rendering (`tools/render-env-test.mjs`) |
 | `npm run osm:test` | OSM way filtering, loop stitching, and environment pruning tests (`tools/osm-test.mjs`) |
-| `npm test` | All the fast checks above in one go (about 3 minutes) |
+| `npm test` | Regression suite including 45 seeded races across up to eight workers and a deterministic fingerprint |
+| `npm run battles` | Ten fixed-seed races at half garage progression. Add `-- monza` to filter by circuit. Reports full-length position swaps, repasses within 20 seconds, driver tactics and TV coverage. The setup count requires both cars in the TV focus group for four continuous seconds before a swap. |
 | `npm run golden` | Fingerprint of three fixed-seed races; `-- --verify` fails if behaviour changed (use it to prove a refactor is pure; `-- --record` after an intended change) |
 | `npm run physics` | Race stats across series: finishing position by garage level, lap time vs target, incidents, and stacked-car samples (`tools/physics.mjs`) |
 | `npm run underdog` | Win, podium, top-6, DNF, and safety-car rates by garage completion (`tools/underdog.mjs`) |

@@ -5,6 +5,8 @@ import { resolveCarWallCollision, collectCarContacts, solveContactConstraints, c
 import { CAR, CAR_SHAPES, getPartSpec } from './data.js';
 import { clamp, wrapA, gauss, gapOf, onTrack, wreckOnTrack, refLineAt, insideLimits, evalPolicyMode, computePitRepairTime, pitLane, ensureTrackClean, trackCleanIndex, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, deployVSC, scTick, vscTick, clearWreck, trucksTick, updateRecoveryHazards, maybeCaution, checkEnd, initStandbySafetyCar, initMarshalPosts, marshalsTick } from './sim-control.js';
 import { planSpeed, pedals, applyActuators, steerControl, recover, think, updateCornerAdapt, ADAPT_BINS } from './sim-ai.js';
+import { evolveWheelContact, updateTireState, tireGrip } from './track-evolution.js';
+import { advanceCall } from './pit-call.js';
 import { hydrateDriverStyle } from './skills.js';
 
 export { evalPolicyMode, computePitRepairTime, ensureSurfaceDeform, resetSurfaceDeform, sampleSurfaceDeform, stampSurfaceDeform, addSpill, querySpill, retire, deploySafetyCar, deployVSC };
@@ -16,7 +18,6 @@ const MODES = {
 };
 const DURABILITY = { kart: .78, formula: .72, gp: .70, indy: .74, gt: 1.05, proto: .95, hyper: .95, stock: 1.35, truck: 1.40 };
 const SLIPSTREAM_CLASS = { kart: .15, gt: .17, truck: .20, formula: .22, stock: .24, proto: .24, hyper: .25, indy: .26, gp: .28 };
-const tireLoss = w => .04 * w + .35 * Math.max(0, w - .68) ** 2;
 export const lapTime = (tier, track) => geo(track).T / (tier.vmax / 3.6);
 export const raceLaps = (tier, track) => Math.min(40, Math.max(3, Math.round(tier.dur * 3 / lapTime(tier, track))));
 
@@ -36,6 +37,7 @@ function mkCar(o, me, id, st) {
     noise: 1, form: 1, out: false, why: '', fuel: Infinity, energy: 1, p2p: 0, drsOn: false, drsArmed: 0, omOn: false, boost: '',
     yaw: 0, yawV: 0, lockT: 0, braking: false, offTrack: false, fire: 0, rec: 'none',
     defT: 0, defSide: 0, defMoved: false, diveT: 0, diveCool: 0, rubCool: 0, interlockCool: 0, draftT: 0,
+    battlePlan: null, sendItT: 0, sendItCool: 0, sendItCommitted: false,
     intent: 'CLEAN_AIR', intentT: 0, reactT: 0,
     scGapPref: 1, scSightSide: 1, scSightAmp: 0.30, scWeavePhase: 0, scWeaveFreq: 0.55, restartReactT: 0, _scFollowing: false, _scEmergencyBrake: false, scAhead: null, scAhead2: null,
     drv: hydrateDriverStyle(o.drv ? { ...o.drv } : { arch: 'Balanced', skill: .6, braking: .6, aggression: .55, composure: .6, patience: .6, consistency: .6, lineBias: 0 }, o.name, o.num),
@@ -80,7 +82,7 @@ export function newRace(tier, track, player, ai, rng, opts = {}) {
     stint: feat.fuel ? Math.max(2, laps * .42) : Infinity, t: 0, state: 'grid', leaderDone: false, order: [], cars: [], fastest: null,
     sc: 0, scName: track.type === 'oval' ? 'Caution' : 'Safety car', scProb: feat.draft ? .95 : track.type === 'oval' ? .85 : .8, scUsed: 0,
     vsc: 0, vscT: 0, vscEndT: 0, vscUsed: 0,
-    spills: [], nextSpillId: 1, debris: [], nextDebrisId: 1, localYellows: [], trackType: track.type,
+    spills: [], nextSpillId: 1, debris: [], nextDebrisId: 1, localYellows: [], trackType: track.type, roadSurface: track.roadSurface || 'tarmac',
     isLoop: opts.isLoop !== undefined ? !!opts.isLoop : true,
     persistSurfaceDeform: !!opts.persistSurfaceDeform,
     dirty: track.type === 'oval' ? .015 : track.type === 'kart' ? .03 : .05 };
@@ -261,6 +263,9 @@ export function grid(R, rng) {
   const q = c => c.st.pace * c.form * (.5 * c.st.grip + .5 * c.st.top) * c.ballast * (1 + gauss(rng) * .02);
   R.cars.map(c => ({ c, k: q(c) })).sort((a, b) => b.k - a.k).forEach(({ c }, i) => {
     c.gridPos = i + 1;
+    c.rivalReads = null; c.nextBattleScan = 0;
+    c.sendItT = c.sendItCool = 0; c.sendItCommitted = false;
+    c.drivetrain = null; c.tireState = null; c.battlePlan = null;
     c.tireTemp = 0.5; c.pitOutPush = false;
     c.p = -(1.4 + i * 1.9) * R.L / R.G.L; c.s = (((c.p % 1) + 1) % 1) * R.G.L; c.d = (i % 2 ? 1 : -1) * R.G.hw * .42; c.tgt = c.d; c.tgtSmooth = c.d; c.v = 0; c.vdSmooth = 0; c.vdPrev = 0; c.vdDropSmooth = 0; c.lapStart = 0;
     c.brkHoldT = 0; c.brkActive = false; c.vTrafficSmooth = 0; c.dragMultiplier = 1;
@@ -293,6 +298,7 @@ function syncIfTeleported(R, c) {
     c.x = ps.x; c.y = ps.y; c.theta = ps.a + (c.yaw || 0);
     c.vx = Math.cos(c.theta) * c.v; c.vy = Math.sin(c.theta) * c.v; c.omega = c.yawV || 0;
     c.segIdx = idx(R.G, c.s);
+    c.drivetrain = null; c.tireState = null; c.battlePlan = null;
     c.tireTemp = 0.5;
     c.aiT = 0;
     c.think = 0;
@@ -335,6 +341,8 @@ function sub(R, h, rng, ev) {
 
   for (const c of R.cars) {
     tickTimers(c, h);
+    if (c.me) advanceCall(R, c, h, ev);
+    if (c.out || c.done || c.pitState !== 'none') c.battlePlan = null;
     if (c.out) { stepRetired(R, c, h, ev); continue; }
     if (c.ghost) { stepCoolDown(R, c, h); continue; }
     if (c.spinT > 0) c.spinT -= h;
@@ -650,9 +658,7 @@ function paceAndBoosts(R, c, act, h) {
     c.boost = c.boost || 'HYB';
   }
   if (neut) { c.boost = ''; c.drsArmed = 0; c.drsOn = false; }
-  const overheat = Math.max(0, ((c.tireTemp ?? 0.5) - 0.80) / 0.20);
-  const tempMu = 1 - 0.045 * overheat;
-  const muScale = clamp(Math.pow(c.st.grip || 1, 0.90) * Math.pow(basePerf, 1.35) * (1 - tireLoss(c.wear)) * tempMu * (1 - c.damage * 0.7) * dirtyMu, 0.45, 1.45);
+  const muScale = clamp(Math.pow(c.st.grip || 1, 0.90) * Math.pow(basePerf, 1.35) * tireGrip(c.wear, c.tireTemp) * (1 - c.damage * 0.7) * dirtyMu, 0.45, 1.45);
   _paceOut.i = i; _paceOut.cn = cn; _paceOut.m = m;
   _paceOut.powerScale = powerScale; _paceOut.dragScale = dragScale;
   _paceOut.downforceScale = downforceScale; _paceOut.muScale = muScale;
@@ -835,6 +841,8 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       }
     }
 
+    muMult *= evolveWheelContact(R, c, i, s_i, d_i, surf_i, h);
+    gz_i += c.tireState[i].bump;
     _wSurf[i] = surf_i;
     _wMu[i] = muMult;
     _wCrr[i] = crrAdd;
@@ -887,7 +895,13 @@ function stepCar(R, c, pace, act, h, rng, ev) {
       applySlotImpulseDamage(R, c, sw.slot, sw.jn, sw.jt, sw.px, sw.py, wRes.nx, wRes.ny, rng, ev, sw.cornerIdx);
     }
   }
-  if (c.landImp > 0.4 || c.bottomImp > 0.35) ev.push({ type: 'landing', c, imp: Math.max(c.landImp, c.bottomImp), bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
+  // Only a new strike should trigger a landing. Scrapes have continuous effects.
+  const strike = Math.max(c.landImp, c.bottomImp);
+  if ((c.landImp > 0.4 || c.bottomImp > 0.35) && (R.t >= (c.nextImpactT || 0) || strike > (c.lastImpact || 0) * 1.8)) {
+    c.nextImpactT = R.t + 0.12;
+    c.lastImpact = strike;
+    ev.push({ type: 'landing', c, imp: strike, bottom: c.bottomImp > 0.35, s: c.s, d: c.d });
+  }
   if (c.rollImp > 0.35) {
     ev.push({ type: 'rollImpact', s: c.s, d: c.d, imp: c.rollImp, c });
     if (c.rollImp > 1.2) {
@@ -952,19 +966,7 @@ function stepCar(R, c, pace, act, h, rng, ev) {
 
   if (!c.done && c.p > 0) {
     const lapFrac = Math.max(0, deltaS) / G.L;
-    const temp = c.tireTemp ?? 0.5;
-    if (R.sc > 0 || c.pitState !== 'none') {
-      c.tireTemp = clamp(temp + (0.40 - temp) * Math.min(1, 2.0 * lapFrac), 0, 1);
-    } else if (c.mode === 'push') {
-      c.tireTemp = clamp(temp + 0.30 * lapFrac, 0, 1);
-    } else if (c.mode === 'conserve') {
-      c.tireTemp = clamp(temp + (0.42 - temp) * Math.min(1, 2.0 * lapFrac), 0, 1);
-    } else {
-      c.tireTemp = clamp(temp + (0.50 - temp) * Math.min(1, 0.75 * lapFrac), 0, 1);
-    }
-    const overheat = Math.max(0, (c.tireTemp - 0.80) / 0.20);
-    const tempWear = 1 + 0.4 * overheat;
-    c.wear = Math.min(1, c.wear + lapFrac * R.wearLap * m.wear * tempWear * c.st.wear * (R.sc > 0 ? .3 : R.vsc > 0 ? .5 : 1));
+    updateTireState(R, c, h, lapFrac, m.wear);
     if (!c.me && c.pitState === 'none' && c.mode === 'push' && c.tireTemp > 0.82) {
       c.mode = (c.strat === 'zero' && c.wear > 0.5) ? 'conserve' : 'normal';
     }
@@ -973,7 +975,6 @@ function stepCar(R, c, pace, act, h, rng, ev) {
   // 4. Emit lockup on genuine front tire saturation
   if (c.frontSat >= 1.0 && c.in.brk > 0.55 && c.lockT <= 0 && R.sc <= 0) {
     c.lockT = 0.6;
-    c.wear = Math.min(1, c.wear + 0.006);
     ev.push({ type: 'lockup', c, s: c.s, d: c.d });
   }
 
@@ -1773,6 +1774,7 @@ export function isExciting(R, evs = []) {
   if (R.sc > 0) return 'Safety car';
   if (R.vsc > 0) return 'Virtual safety car';
   if (evs.some(e => e.type === 'sc' || ((e.type === 'contact' || e.type === 'spin' || e.type === 'wall' || e.type === 'dnf') && (e.c === me || e.a === me || e.b === me)))) return 'Incident';
+  if (me.sendItT > 0 && me.aheadGap < R.L * 6) return 'Attack';
   if (me.pitReq || me.pitState !== 'none' || (R.pits && me.wear >= 0.62)) return 'Pit window';
   if (Math.floor(me.p) >= R.laps - 1) return 'Final lap';
   if (R.cars.some(o => o !== me && onTrack(o) && Math.abs(gapOf(R, o, me)) < Math.max(me.v, 10))) return 'Close battle';

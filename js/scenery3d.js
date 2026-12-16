@@ -212,6 +212,10 @@ export function buildOsmScenery(ctx) {
     group.add(m);
   }
   const crowdTime = { value: 0 };
+  // The nearest grandstand rises as a fight passes. A uniform keeps the
+  // reaction local without a CPU loop over thousands of spectators.
+  const crowdAction = { value: { x: 0, y: 0, z: 0 } };
+  ctx.crowdAction = crowdAction.value;
   if (spectatorList.length) {
     const maxSpec = Math.min(8000, spectatorList.length);
     const spGeo = new THREE.CylinderGeometry(0.34 * scale, 0.42 * scale, 1.15 * scale, 4);
@@ -236,10 +240,13 @@ export function buildOsmScenery(ctx) {
     spMesh.material.onBeforeCompile = shader => {
       ghost(shader);
       shader.uniforms.uCrowdTime = crowdTime;
-      shader.vertexShader = 'uniform float uCrowdTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+      shader.uniforms.uCrowdAction = crowdAction;
+      shader.vertexShader = 'uniform vec3 uCrowdAction; uniform float uCrowdTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
         #include <begin_vertex>
         float section = dot(instanceMatrix[3].xz, vec2(0.27, 0.19)) / ${scale.toFixed(7)};
         float cheer = smoothstep(0.55, 1.0, sin(section - uCrowdTime * 2.4));
+        float localDist = length(instanceMatrix[3].xz - uCrowdAction.xy) / ${scale.toFixed(7)};
+        cheer = 0.32 * cheer + (1.0 - smoothstep(25.0, 120.0, localDist)) * uCrowdAction.z;
         float beat = sin(uCrowdTime * 9.0 + instanceMatrix[1].y * 18.0);
         transformed.y += cheer * (0.3 + 0.22 * beat) * ${scale.toFixed(7)};
         transformed.x += cheer * 0.18 * beat * ${scale.toFixed(7)};

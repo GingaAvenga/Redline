@@ -613,7 +613,7 @@ export function createTransitionSkirtMaterial(map, bumpMap, tintHex, scale, opts
 // Track asphalt: 5-10m world-space roughness (0.60-0.90) & albedo (±4%) variation + rubbered racing line sheen.
 export function enhanceAsphaltMaterial(mat, scale) {
   const invScale = 1 / Math.max(1e-4, scale || 1);
-  mat.customProgramCacheKey = () => 'redline-asphalt-v1';
+  mat.customProgramCacheKey = () => 'redline-asphalt-v2';
   mat.onBeforeCompile = shader => {
     shader.uniforms.uInvScale = { value: invScale };
     shader.vertexShader = shader.vertexShader
@@ -621,13 +621,16 @@ export function enhanceAsphaltMaterial(mat, scale) {
         '#include <common>',
         `#include <common>
         attribute float aRubber;
+        attribute float aMarbles;
         varying float vRubber;
+        varying float vMarbles;
         varying vec3 vAsphWorldPos;`
       )
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
         vRubber = aRubber;
+        vMarbles = aMarbles;
         vAsphWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -636,6 +639,7 @@ export function enhanceAsphaltMaterial(mat, scale) {
         `#include <common>
         uniform float uInvScale;
         varying float vRubber;
+        varying float vMarbles;
         varying vec3 vAsphWorldPos;
         ${WORLD_NOISE_GLSL}`
       )
@@ -647,7 +651,10 @@ export function enhanceAsphaltMaterial(mat, scale) {
         float aPatch = smoothstep(0.30, 0.72, rlNoise2(aMeter * 0.095 + vec2(11.7, 5.3)));
         float aAlbedoVar = 1.0 + (aMacro - 0.5) * 0.07 + (aPatch - 0.5) * 0.03;
         float aRub = clamp(vRubber * (0.82 + 0.36 * aMacro), 0.0, 1.0);
-        diffuseColor.rgb *= aAlbedoVar * mix(1.0, 0.86, aRub);`
+        float flecks = smoothstep(0.64, 0.81, rlNoise2(aMeter * 19.0));
+        float closeView = 1.0 - smoothstep(0.04, 0.15, length(fwidth(aMeter)));
+        diffuseColor.rgb *= aAlbedoVar * mix(1.0, 0.76, aRub)
+          * (1.0 - vMarbles * (0.06 + closeView * flecks * 0.75));`
       )
       .replace(
         '#include <roughnessmap_fragment>',

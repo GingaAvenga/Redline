@@ -330,7 +330,13 @@ for (const kind of ['kart', 'formula', 'gp', 'indy', 'gt', 'proto', 'hyper', 'st
   const renderSrc = ['render.js', 'render-fx.js', 'render-hud.js']
     .map(f => fs.readFileSync(new URL(`../js/${f}`, import.meta.url), 'utf8'))
     .join('\n');
-  assert.ok(renderSrc.includes("camMode !== 'ground' && carScreenPx < 5.5"), 'ground mode must disable useDotAssist');
+  assert.ok(renderSrc.includes('activeCamera !== perspCamera && carScreenPx < 5.5'), 'perspective views must disable useDotAssist');
+  for (const mode of ['ground', 'trackside']) {
+    const start = renderSrc.indexOf("if (camMode === '" + mode + "' && G");
+    assert.ok(start >= 0, mode + ' camera branch must exist');
+    const branch = renderSrc.slice(start, renderSrc.indexOf('    } else', start));
+    assert.ok(branch.includes('activeCamera = perspCamera;'), mode + ' must use the perspective camera');
+  }
   assert.ok(renderSrc.includes('const horizonFog = new THREE.Fog('), 'horizonFog must be defined');
   assert.ok(renderSrc.includes('scene.fog = horizonFog;'), 'ground mode must restore horizonFog');
   assert.ok(renderSrc.includes('scene.fog = null;'), 'iso mode must disable scene.fog');

@@ -399,7 +399,7 @@ for (const id of TEST_IDS) {
     }
     if (m.userData.distantHills) hillMeshes.push(m);
     if (m.userData.transitionSkirt) skirtMeshes.push(m);
-    if (key === 'redline-asphalt-v1') asphaltMesh = m;
+    if (key === 'redline-asphalt-v2') asphaltMesh = m;
     if (key === 'redline-barrier-v1') barrierMeshes.push(m);
     if (key === 'redline-kerb-v1') kerbMeshes.push(m);
     if (m.userData.catchFence) fenceMeshes.push(m);
@@ -525,6 +525,15 @@ for (const id of TEST_IDS) {
     minRub = Math.min(minRub, aRub.array[i]);
   }
   assert.ok(maxRub > 0.6 && minRub < 0.2, `${id}: asphalt aRubber must vary across racing line (min=${minRub}, max=${maxRub})`);
+
+  const loose = asphaltMesh.geometry.getAttribute('aMarbles');
+  const clean = aRub.array.slice();
+  sceneObj.updateRoad(1, { rows: 1, cols: 1, revision: 2, rubber: [0.8], marbles: [0.1] });
+  assert.ok(aRub.array.every(v => v === 1) && loose.array.every(v => v === 0.5));
+  sceneObj.updateRoad(1.1, { rows: 1, cols: 1, revision: 1, packed: true, rubber: [0], marbles: [0] });
+  assert.ok(aRub.array.every(v => v <= 0.46 + 1e-6) && loose.array.every(v => v === 0));
+  sceneObj.updateRoad(1.2, null);
+  assert.deepEqual(aRub.array, clean);
 
   // 3b. Strictly ordered depth hierarchy: ground < pit lane < track asphalt < white edge lines
   const groundMesh = meshes.find(m => m.userData?.surfaceLayer === 'ground');

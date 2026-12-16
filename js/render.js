@@ -1,6 +1,7 @@
 // Drawing: 3D sunlit isometric diorama with procedural sky IBL, dynamic soft shadows,
 // OSM scenery, broadcast follow camera, vehicle sync, and 2D HUD / FX orchestration.
 import * as THREE from 'three';
+import { tracksideShot } from './trackside.js';
 import { geo, pose } from './geometry.js';
 import { SUN, themeFor } from './render-env.js';
 import { buildCarMesh, buildSafetyCarMesh, buildTruckMesh, buildMarshalPostMesh, buildMarshalMesh, computeRigidTumbleBlend } from './cars3d.js';
@@ -22,8 +23,7 @@ import {
 } from './track3d-math.js';
 import { createFxSystem } from './render-fx.js';
 import { createHudOverlay } from './render-hud.js';
-import { stampSurfaceDeform, resetSurfaceDeform } from './sim-control.js';
-import { isDeformableRoadSurface } from './tracks.js';
+import { resetSurfaceDeform } from './sim-control.js';
 
 const WORLD_SPAN = 160;
 const AZIMUTH = ISO_DEFAULT_YAW;
@@ -221,10 +221,11 @@ export function makeView(cv) {
 
   const camera = new THREE.OrthographicCamera(-80, 80, 50, -50, -350, 1000);
   const perspCamera = new THREE.PerspectiveCamera(42, 1, 0.02, 2200);
-  let camMode = 'iso';
+  let camMode = 'iso', post = null, lensZoom = 1;
   try {
     const qCam = new URLSearchParams(location.search).get('cam');
-    if (qCam === 'ground' || qCam === 'orbit') camMode = 'ground';
+    if (qCam === 'trackside') camMode = 'trackside';
+    else if (qCam === 'ground' || qCam === 'orbit') camMode = 'ground';
     else if (qCam === 'top' || qCam === '2d') camMode = 'top';
   } catch { }
   const ORBIT_DEF_PITCH = 0.26, ORBIT_MIN_PITCH = 0.06, ORBIT_MAX_PITCH = 1.35;
@@ -471,6 +472,8 @@ export function makeView(cv) {
   }
 
   function resetCam() {
+    if (camMode === 'trackside') camMode = 'iso';
+    post = null; lensZoom = 1;
     cam.zoom = 1; targetZoom = 1; cam.panX = 0; cam.panY = 0;
     cam.follow = false; cam.targetId = 0; manualZoom = false;
     focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
@@ -495,6 +498,7 @@ export function makeView(cv) {
       if (calm) cam.zoom = targetZoom;
     }
     if (!cam.follow) {
+      if (camMode === 'trackside') camMode = 'iso';
       focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0;
       pendingSwitch = false; panTransT = 0;
       gFocusInit = false; gCamInit = false;
@@ -526,6 +530,10 @@ export function makeView(cv) {
   }
 
   function zoomBy(f) {
+    if (camMode === 'trackside') {
+      lensZoom = Math.max(0.7, Math.min(1.8, lensZoom * f));
+      return;
+    }
     if (camMode === 'ground') {
       targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
       if (calm) orbitDist = targetOrbitDist;
@@ -548,6 +556,7 @@ export function makeView(cv) {
   cv.addEventListener('wheel', e => {
     e.preventDefault();
     const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    if (camMode === 'trackside') return zoomBy(f);
     if (camMode === 'ground') {
       targetOrbitDist = Math.max(ORBIT_MIN_DIST, Math.min(ORBIT_MAX_DIST, targetOrbitDist / f));
       if (calm) orbitDist = targetOrbitDist;
@@ -602,12 +611,14 @@ export function makeView(cv) {
           const mx = (px - miniRect.mox) / miniRect.mk;
           const my = (py - miniRect.moy) / miniRect.mk;
           const w = toWorld(mx, my);
+          if (camMode === 'trackside') camMode = 'iso';
           cam.follow = false; focusInit = false; lookDirInit = false; focusVx = 0; focusVz = 0; pendingSwitch = false; panTransT = 0; targetZoom = cam.zoom;
           cam.panX = w.x; cam.panY = w.z;
         }
         return;
       }
     }
+    if (camMode === 'trackside') return;
     drag = { kind: 'pan', x: e.clientX, y: e.clientY, px: cam.panX, py: cam.panY, pointerId: e.pointerId };
     cv.setPointerCapture(e.pointerId);
   });
@@ -671,6 +682,7 @@ export function makeView(cv) {
   function setTrack(t) {
     if (T === t) return;
     T = t;
+    post = null;
     G = geo(t);
     const [x0, y0, x1, y1] = G.bounds;
     cx0 = (x0 + x1) / 2;
@@ -954,7 +966,39 @@ export function makeView(cv) {
 
     const carL = (R?.L || 4.8) * scale;
     const targetX = cam.panX + sx, targetZ = cam.panY + sz;
-    if (camMode === 'ground' && G) {
+    if (camMode === 'trackside' && G && tgt) {
+      scene.fog = horizonFog;
+      activeCamera = perspCamera;
+      const last = post;
+      post = tracksideShot(post, R, tgt);
+      const perch = P(post.s, post.d);
+      const subject = toWorld(tgt.x, tgt.y, tgt.s, tgt.d);
+      const other = R.cars[focusGroupIds.find(id => id !== tgt.id)] ||
+        R.cars[tgt.battlePlan?.targetId] || R.cars.find(c => c !== tgt && Math.abs(c.p - tgt.p) * G.L < R.L * 2);
+      let spread = 0;
+      if (other && !other.out && !other.done && Math.abs(tgt.p - other.p) * G.L < R.L * 4) {
+        // Ease the framing towards the second car only when it is close enough to fit.
+        const distance = Math.hypot(other.x - tgt.x, other.y - tgt.y);
+        const mix = Math.min(0.5, Math.max(0, 1 - distance / (4 * R.L)));
+        subject.x += (other.x - tgt.x) * scale * mix;
+        subject.z += (other.y - tgt.y) * scale * mix;
+        spread = distance * mix;
+      }
+      subject.y += (R.L * 0.14 + (tgt.z || 0)) * scale;
+      perspCamera.position.set(perch.x, perch.z + post.height * scale, perch.y);
+      const range = Math.max(1, Math.hypot(subject.x - perch.x, subject.z - perch.y, subject.y - perspCamera.position.y) / scale);
+      const span = (2.4 * R.L + spread * 1.4) / Math.min(1.75, aspect);
+      const fov = Math.min(82, Math.max(11, 114.59 * Math.atan(span / (range * lensZoom))));
+      perspCamera.fov += (fov - perspCamera.fov) * (last !== post || calm ? 1 : expAlpha(dt, 0.11));
+      perspCamera.aspect = aspect;
+      perspCamera.near = Math.max(0.015, 0.45 * scale);
+      perspCamera.updateProjectionMatrix();
+      perspCamera.lookAt(subject.x, subject.y, subject.z);
+      if (!sun.castShadow) { sun.castShadow = true; renderer.shadowMap.needsUpdate = true; }
+      skyMesh.visible = true;
+      updateDynamicShadows(subject.x, subject.z, 36, 36);
+    } else if (camMode === 'ground' && G) {
+      if (perspCamera.fov !== 42) { perspCamera.fov = 42; perspCamera.updateProjectionMatrix(); }
       scene.fog = horizonFog;
       activeCamera = perspCamera;
       const gTgt = tgt || (R && R.cars[0]);
@@ -1060,7 +1104,7 @@ export function makeView(cv) {
       _camRight.crossVectors(_camFwd, _camUp).normalize();
       const invS = 1 / scale;
       const gTgt = tgt || (R && R.cars[0]);
-      const gPose = camMode === 'ground' && gTgt ? carWorldPoseInto(gTgt, _wqOut) : null;
+      const gPose = activeCamera === perspCamera && gTgt ? carWorldPoseInto(gTgt, _wqOut) : null;
       _listenerObj.camX = cx0 + activeCamera.position.x * invS;
       _listenerObj.camY = cy0 + activeCamera.position.z * invS;
       _listenerObj.camZ = activeCamera.position.y * invS;
@@ -1078,7 +1122,7 @@ export function makeView(cv) {
 
     // Projected screen length of a car to decide overview dot assist
     const carScreenPx = carL * (H / (halfH * 2));
-    const useDotAssist = camMode !== 'ground' && carScreenPx < 5.5;
+    const useDotAssist = activeCamera !== perspCamera && carScreenPx < 5.5;
     _camStep.targetX = targetX; _camStep.targetZ = targetZ;
     _camStep.halfW = halfW; _camStep.halfH = halfH;
     _camStep.carL = carL; _camStep.useDotAssist = useDotAssist;
@@ -1227,7 +1271,6 @@ export function makeView(cv) {
         if (!entry.wheelSlipT) entry.wheelSlipT = [0, 0, 0, 0];
         if (!entry.wheelSmokeAcc) entry.wheelSmokeAcc = [0, 0, 0, 0];
         if (!entry.prevWheelXY) entry.prevWheelXY = [null, null, null, null];
-        if (!entry.prevRutSD) entry.prevRutSD = [null, null, null, null];
         if (c.pitT <= 0 && !c.out && c.v > 4) {
           const cosA = Math.cos(ang), sinA = Math.sin(ang);
           const steerRad = (c.in?.str || 0) * (R.veh?.maxSteer || 0.42);
@@ -1244,7 +1287,6 @@ export function makeView(cv) {
               entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
               entry.wheelSmokeAcc[i] = 0;
               entry.prevWheelXY[i] = null;
-              entry.prevRutSD[i] = null;
               fxSys.addWheelRibbon(c.id + '_' + i, null);
               continue;
             }
@@ -1287,54 +1329,6 @@ export function makeView(cv) {
                 r: RUBBER_RGB[0] + (mk[0] - RUBBER_RGB[0]) * mx, g: RUBBER_RGB[1] + (mk[1] - RUBBER_RGB[1]) * mx, b: RUBBER_RGB[2] + (mk[2] - RUBBER_RGB[2]) * mx,
               });
             } else fxSys.addWheelRibbon(c.id + '_' + i, null);
-            // Per-wheel track-space (s, d) surface deformation stamp on grass verges,
-            // or full-width across the road on deformable rally stages (dirt/gravel/mud/snow).
-            const roadSurf = R.T?.roadSurface || 'tarmac';
-            const rallyRoad = isDeformableRoadSurface(roadSurf);
-            const canDeformWheel = ws === 'grass' || (rallyRoad && (ws === 'asphalt' || ws === roadSurf || ws === 'dirt' || ws === 'gravel' || ws === 'mud' || ws === 'snow'));
-            if (canDeformWheel && (c.z || 0) < 0.35 && Math.hypot(vWx, vWy) > 0.35) {
-              const seg0 = c.segIdx || 0;
-              const dxW = wx - wq.x, dyW = wy - wq.y;
-              const d_i = c.d + dxW * G.nx[seg0] + dyW * G.ny[seg0];
-              const tx0 = G.tx ? G.tx[seg0] : Math.cos(G.ang[seg0]);
-              const ty0 = G.ty ? G.ty[seg0] : Math.sin(G.ang[seg0]);
-              const isLoop = R.isLoop !== false;
-              const rawS = c.s + dxW * tx0 + dyW * ty0;
-              const s_i = isLoop ? (((rawS % G.L) + G.L) % G.L) : Math.max(0, Math.min(G.L, rawS));
-              const seg_i = Math.floor((((s_i % G.L) + G.L) % G.L) / G.ds) % G.N;
-              const rutW = Math.min(0.36, Math.max(0.22, carW * 0.135)) * (0.92 + 0.14 * Math.min(1, slipAng / 0.35));
-              const hasKerb = d_i < 0 ? (G.kerbL && G.kerbL[seg_i]) : (G.kerbR && G.kerbR[seg_i]);
-              const minDeformD = rallyRoad ? 0 : ((hasKerb ? G.hw + 1.35 : G.hw) + rutW * 0.78);
-              if (Math.abs(d_i) >= minDeformD) {
-                const prevSD = entry.prevRutSD[i];
-                let distM = Infinity;
-                if (prevSD) {
-                  let ds = s_i - prevSD.s;
-                  if (isLoop) {
-                    if (ds > G.L * 0.5) ds -= G.L;
-                    else if (ds < -G.L * 0.5) ds += G.L;
-                  }
-                  distM = Math.hypot(ds, d_i - prevSD.d);
-                }
-                if (distM >= 0.14) {
-                  const wearG = c.wheelGrassWear?.[i] || 0;
-                  const dig = Math.min(1, 0.28 + wearG * 0.55 + Math.min(0.45, slipAng * 1.4) + (lockedW || spinningW ? 0.25 : 0));
-                  const continuous = prevSD && distM < 8.0;
-                  stampSurfaceDeform(R, s_i, d_i, {
-                    prevS: continuous ? prevSD.s : undefined,
-                    prevD: continuous ? prevSD.d : undefined,
-                    widthM: rutW,
-                    depth: 0.30 + dig * 0.52,
-                    berm: 0.07 + dig * 0.14,
-                    tear: 0.35 + dig * 0.55,
-                    wear: 0.30 + dig * 0.50,
-                    profile: rallyRoad && Math.abs(d_i) <= G.hw ? roadSurf : 'grass',
-                  });
-                  if (!prevSD) entry.prevRutSD[i] = { s: s_i, d: d_i };
-                  else { prevSD.s = s_i; prevSD.d = d_i; }
-                }
-              } else entry.prevRutSD[i] = null;
-            } else entry.prevRutSD[i] = null;
             // Continuous distance-interpolated tire smoke driven by slip velocity, normal load, and friction heat
             const p0x = prevW ? prevW.x : wx, p0y = prevW ? prevW.y : wy;
             if (fx.smokeRate > 0) {
@@ -1408,7 +1402,6 @@ export function makeView(cv) {
             entry.wheelSlipT[i] = Math.max(0, entry.wheelSlipT[i] - dt * 4.0);
             entry.wheelSmokeAcc[i] = 0;
             entry.prevWheelXY[i] = null;
-            entry.prevRutSD[i] = null;
             fxSys.addWheelRibbon(c.id + '_' + i, null);
           }
         }
@@ -1709,6 +1702,8 @@ export function makeView(cv) {
           trackObj.setPitTeams(cars);
         }
       }
+      trackObj.updateCrowd?.(R, dt);
+      trackObj.updateRoad?.(fxT, R.trackEvolution || null);
       if (trackObj.updatePitCrew) trackObj.updatePitCrew(R.cars, fxT);
     }
 
@@ -1741,7 +1736,6 @@ export function makeView(cv) {
 
   function clearTrails() {
     for (const entry of carMeshes.values()) {
-      entry.prevRutSD?.fill(null);
       entry.prevWheelXY?.fill(null);
       entry.wheelSlipT?.fill(0);
       entry.wheelSmokeAcc?.fill(0);
@@ -1776,9 +1770,11 @@ export function makeView(cv) {
     resetAngle,
     resetCam,
     setCamMode: mode => {
-      const next = (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
+      const next = mode === 'trackside' ? 'trackside' : (mode === 'ground' || mode === 'orbit') ? 'ground' : (mode === 'top' || mode === '2d') ? 'top' : 'iso';
       if (next === camMode) return;
       camMode = next;
+      post = null;
+      if (next === 'trackside') setFollow(true);
       if (next === 'ground') orbitInit = false;
       layout();
     },

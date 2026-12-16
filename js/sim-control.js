@@ -253,6 +253,28 @@ export function computePitRepairTime(R, c) {
   return Math.min(14, repairT);
 }
 
+// Per-corner contact history survives until this tire is changed.
+export function freshTire(wear = 0, temp = 0.5) {
+  return { temp, wear, flatSpot: 0, skid: 0, angle: 0, bump: 0, load: 1, scrub: 0, grip: 1, rutS: null, rutD: 0 };
+}
+
+export function fitPitTires(c) {
+  const tires = c.tireState || (c.tireState = Array.from({ length: 4 }, () => freshTire(c.wear, c.tireTemp)));
+  // A two-tire service changes the harder-used side. Keep the other
+  // front/rear pair's individual temperatures, wear and flat spots.
+  const loss = t => t.wear + t.flatSpot;
+  const side = loss(tires[0]) + loss(tires[2]) > loss(tires[1]) + loss(tires[3]) ? 0 : 1;
+  c.wear = c.tireTemp = 0;
+  for (let i = 0; i < 4; i++) {
+    if (!c.twoStop || i % 2 === side) {
+      tires[i] = freshTire();
+      if (c.tireDirt) c.tireDirt[i] = 0;
+    }
+    c.wear += 0.25 * tires[i].wear;
+    c.tireTemp += 0.25 * tires[i].temp;
+  }
+}
+
 // Pit decisions and the physical pit lane: entry, speed limit, box, exit.
 export function pitLane(R, c, h, rng, ev) {
   const G = R.G;
@@ -260,12 +282,14 @@ export function pitLane(R, c, h, rng, ev) {
   const sRel = sRelOf(G, c.s);
   if (R.pits && c.pitState === 'none' && !c.pitReq && sRel >= G.pit.entryStartS - 240 && sRel < G.pit.entryStartS) {
     if (evalPitWant(R, c)) {
-      c.twoStop = !!(R.feat.twotire && c.st.twoTire && (c.me ? c.tires === 2 : (R.laps - Math.floor(c.p)) < R.laps * .4 && rng() < .5));
+      if (!c.me) c.twoStop = !!(R.feat.twotire && c.st.twoTire && (R.laps - Math.floor(c.p)) < R.laps * .4 && rng() < .5);
       c.pitReq = true;
       c.boost = '';
     }
   }
   if (c.pitReq && c.pitState === 'none' && c.recState === 'NORMAL' && sRel >= G.pit.entryStartS && sRel < G.pit.limitStartS) {
+    // Manual box calls bypass the policy check above.
+    if (c.me) c.twoStop = !!(R.feat.twotire && c.st.twoTire && c.tires === 2);
     c.pitState = 'entry'; c.pitReq = false; c.stops++; c.pitYieldT = 0;
     const repairT = computePitRepairTime(R, c);
     c.pitRepairT = repairT;
@@ -342,8 +366,7 @@ export function pitLane(R, c, h, rng, ev) {
           c.inCmd.brk = 1;
         } else {
           c.pitYieldT = 0;
-          c.wear = c.twoStop ? Math.min(c.wear, 0.35) : 0;
-          c.tireTemp = 0.5;
+          fitPitTires(c);
           c.damage = 0;
           c.steerBias = 0;
           c.baseSteerBias = 0;
@@ -1115,6 +1138,9 @@ function endCaution(R, train, ev, rng) {
   ev.push({ type: 'scEnd' });
 }
 
+const recoveryComplete = R => R.trucks.length === 0 && R.cars.every(c =>
+  c.rec !== 'wait' && c.rec !== 'marshal_wait' && c.rec !== 'marshal_pull' && c.rec !== 'work' && c.rec !== 'towed');
+
 export function scTick(R, act, h, ev, rng) {
   const G = R.G, sc = R.scCar, pit = G.pit;
   if (R.sc <= 0) {
@@ -1136,13 +1162,23 @@ export function scTick(R, act, h, ev, rng) {
   if (phase === 'DEPLOYING') {
     if (sc && ((sRel >= pit.exitEndS && Math.abs(sc.d) <= G.hw * 0.95) || (R.scT > 6 && Math.abs(sc.d) <= G.hw))) {
       R.scPhase = 'CATCHING_LEADER';
+      R.scPickup = null;
     } else if (!sc) R.scPhase = 'PACING';
   } else if (phase === 'CATCHING_LEADER') {
     const g = wrapDs(sc.s - lead.s, G.L);
+    // After a late deployment the leader may be nearly a lap behind
+    // the pace car on the road. Estimate pickup from actual closing
+    // distance, including slow corners. Start over if the leader changes.
+    const gap = g < 0 ? g + G.L : g;
+    if (R.scPickup?.id !== lead.id) R.scPickup = { id: lead.id, gap, t: R.scT };
+    const pickup = R.scPickup, elapsed = R.scT - pickup.t;
+    const limit = R.base * 4;
+    const closing = (pickup.gap - gap) / Math.max(h, elapsed);
+    const tooLate = elapsed >= R.base && gap - closing * (limit - R.scT) > R.L * 14;
     if (g > 0 && g < R.L * 14) {
       sc.p = lead.p + g / G.L;
       R.scPhase = 'PICKING_UP_FIELD'; R.scPickT = 0;
-    } else if (R.scT > R.base * 4) {
+    } else if (R.scT > limit || (tooLate && recoveryComplete(R))) {
       R.scPhase = 'RETURNING_TO_PITS'; R.scInCalled = true; R.scInT = 0; ev.push({ type: 'scIn' });
     }
   } else if (phase === 'PICKING_UP_FIELD') {
@@ -1154,9 +1190,7 @@ export function scTick(R, act, h, ev, rng) {
   } else if (phase === 'PACING') {
     const same = train.filter(c => c.p > lead.p - 1);
     const bunched = same.every((c, i) => i === 0 || (same[i - 1].p - c.p) * G.L < R.L * 7);
-    const wrecksClear = R.cars.every(c => c.rec !== 'wait' && c.rec !== 'marshal_wait' && c.rec !== 'marshal_pull' && c.rec !== 'work' && c.rec !== 'towed');
-    const trucksHome = R.trucks.length === 0;
-    let ready = bunched && wrecksClear && trucksHome && R.scT > 8;
+    let ready = bunched && recoveryComplete(R) && R.scT > 8;
     if (R.scT > R.base * 7.5) {
       // Anti-deadlock: recall the crews, then force the track clear
       for (const c of R.cars) if (c.rec === 'wait' || c.rec === 'marshal_wait' || c.rec === 'marshal_pull' || c.rec === 'work' || c.rec === 'towed') clearWreck(R, c);

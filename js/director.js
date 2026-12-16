@@ -27,7 +27,7 @@ export function createDirector() {
     prevPit: new Map(),
     prevSc: 0,
     restartT: 0,
-    curWhy: '',
+    curWhy: '', duelId: null, duelT: 0,
   };
 }
 
@@ -150,6 +150,14 @@ function scoreCar(d, R, order, i, n) {
       else if (c.intent === 'ATTACK_INSIDE' || c.intent === 'ATTACK_OUTSIDE' || c.intent === 'SWITCHBACK') b += 3.5;
       else if (c.intent === 'PEEKING' || o.intent === 'DEFENDING') b += 1.5;
 
+      // Cover the approach before the cars overlap. An emerging run on a
+      // straight matters too, even if no corner plan has been chosen yet.
+      if (c.battlePlan?.targetId === o.id) b += c.battlePlan.phase === 'show' ? 7 : 5;
+      if (c.me && c.sendItT > 0) b += 8;
+      const closing = (c.v || 0) - (o.v || 0);
+      if (closing > 1 && (o.p - c.p) * R.G?.L < closing * 4 + R.L) b += 4;
+      if (c.id === d.id && o.id === d.duelId && d.duelT > 0) b += 3;
+
       // Multi-car pack bonus (3-4 car battles)
       let extraPack = 0;
       for (let j = Math.max(0, i - 2); j < Math.min(n, i + 3); j++) {
@@ -221,12 +229,18 @@ export function directShot(d, R, dt) {
   const service = bestWhy === 'pit' && bestUrgent;
   const urgentCut = best && best.id !== d.id && bestUrgent && !curUrgent &&
     d.shotT >= (service ? 0.75 : INCIDENT_MIN_SHOT) && bestS > curS * (service ? 1 : CUT_MARGIN);
-  const canSwitch = lost || urgentCut || (clearMargin && d.evalT >= EVAL_INTERVAL && (d.shotT >= MIN_SHOT || d.dullT >= STALE_SHOT));
+  // A change of leader should not cut away from the counterattack.
+  d.duelT = Math.max(0, d.duelT - dt);
+  const rival = R.cars[d.duelId];
+  const holdPair = !R.sc && !R.vsc && d.duelT > 0 && cur && rival && !rival.out && !rival.done &&
+    cur.pitState === 'none' && rival.pitState === 'none' && Math.abs(cur.p - rival.p) * (R.base || 60) < 0.7;
+  const canSwitch = lost || urgentCut || (!holdPair && clearMargin && d.evalT >= EVAL_INTERVAL && (d.shotT >= MIN_SHOT || d.dullT >= STALE_SHOT));
 
   if (canSwitch) {
     const pick = best || order.find(c => !c.out && !c.done && c.me) || order.find(c => !c.out && !c.done) || R.cars[0];
     if (pick && pick.id !== d.id) {
       d.id = pick.id;
+      d.duelId = null; d.duelT = 0;
       d.shotT = 0;
       d.dullT = 0;
       d.curWhy = best ? bestWhy : '';
@@ -247,13 +261,24 @@ export function directShot(d, R, dt) {
   if (focusCar) {
     focusIds.push(focusCar.id);
     const idx = order.indexOf(focusCar);
+    const leader = order[idx - 1];
+    if (!R.sc && !R.vsc && leader && focusCar.battlePlan?.targetId === leader.id &&
+        !leader.out && !leader.done && leader.pitState === 'none' && (leader.p - focusCar.p) * base < 1.2) {
+      if (d.duelId !== leader.id) {
+        d.duelId = leader.id;
+        d.duelT = 7;
+      }
+    } else if (d.duelT <= 0 || R.sc || R.vsc) d.duelId = null;
+    const partner = R.cars[d.duelId];
+    if (partner && !partner.out && !partner.done && partner.pitState === 'none' &&
+        focusCar.pitState === 'none' && Math.abs(partner.p - focusCar.p) * base < 1.2) focusIds.push(partner.id);
     if (idx >= 0 && focusCar.pitState !== 'box') {
       for (let step = 1; step < n && focusIds.length < 4; step++) {
         for (const j of [idx - step, idx + step]) {
           if (j < 0 || j >= n || focusIds.length >= 4) continue;
           const o = order[j];
           if (o && !o.out && !o.done && (o.pitState || 'none') === 'none') {
-            if (Math.abs((o.p - focusCar.p) * base) < 1.2) focusIds.push(o.id);
+            if (!focusIds.includes(o.id) && Math.abs((o.p - focusCar.p) * base) < 1.2) focusIds.push(o.id);
           }
         }
       }
@@ -277,7 +302,11 @@ function shotLabel(R, order, c, why) {
   if (ahead && (why === 'lead' || why === 'battle' || why === 'finalLead')) {
     const title = why === 'finalLead' ? 'Final lap lead battle' : why === 'lead' ? 'Battle for the lead' : `Battle for P${pos - 1}`;
     const gap = (ahead.p - c.p) * R.G?.L;
-    const distance = Number.isFinite(gap) ? (gap < R.L ? ' · Alongside' : ` · ${Math.round(gap)} m`) : '';
+    const plan = c.battlePlan?.targetId === ahead.id ? c.battlePlan : null;
+    const tactic = !plan || gap < R.L ? '' : plan.phase === 'show' ? ' · Showing the nose'
+      : plan.phase === 'release' ? ' · Cutback' : plan.kind === 'link' ? ' · Setting up the next turn'
+      : plan.phase === 'setup' ? ' · Setting up the exit' : ' · Attacking';
+    const distance = tactic || (Number.isFinite(gap) ? (gap < R.L ? ' · Alongside' : ` · ${Math.round(gap)} m`) : '');
     return `${title} · #${ahead.num} ${ahead.name} vs ${name}${distance}`;
   }
   if (why === 'leadSwap') return `Lead change · ${name}`;

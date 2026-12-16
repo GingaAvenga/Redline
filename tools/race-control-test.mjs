@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { scTick } from '../js/sim-control.js';
 import { TIERS } from '../js/data.js';
 import { TRACKS } from '../js/tracks.js';
 import { newRace, grid, step, deploySafetyCar, retire } from '../js/sim.js';
@@ -37,6 +38,25 @@ function makeField(tierId, trackId, seed, nAi = 9) {
 function wrapA(a) {
   a = (a + Math.PI) % (2 * Math.PI);
   return a < 0 ? a + Math.PI : a - Math.PI;
+}
+
+// With an unreachable leader and a clear circuit, recall through pit
+// entry. Keep the caution while crews work or the leader can still catch up.
+for (const scenario of ['clear', 'truck', 'marshal', 'closing', 'new leader']) {
+  const { R, rng } = makeField('gt3', 'spa', 7, 2);
+  deploySafetyCar(R);
+  R.scPhase = 'CATCHING_LEADER';
+  R.scT = R.base + 10;
+  const lead = R.cars[0];
+  lead.s = (R.scCar.s + R.G.L - 1500) % R.G.L;
+  R.scPickup = { id: scenario === 'new leader' ? 1 : lead.id, t: 6, gap: scenario === 'closing' ? 3000 : 1550 };
+  if (scenario === 'truck') R.trucks.push({ state: 'return' });
+  if (scenario === 'marshal') R.cars[1].rec = 'marshal_pull';
+  const events = [];
+  scTick(R, [lead], .01, events, rng);
+  assert.equal(events.some(e => e.type === 'scIn'), scenario === 'clear', scenario);
+  assert.equal(R.scPhase, scenario === 'clear' ? 'RETURNING_TO_PITS' : 'CATCHING_LEADER');
+  assert.equal(R.sc, 1, 'recall must not immediately return the field to green');
 }
 
 // 1. Non-kart crash: SC pit-lane state machine, string stability, human behaviors, and bidirectional counter-flow tow truck
@@ -686,7 +706,15 @@ for (const scenario of [
 {
   const { R, rng } = makeField('f4', 'spa', 2026, 11);
   const G = R.G;
-  for (let i = 0; i < 700; i++) step(R, 0.05, rng);
+  // Place a green, spaced field on the preceding sector. A free-running
+  // start can already have a wreck under recovery before the injected crash.
+  for (const c of R.cars) {
+    c.p = 0.32 - c.gridPos * 6 * R.L / G.L;
+    c.d = 0;
+    c.v = R.k * 0.55;
+  }
+  step(R, 0.05, rng);
+  assert.ok(!R.sc && !R.vsc && R.cars.every(c => !c.out));
   const w = R.cars[6], sW = 0.5 * G.L;
   w.p = Math.floor(w.p) + 0.5; w.s = sW; w.d = 2.0; w.v = 0; w.vx = 0; w.vy = 0;
   const ps = pose(G, sW, w.d); w.x = ps.x; w.y = ps.y; w.theta = ps.a;

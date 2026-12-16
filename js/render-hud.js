@@ -157,7 +157,8 @@ export function createHudOverlay(hg, view) {
       const dist = Math.hypot(wq.x - refPos.x, wq.y - refPos.y);
       if (!c.me && c.id !== cam.targetId && dist > 35) continue;
       const w = toWorld(wq.x, wq.y, c.s, c.d);
-      const sp = projectTo2D(w.x, w.y + Math.max(0.25, (R.L || 4.8) * scale * 0.45), w.z);
+      const lift = st.camMode === 'trackside' ? ((c.z || 0) + R.L * 0.38) * scale : Math.max(0.25, R.L * scale * 0.45);
+      const sp = projectTo2D(w.x, w.y + lift, w.z);
       if (!sp.vis || sp.x < 24 || sp.x > W - 24 || sp.y < 18 || sp.y > H - 18) continue;
       let sy = sp.y - 16;
       const rank = _rankOf.get(c.id);
@@ -229,7 +230,7 @@ export function createHudOverlay(hg, view) {
           const w = toWorld(wq.x, wq.y, c.s, c.d);
           const sp = projectTo2D(w.x, w.y + Math.max(0.35, carL * 0.48), w.z);
           if (!sp.vis) continue;
-          if (c.me || c.id === cam.targetId) {
+          if (st.camMode !== 'trackside' && (c.me || c.id === cam.targetId)) {
             hg.fillStyle = c.me ? '#ffffff' : '#f5c518';
             hg.beginPath();
             hg.moveTo(sp.x, sp.y - 6);

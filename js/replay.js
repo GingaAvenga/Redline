@@ -16,6 +16,50 @@ function wheelValues(values, previous) {
   return values.slice();
 }
 
+// Keep a quantized road snapshot every five simulated seconds. Adjacent
+// frames share it. Full-resolution per-frame copies would dwarf the cars.
+function roadSnapshot(race, previous) {
+  const grid = race.trackEvolution;
+  if (!grid) return null;
+  if (previous && (previous.revision === grid.revision || race.t - previous.t < 5)) return previous;
+  const { rows, cols, revision } = grid;
+  const encode = values => Uint8Array.from(values, v => Math.round(255 * v));
+  return { t: race.t, rows, cols, revision, packed: true, rubber: encode(grid.rubber), marbles: encode(grid.marbles) };
+}
+
+// Retain suspension geometry for a rewind past a repair. Most frames
+// can share the full set, including the undamaged state.
+function suspensionSnapshot(corners, previous) {
+  if (!corners) return null;
+  let result = previous;
+  for (let i = 0; i < corners.length; i++) {
+    const { stage, detached, tethered, collapsed, camber, toe, D, grip } = corners[i] || {};
+    const old = previous?.[i];
+    if (old && stage === old.stage && detached === old.detached && tethered === old.tethered &&
+        collapsed === old.collapsed && camber === old.camber && toe === old.toe && D === old.D && grip === old.grip) continue;
+    if (result === previous) result = previous?.slice() || [];
+    result[i] = { stage, detached, tethered, collapsed, camber, toe, D, grip };
+  }
+  return result;
+}
+
+function damageSnapshot(slots, prev) {
+  if (!slots) return null;
+  const result = {};
+  for (const [name, part] of Object.entries(slots)) {
+    const old = prev?.[name];
+    result[name] = old && old.D === part.D && old.dentVer === part.dentVer &&
+      old.detached === part.detached && old.biasSign === part.biasSign && old.intact === part.intact
+      ? old : { ...part, dents: part.dents?.map(d => ({ ...d })) };
+  }
+  return result;
+}
+
+function replayDrive(a, b, f) {
+  if (!a || !b || a.gear !== b.gear) return a || null;
+  return { ...a, rpm: a.rpm + (b.rpm - a.rpm) * f, load: a.load + (b.load - a.load) * f };
+}
+
 function wheelState(c, prev) {
   return {
     wheelSurf: wheelValues(c.wheelSurf, prev?.wheelSurf),
@@ -31,9 +75,35 @@ function wheelState(c, prev) {
   };
 }
 
+// Reconstruct passes from recorded positions on entry, not every render.
+// Require a full car length on both sides of the swap, then follow both
+// drivers from before the pass. Ignore pit cycles, restarts and retirements.
+export function findReplayPasses(race, frames) {
+  const passes = [], pairs = new Map();
+  if (!race.L) return passes;
+  const active = c => !c.out && !c.done && c.pitState === 'none' && !c.spinT && c.recState === 'NORMAL';
+  for (const f of frames) {
+    if (f.sc || f.vsc) { pairs.clear(); continue; }
+    for (let i = 1; i < f.cars.length; i++) for (let j = 0; j < i; j++) {
+      const a = f.cars[i], b = f.cars[j], key = i * f.cars.length + j;
+      if (!active(a) || !active(b)) { pairs.delete(key); continue; }
+      const gap = (a.p - b.p) * race.G.L;
+      if (Math.abs(gap) < race.L) continue;
+      const order = Math.sign(gap);
+      if (pairs.get(key) === -order && f.t > 4) {
+        const [winner, rival] = order > 0 ? [a, b] : [b, a];
+        passes.push({ t: f.t, type: 'pass', carId: winner.id, pair: [winner.id, rival.id],
+          label: 'Pass · #' + race.cars[winner.id].num + ' vs #' + race.cars[rival.id].num });
+      }
+      pairs.set(key, order);
+    }
+  }
+  return passes;
+}
+
 export function createReplayController({ $, esc, view, getRace, setPhase, showOv, onEvents }) {
   const effects = [];
-  let nextEffect = 0;
+  let nextEffect = 0, passes = [], selectedPass = null;
   function seekEffects(t, includeStart = false) {
     view.clearTrails?.();
     nextEffect = 0;
@@ -43,6 +113,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   function resetReplay() {
     effects.length = nextEffect = 0;
+    selectedPass = null; passes = [];
     replay = { frames: [], incidents: [], t: 0, playing: true, spd: 1, incIdx: -1, viewR: null };
     const bar = $('replaybar'); if (bar) bar.hidden = true;
   }
@@ -60,6 +131,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     const prev = replay.frames[replay.frames.length - 1];
     replay.frames.push({
       t: race.t,
+      trackEvolution: roadSnapshot(race, prev?.trackEvolution),
       debris: (race.debris || []).map((d, i) => {
         const old = prev?.debris[i];
         if (old?.id === d.id && old.settled && d.settled && old.x === d.x && old.y === d.y && old.shattered === d.shattered) return old;
@@ -98,8 +170,13 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         out: !!c.out, pitT: c.pitT || 0, pitState: c.pitState || 'none',
         str: c.in?.str || 0, thr: c.in?.thr || 0, brk: c.in?.brk || 0,
         frontAeroLoss: c.frontAeroLoss || 0, rearAeroLoss: c.rearAeroLoss || 0, damage: c.damage || 0,
-        slotDmg: c.slotDmg ? Object.fromEntries(Object.entries(c.slotDmg).map(([k, v]) => [k, { D: v.D ?? 0, intact: v.intact !== false, detached: !!v.detached, biasSign: v.biasSign || 0 }])) : null,
-        det: c.cornerDmg ? c.cornerDmg.map(cd => cd?.detached ? (cd.tethered === false ? 2 : 1) : 0) : null,
+        slotDmg: damageSnapshot(c.slotDmg, prev?.cars[i]?.slotDmg),
+        surface: c.surface, pitReq: c.pitReq,
+        drivetrain: c.drivetrain ? { ...c.drivetrain } : null,
+        tireState: c.tireState?.map(({ flatSpot, temp, wear }) => ({ flatSpot, temp, wear })),
+        battlePlan: c.battlePlan ? { kind: c.battlePlan.kind, phase: c.battlePlan.phase, targetId: c.battlePlan.targetId } : null,
+        sendItT: c.sendItT, sendItCool: c.sendItCool,
+        cornerDmg: suspensionSnapshot(c.cornerDmg, prev?.cars[i]?.cornerDmg),
       })),
     });
   }
@@ -152,7 +229,6 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
       if (ds < -L * 0.5) ds += L; else if (ds > L * 0.5) ds -= L;
       const jump = Math.hypot(c1.x - c0.x, c1.y - c0.y) > 45;
       const k = jump ? 0 : a;
-      const cornerDmg = c0.det ? c0.det.map(v => ({ detached: v > 0, tethered: v !== 2 })) : null;
       return {
         ...base,
         done: c0.done, ghost: c0.ghost, laps: c0.laps, lastLap: c0.lastLap, mode: c0.mode, stops: c0.stops, wear: c0.wear, tireTemp: c0.tireTemp,
@@ -174,7 +250,11 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
         in: { str: c0.str + (c1.str - c0.str) * k, thr: c0.thr, brk: c0.brk },
         frontAeroLoss: c0.frontAeroLoss, rearAeroLoss: c0.rearAeroLoss, damage: c0.damage,
         slotDmg: c0.slotDmg || null,
-        cornerDmg,
+        surface: c0.surface, pitReq: c0.pitReq,
+        drivetrain: replayDrive(c0.drivetrain, c1.drivetrain, k),
+        tireState: c0.tireState, battlePlan: c0.battlePlan,
+        sendItT: c0.sendItT, sendItCool: c0.sendItCool,
+        cornerDmg: c0.cornerDmg,
       };
     });
     let scCar = null;
@@ -193,7 +273,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     // standings() needs the frame's car objects, in classification order.
     const order = (R.order || []).map(c => cars[c.id]).filter(c => c.done);
     return { ...R, order, leaderDone: order.length > 0, t: tc, sc: f0.sc, vsc: f0.vsc || 0, scPhase: f0.scPhase, scCar,
-      debris: f0.debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
+      trackEvolution: f0.trackEvolution, debris: f0.debris, spills: f0.spills, trucks: f0.trucks, marshalPosts: f0.marshalPosts || [], cars };
   }
 
   function updateReplayUI() {
@@ -217,12 +297,29 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   // Keep a selected incident in shot through the impact, even with TV enabled.
   function focusedIncident() {
+    if (selectedPass && replay.t >= selectedPass.t - 6 && replay.t <= selectedPass.t + 3) return selectedPass;
     const inc = replay.incidents[replay.incIdx];
     return inc && replay.t >= inc.t - 2.5 && replay.t <= inc.t + 2 ? inc : null;
   }
 
+  function nextPass() {
+    if (!passes.length) return;
+    const start = selectedPass ? passes.indexOf(selectedPass) + 1 : 0;
+    selectedPass = passes.find((p, i) => i >= start && p.t > replay.t) || passes[0];
+    replay.incIdx = -1;
+    replay.t = Math.max(replay.frames[0].t, selectedPass.t - 6);
+    seekEffects(replay.t, true);
+    replay.playing = true;
+    view.setFocusGroup?.(selectedPass.pair);
+    view.cutTo(selectedPass.carId);
+    view.setFollow(true);
+    updateReplayUI();
+  }
+
   function jumpToIncident(idx) {
     if (!replay.incidents.length) return;
+    selectedPass = null;
+    view.setFocusGroup?.([]);
     const n = replay.incidents.length;
     replay.incIdx = ((idx % n) + n) % n;
     const inc = replay.incidents[replay.incIdx];
@@ -236,6 +333,10 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   function enterReplay() {
     if (!replay.frames.length) return;
+    selectedPass = null;
+    passes = findReplayPasses(getRace(), replay.frames);
+    const passButton = $('rep-pass');
+    if (passButton) passButton.disabled = !passes.length;
     setPhase('replay');
     showOv(null);
     const bar = $('replaybar'); if (bar) bar.hidden = false;
@@ -255,6 +356,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
 
   function exitReplay() {
     const bar = $('replaybar'); if (bar) bar.hidden = true;
+    view.setFocusGroup?.([]);
     setPhase('done');
     showOv('res');
   }
@@ -266,6 +368,10 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     if (advancing) {
       replay.t += rawDt * replay.spd;
       if (replay.t >= tEnd) { replay.t = tEnd; replay.playing = false; }
+    }
+    if (selectedPass && replay.t > selectedPass.t + 3) {
+      selectedPass = null;
+      view.setFocusGroup?.([]);
     }
     replay.viewR = buildReplayState(replay.t);
     if (advancing && effects[nextEffect]?.t <= replay.t) {
@@ -286,6 +392,8 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     if (!replay.frames.length) return;
     const tStart = replay.frames[0].t;
     const tEnd = replay.frames[replay.frames.length - 1].t;
+    selectedPass = null; replay.incIdx = -1;
+    view.setFocusGroup?.([]);
     replay.t = tStart + norm * (tEnd - tStart);
     seekEffects(replay.t);
     replay.playing = false;
@@ -304,6 +412,7 @@ export function createReplayController({ $, esc, view, getRace, setPhase, showOv
     prevIncident: () => jumpToIncident(replay.incIdx - 1),
     nextIncident: () => jumpToIncident(replay.incIdx + 1),
     jumpToIncident,
+    nextPass,
     focusedIncident,
     getViewRace: () => replay.viewR,
     getSpeed: () => replay.spd,

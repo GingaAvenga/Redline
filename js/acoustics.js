@@ -1,149 +1,14 @@
-// Pure-JS physical acoustics: virtual gearbox/drivetrain, OSM building/grandstand/forest spatial world,
+// Pure-JS physical acoustics: OSM building/grandstand/forest spatial world,
 // speed-of-sound propagation delay, 2.5D ray occlusion, 1st-order wall reflections, and venue reverb zoning.
 // Zero DOM / zero Web Audio dependencies so it runs in Node tests and the standalone bundler.
 import { pose } from './geometry.js';
 import { inPoly as inPolyRings } from './render-env.js';
 import { clamp } from './data.js';
+import { ENGINE_PROFILES, createDrivetrain, stepDrivetrain } from './drivetrain.js';
+
+export { ENGINE_PROFILES, createDrivetrain, stepDrivetrain };
 
 export const SPEED_OF_SOUND = 343;
-
-export const ENGINE_PROFILES = {
-  kart:  { cyl: 1, stroke: 2, idleRpm: 3200,  redlineRpm: 15200, gears: [1.0],                                   lope: 0.00, rasp: 0.72, turbo: 0.00, ers: 0.00, exhaustHz: 340, vol: 0.78, gearWhine: 0.06 },
-  f4:    { cyl: 4, stroke: 4, idleRpm: 2200,  redlineRpm: 7200,  gears: [0.36, 0.50, 0.64, 0.78, 0.90, 1.0],     lope: 0.04, rasp: 0.52, turbo: 0.00, ers: 0.00, exhaustHz: 230, vol: 0.80, gearWhine: 0.56 },
-  f2:    { cyl: 6, stroke: 4, idleRpm: 3400,  redlineRpm: 9200,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.03, rasp: 0.58, turbo: 0.45, ers: 0.00, exhaustHz: 265, vol: 0.86, gearWhine: 0.76 },
-  gp:    { cyl: 6, stroke: 4, idleRpm: 4200,  redlineRpm: 12800, gears: [0.28, 0.39, 0.50, 0.61, 0.72, 0.82, 0.91, 1.0], lope: 0.02, rasp: 0.50, turbo: 0.65, ers: 0.55, exhaustHz: 310, vol: 0.90, gearWhine: 0.90 },
-  nxt:   { cyl: 4, stroke: 4, idleRpm: 2600,  redlineRpm: 8200,  gears: [0.35, 0.49, 0.63, 0.77, 0.89, 1.0],     lope: 0.03, rasp: 0.55, turbo: 0.35, ers: 0.00, exhaustHz: 245, vol: 0.84, gearWhine: 0.74 },
-  indy:  { cyl: 6, stroke: 4, idleRpm: 3600,  redlineRpm: 12000, gears: [0.32, 0.46, 0.60, 0.74, 0.87, 1.0],     lope: 0.02, rasp: 0.56, turbo: 0.55, ers: 0.35, exhaustHz: 295, vol: 0.90, gearWhine: 0.80 },
-  late:  { cyl: 8, stroke: 4, idleRpm: 1100,  redlineRpm: 7200,  gears: [0.44, 0.64, 0.83, 1.0],                 lope: 0.28, rasp: 0.68, turbo: 0.00, ers: 0.00, exhaustHz: 155, vol: 0.94, gearWhine: 0.38 },
-  truck: { cyl: 8, stroke: 4, idleRpm: 1150,  redlineRpm: 7800,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.26, rasp: 0.70, turbo: 0.00, ers: 0.00, exhaustHz: 165, vol: 0.96, gearWhine: 0.40 },
-  cup:   { cyl: 8, stroke: 4, idleRpm: 1300,  redlineRpm: 9000,  gears: [0.42, 0.62, 0.82, 1.0],                 lope: 0.24, rasp: 0.74, turbo: 0.00, ers: 0.00, exhaustHz: 185, vol: 1.00, gearWhine: 0.46 },
-  gt4:   { cyl: 6, stroke: 4, idleRpm: 1400,  redlineRpm: 7800,  gears: [0.34, 0.48, 0.62, 0.76, 0.89, 1.0],     lope: 0.08, rasp: 0.54, turbo: 0.20, ers: 0.00, exhaustHz: 190, vol: 0.84, gearWhine: 0.58 },
-  gt3:   { cyl: 8, stroke: 4, idleRpm: 1600,  redlineRpm: 8600,  gears: [0.33, 0.47, 0.61, 0.75, 0.88, 1.0],     lope: 0.14, rasp: 0.62, turbo: 0.00, ers: 0.00, exhaustHz: 215, vol: 0.90, gearWhine: 0.74 },
-  lmp2:  { cyl: 8, stroke: 4, idleRpm: 2200,  redlineRpm: 9200,  gears: [0.32, 0.46, 0.60, 0.74, 0.88, 1.0],     lope: 0.06, rasp: 0.64, turbo: 0.00, ers: 0.00, exhaustHz: 255, vol: 0.90, gearWhine: 0.86 },
-  hyper: { cyl: 6, stroke: 4, idleRpm: 2800,  redlineRpm: 9800,  gears: [0.27, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 1.0], lope: 0.04, rasp: 0.52, turbo: 0.50, ers: 0.70, exhaustHz: 245, vol: 0.88, gearWhine: 0.88 },
-  tow_diesel: { cyl: 6, stroke: 4, idleRpm: 720, redlineRpm: 2800, gears: [0.22, 0.38, 0.56, 0.77, 1.0], lope: 0.24, rasp: 0.74, turbo: 0.44, ers: 0.00, exhaustHz: 110, vol: 0.94, diesel: true, gearWhine: 0.08 },
-};
-
-export function createDrivetrain(tierId, vmaxMps = 65) {
-  const prof = ENGINE_PROFILES[tierId] || ENGINE_PROFILES.gt3;
-  return {
-    tierId: tierId || 'gt3',
-    prof,
-    vmax: Math.max(15, vmaxMps || 65),
-    gear: 1,
-    rpm: prof.idleRpm,
-    load: 0,
-    shiftCool: 0,
-    shiftCutT: 0,
-    blipT: 0,
-    pop: 0,
-    limiter: 0,
-    firingHz: (prof.idleRpm / 60) * (prof.cyl / (prof.stroke === 2 ? 1 : 2)),
-    running: 1,
-    speed: 0,
-    vNorm: 0,
-    thr: 0,
-    brk: 0,
-    shiftCount: 0,
-    lastShiftDir: 0,
-  };
-}
-
-export function stepDrivetrain(st, car, dt, opts = {}) {
-  const p = st.prof;
-  const h = clamp(dt || 0.016, 0.001, 0.1);
-  const gears = p.gears;
-  const nGears = gears.length;
-
-  st.shiftCool = Math.max(0, st.shiftCool - h);
-  st.shiftCutT = Math.max(0, st.shiftCutT - h);
-  st.blipT = Math.max(0, st.blipT - h);
-  st.pop = Math.max(0, st.pop - h * 6);
-
-  const rawV = Number.isFinite(car?.vLon) ? Math.abs(car.vLon) : Math.abs(car?.v || 0);
-  const thr = clamp(car?.in?.thr || 0, 0, 1);
-  const brk = clamp(car?.in?.brk || 0, 0, 1);
-  const engineOff = !!car?.out;
-  st.running = engineOff ? 0 : 1;
-
-  if (engineOff) {
-    st.rpm += (0 - st.rpm) * (1 - Math.exp(-8 * h));
-    if (st.rpm < 1) st.rpm = 0;
-    st.load = 0;
-    st.limiter = 0;
-    st.pop = 0;
-    st.shiftCutT = 0;
-    st.blipT = 0;
-    st.firingHz = 0;
-    st.speed = 0;
-    st.vNorm = 0;
-    st.thr = 0;
-    st.brk = 0;
-    return st;
-  }
-
-  // Grid countdown revving before lights go out
-  if (opts.gridRev > 0) {
-    const targetRpm = p.idleRpm + (p.redlineRpm * 0.72 - p.idleRpm) * clamp(opts.gridRev, 0, 1);
-    st.gear = 1;
-    st.rpm += (targetRpm - st.rpm) * (1 - Math.exp(-12 * h));
-    st.load = clamp(0.25 + 0.65 * opts.gridRev, 0, 1);
-    st.limiter = st.rpm > p.redlineRpm * 0.96 ? 1 : 0;
-    st.firingHz = (st.rpm / 60) * (p.cyl / (p.stroke === 2 ? 1 : 2));
-    return st;
-  }
-
-  const vNorm = clamp(rawV / st.vmax, 0, 1.12);
-  st.speed = rawV;
-  st.vNorm = vNorm;
-  st.thr = thr;
-  st.brk = brk;
-  const gTop = gears[st.gear - 1];
-  const gLow = st.gear > 1 ? gears[st.gear - 2] : 0;
-
-  // Gear selection with hysteresis
-  if (nGears > 1 && st.shiftCool <= 0) {
-    if (st.gear < nGears && vNorm > gTop * 0.935 && thr > 0.25) {
-      st.gear += 1;
-      st.shiftCount += 1;
-      st.lastShiftDir = 1;
-      st.shiftCool = 0.22;
-      st.shiftCutT = 0.055;
-      st.pop = 1.0;
-    } else if (st.gear > 1 && vNorm < gLow * 0.78) {
-      st.gear -= 1;
-      st.shiftCount += 1;
-      st.lastShiftDir = -1;
-      st.shiftCool = 0.20;
-      st.blipT = 0.11;
-      if (brk > 0.15) st.pop = 0.65;
-    }
-  }
-
-  const curTop = gears[st.gear - 1];
-  const prevTop = st.gear > 1 ? gears[st.gear - 2] : 0;
-  const spanMin = st.gear === 1 ? 0 : prevTop * 0.56;
-  const gearFrac = clamp((vNorm - spanMin) / Math.max(0.08, curTop - spanMin), 0, 1.05);
-
-  const spinFlare = Array.isArray(car?.wheelSpin) && (car.wheelSpin[2] || car.wheelSpin[3]) ? 0.14 * thr : 0;
-  const blipFlare = st.blipT > 0 ? 0.18 * (st.blipT / 0.11) : 0;
-  const pitIdle = (car?.pitT > 0) ? p.idleRpm + 900 * thr : 0;
-
-  let targetRpm = p.idleRpm + (p.redlineRpm - p.idleRpm) * clamp(gearFrac + spinFlare + blipFlare, 0, 1.03);
-  if (pitIdle > 0) targetRpm = Math.max(p.idleRpm, pitIdle);
-  if (rawV < 0.8 && thr > 0.1) targetRpm = Math.max(targetRpm, p.idleRpm + 2600 * thr);
-
-  const rate = targetRpm > st.rpm ? 16 : 10;
-  st.rpm += (targetRpm - st.rpm) * (1 - Math.exp(-rate * h));
-  st.rpm = clamp(st.rpm, p.idleRpm * 0.75, p.redlineRpm * 1.03);
-
-  const towStrain = clamp(car?.towLoad || 0, 0, 1) * 0.45;
-  const targetLoad = st.shiftCutT > 0 ? 0.05 : clamp(thr * 0.92 + towStrain + (st.blipT > 0 ? 0.45 : 0) - brk * 0.25, 0, 1);
-  st.load += (targetLoad - st.load) * (1 - Math.exp(-18 * h));
-  st.limiter = st.rpm > p.redlineRpm * 0.975 && thr > 0.6 ? 1 : 0;
-  st.firingHz = (st.rpm / 60) * (p.cyl / (p.stroke === 2 ? 1 : 2));
-  return st;
-}
 
 /* ---------- Spatial Hash & Geometry Helpers ---------- */
 
@@ -667,7 +532,7 @@ export function computeVirtualMic(camPose) {
   const uy = Number.isFinite(camPose.uy) ? camPose.uy : 0;
   const uz = Number.isFinite(camPose.uz) ? camPose.uz : 1;
 
-  if (mode === 'ground') {
+  if (mode === 'ground' || mode === 'trackside') {
     return {
       x: camPose.camX || 0,
       y: camPose.camY || 0,

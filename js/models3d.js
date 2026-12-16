@@ -56,7 +56,7 @@ const COASTAL_IDS = new Set(['longbeach']);
 function buildRoadSurface(ctx) {
   const { G, T, N, toWorld, scale, group, vTrack, hw, isStreet, profile, asphaltMap, asphaltBump, whitePaintMat } = ctx;
   const VN = vTrack.N;
-  const trackCols = [-1, -0.68, -0.34, 0, 0.34, 0.68, 1];
+  const trackCols = Array.from({ length: 15 }, (_, i) => i / 7 - 1);
   const nCols = trackCols.length;
   const aPos = new Float32Array(VN * nCols * 3);
   const aUv = new Float32Array(VN * nCols * 2);
@@ -102,7 +102,37 @@ function buildRoadSurface(ctx) {
   asphaltGeo.setAttribute('position', new THREE.BufferAttribute(aPos, 3));
   asphaltGeo.setAttribute('uv', new THREE.BufferAttribute(aUv, 2));
   asphaltGeo.setAttribute('color', new THREE.BufferAttribute(aCol, 3));
-  asphaltGeo.setAttribute('aRubber', new THREE.BufferAttribute(aRub, 1));
+  const baseRubber = aRub.slice();
+  const marbles = new Float32Array(aRub.length);
+  const rubAttr = new THREE.BufferAttribute(aRub, 1);
+  const looseAttr = new THREE.BufferAttribute(marbles, 1);
+  asphaltGeo.setAttribute('aRubber', rubAttr);
+  asphaltGeo.setAttribute('aMarbles', looseAttr);
+  // Sample the live wheel-contact grid at road vertices. Limit uploads and
+  // reuse the existing road draw, including when seeking backwards.
+  let lastGrid = null, lastRevision = -1, nextUpload = 0;
+  ctx.updateRoad = (time, grid) => {
+    if (lastGrid === grid && (!grid || lastRevision === grid.revision || time < nextUpload)) return;
+    lastGrid = grid;
+    lastRevision = grid?.revision;
+    nextUpload = time + 0.3;
+    if (!grid) {
+      aRub.set(baseRubber);
+      marbles.fill(0);
+    } else {
+      const unit = grid.packed ? 1 / 255 : 1;
+      for (let i = 0; i < VN; i++) {
+        const row = Math.floor(vTrack.s[i] * grid.rows / G.L) % grid.rows;
+        for (let col = 0; col < nCols; col++) {
+          const j = i * nCols + col;
+          const k = row * grid.cols + Math.min(grid.cols - 1, Math.floor(col * grid.cols / (nCols - 1)));
+          aRub[j] = Math.min(1, baseRubber[j] * 0.46 + 1.45 * grid.rubber[k] * unit);
+          marbles[j] = Math.min(1, grid.marbles[k] * unit * 5);
+        }
+      }
+    }
+    rubAttr.needsUpdate = looseAttr.needsUpdate = true;
+  };
   asphaltGeo.setIndex(new THREE.BufferAttribute(aIdx, 1));
   asphaltGeo.computeVertexNormals();
 
@@ -1732,10 +1762,11 @@ export function buildTrackScene(G, T, toWorld, scale) {
     for (let slot = 0; slot < pitStalls.length; slot++) {
       const st = pitStalls[slot];
       let stopping = false;
-      let servicing = false;
+      let servicing = false, ready = false;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         if (!c || (c.id % 10) !== slot) continue;
+        ready = c.pitReq || c.pitState === 'entry' || c.pitState === 'lane';
         if (c.pitState === 'box') {
           stopping = true;
           servicing = true;
@@ -1762,7 +1793,7 @@ export function buildTrackScene(G, T, toWorld, scale) {
         const cr = st.crew[k];
         const targetY = servicing
           ? cr.baseY + Math.abs(Math.sin(timeSec * 9.0 + slot * 1.3 + k * 2.1)) * st.crewBobAmp
-          : cr.baseY;
+          : ready ? cr.baseY + st.crewBobAmp * (0.50 + 0.27 * Math.sin(timeSec * 4 + k)) : cr.baseY;
         const nextY = cr.curY + (targetY - cr.curY) * crewAlpha;
         if (Math.abs(nextY - cr.curY) > 1e-4) {
           cr.curY = nextY;
@@ -1798,6 +1829,23 @@ export function buildTrackScene(G, T, toWorld, scale) {
     setStartLights,
     setPitTeams,
     updatePitCrew,
+    updateRoad: ctx.updateRoad,
+    updateCrowd(R, dt) {
+      const action = ctx.crowdAction;
+      if (!action) return;
+      let best = null, level = 0;
+      for (const car of R.cars) {
+        if (car.out || car.done || car.pitState !== 'none') continue;
+        const score = car.spinT > 0 ? 1.4 : R.sc || R.vsc ? 0 : car.intent === 'SIDE_BY_SIDE' ? 1.2
+          : car.battlePlan ? 0.7 : 0;
+        if (score > level || (score === level && best && car.p > best.p)) { best = car; level = score; }
+      }
+      if (best) {
+        const w = toWorld(best.x, best.y);
+        action.x = w.x; action.y = w.z;
+      }
+      action.z += (level - action.z) * (1 - Math.exp(-dt * (level > action.z ? 5 : 1.5)));
+    },
     setOccluderView: occGhost.setView,
     dispose() {
       occGhost.dispose();

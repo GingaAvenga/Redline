@@ -5,6 +5,39 @@ import { createEventSfx } from './audio-sfx.js';
 
 export { computeBankMix, computeFireMix };
 
+// The strongest loaded flat spot drives one thump per wheel revolution.
+// Rumble-strip ribs mask that thump, while a broken corner sweeps the noise
+// filter into a narrow metallic band as the car slides faster.
+export function roadNoise(car) {
+  const speed = car.v || 0;
+  let kerbs = 0, scrape = 0, flat = 0, flatHz = 0;
+  for (let i = 0; i < 4; i++) {
+    if (car.wheelSurf?.[i] === 'kerb') kerbs++;
+    scrape = Math.max(scrape, car.cornerScrape?.[i] || 0);
+    const hz = Math.abs(car.wheelOmega?.[i] || 0) / (2 * Math.PI);
+    const beat = (car.tireState?.[i]?.flatSpot || 0) * Math.min(1, hz / 12);
+    if (beat > flat && (car.fz?.[i] ?? 1) > 0 && !car.cornerDmg?.[i]?.detached) {
+      flat = beat;
+      flatHz = hz;
+    }
+  }
+  if (!car.wheelSurf && car.surface === 'kerb') kerbs = 2;
+  const gravel = car.surface === 'gravel';
+  const rough = kerbs > 0 || gravel || car.surface === 'grass';
+  const wind = clamp((speed - 22) / 75, 0, 1) * 0.06;
+  const noise = rough && speed > 4 ? Math.min(0.36, speed / 50 * (gravel ? 0.34 : 0.24)) : wind;
+  const metal = clamp(scrape * speed / 25, 0, 1);
+  const rumble = gravel ? 540 : kerbs ? 155 : 210 + speed * 3.5;
+  const ribs = kerbs > 0 && speed > 4;
+  return {
+    gain: Math.min(0.36, noise + metal * 0.17),
+    frequency: rumble + metal * (1100 + speed * 12),
+    resonance: 1 + metal * 4,
+    beatGain: ribs ? Math.min(0.36, speed / 45 * (0.14 + kerbs * 0.06)) : Math.min(0.22, flat * 0.38),
+    beatHz: ribs ? clamp(speed / 0.85, 14, 110) : flatHz,
+  };
+}
+
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
@@ -620,8 +653,9 @@ export function createAudioEngine() {
       revConcrete,
       curDelay: null,
       snapT: 0,
-      lastPop: 0,
-      lastShiftCount: 0,
+      lastPop: car.drivetrain?.pop || 0,
+      lastShiftCount: car.drivetrain?.shiftCount || 0,
+      lastTime: null,
       acoustics: null,
     };
   }
@@ -877,7 +911,7 @@ export function createAudioEngine() {
     const dt = clamp(rawDt || 0.016, 0.001, 0.1);
     const focusCarId = listenerPose?.focusCarId ?? 0;
 
-    // Even when muted, keep debug state and virtual drivetrain updated for the focus car if requested
+    // Debug telemetry is available without a running audio device.
     if (!R || !R.cars || !R.cars.length || !tier) {
       for (const fv of fireVoices.values()) disposeFireVoice(fv);
       fireVoices.clear();
@@ -898,7 +932,8 @@ export function createAudioEngine() {
       if (ctx && enabled && !customBanks.has(tier.id)) ensureBankForTier(tier.id);
     }
     if (!audioActive && !debugRays) {
-      lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: lastDebug.focusDrivetrain, reverbMix: lastDebug.reverbMix, loadedBanks: Array.from(customBanks.keys()), rays: [] };
+      const drive = R.cars[focusCarId]?.drivetrain;
+      lastDebug = { enabled, running: false, worldStats: world?.stats || null, mic, focusCarId, focusDrivetrain: drive ? { ...drive } : null, reverbMix: lastDebug.reverbMix, loadedBanks: Array.from(customBanks.keys()), rays: [] };
       return;
     }
     if (!audioActive && !solveRays && lastDebug.rays.length) return;
@@ -946,13 +981,17 @@ export function createAudioEngine() {
         voices.set(car.id, v);
       }
 
-      const dtState = v ? v.drivetrain : createDrivetrain(tier.id, (tier.vmax || 220) / 3.6);
-      if (!v && car.id === focusCarId) {
-        // Keep a lightweight focus drivetrain for debug HUD even if muted
-        const prev = lastDebug.focusDrivetrain;
-        if (prev && prev.tierId === tier.id) Object.assign(dtState, prev);
+      // Live and replay both provide a read-only transmission snapshot. Only
+      // pre-race revs, engine shutdown and legacy frames need an audio clock.
+      let dtState = !gridRev && !car.out && !car.ghost ? car.drivetrain : null;
+      if (!dtState) {
+        dtState = v ? v.drivetrain : createDrivetrain(tier.id, (tier.vmax || 220) / 3.6);
+        if (!v && car.id === focusCarId) {
+          const prev = lastDebug.focusDrivetrain;
+          if (prev && prev.tierId === tier.id) Object.assign(dtState, prev);
+        }
+        stepDrivetrain(dtState, car, dt, { gridRev: car.id === focusCarId ? gridRev : gridRev * 0.7 });
       }
-      stepDrivetrain(dtState, car, dt, { gridRev: car.id === focusCarId ? gridRev : gridRev * 0.7 });
       if (car.id === focusCarId) focusDt = { ...dtState };
 
       let ac = v?.acoustics;
@@ -995,6 +1034,14 @@ export function createAudioEngine() {
 
       if (audioActive && v && ac) {
         const now = ctx.currentTime;
+        // Avoid fictitious shift transients on a replay seek or on switching
+        // between the live powertrain and the post-finish cooldown controls.
+        if (dtState.shiftCount < v.lastShiftCount || dtState.shiftCount > v.lastShiftCount + 1 ||
+            (v.lastTime !== null && (R.t < v.lastTime || R.t - v.lastTime > 1))) {
+          v.lastShiftCount = dtState.shiftCount;
+          v.lastPop = dtState.pop;
+        }
+        v.lastTime = R.t;
         const prof = dtState.prof;
         const ph = v.wobblePhase || 0;
         const jitter = 1 + Math.sin(now * 5.7 + ph) * 0.0045 + Math.sin(now * 13.3 + ph * 2.1) * 0.0028;
@@ -1008,8 +1055,9 @@ export function createAudioEngine() {
           safeSet(prm.get('pop'), dtState.pop, now, 0.01);
           safeSet(prm.get('running'), dtState.running, now, 0.04);
         } else if (v.src.kind === 'osc') {
-          safeSet(v.src.osc1.frequency, Math.max(24, dtState.firingHz * carPitch), now, 0.03);
-          safeSet(v.src.osc2.frequency, Math.max(48, dtState.firingHz * 2 * carPitch), now, 0.03);
+          const firingHz = dtState.rpm / 60 * (prof.cyl / (prof.stroke === 2 ? 1 : 2));
+          safeSet(v.src.osc1.frequency, Math.max(24, firingHz * carPitch), now, 0.03);
+          safeSet(v.src.osc2.frequency, Math.max(48, firingHz * 2 * carPitch), now, 0.03);
           safeSet(v.src.filter.frequency, prof.exhaustHz * (1 + dtState.load * 1.8), now, 0.03);
           safeSet(v.src.gain.gain, dtState.running ? (0.14 + dtState.load * 0.22) : 0, now, 0.03);
         } else if (v.src.kind === 'bank') {
@@ -1045,7 +1093,7 @@ export function createAudioEngine() {
         v.lastPop = dtState.pop;
 
         // Straight-cut gearbox whine (driven by output-shaft speed + throttle load/coast modulation)
-        const gb = computeGearboxWhine(dtState, car.v || 0);
+        const gb = computeGearboxWhine(dtState, dtState.shaftSpeed);
         safeSet(v.gbOsc1.frequency, gb.freqHz * (v.pitchDetune || 1), now, 0.025);
         safeSet(v.gbOsc2.frequency, gb.overtoneHz * (v.pitchDetune || 1), now, 0.025);
         safeSet(v.gbOvertoneGain.gain, gb.gain > 0 ? gb.overtoneGain / Math.max(0.001, gb.gain) : 0, now, 0.03);
@@ -1113,24 +1161,13 @@ export function createAudioEngine() {
         safeSet(v.squealGritGain.gain, tm.gritDepth, now, 0.05);
         safeSet(v.squealGain.gain, squealGainMod, now, 0.035);
 
-        const kerbWheels = Array.isArray(car.wheelSurf) ? car.wheelSurf.filter(s => s === 'kerb').length : (car.surface === 'kerb' ? 2 : 0);
-        const onRough = kerbWheels > 0 || car.surface === 'gravel' || car.surface === 'grass';
-        const windRush = (car.v || 0) > 22 ? clamp(((car.v - 22) / 75) * 0.06, 0, 0.06) : 0;
-        const rumbleAmt = onRough && (car.v || 0) > 4
-          ? clamp((car.v / 50) * (car.surface === 'gravel' ? 0.34 : 0.24), 0, 0.36)
-          : windRush;
-        const rumbleHz = car.surface === 'gravel' ? 540 : kerbWheels > 0 ? 155 : (210 + (car.v || 0) * 3.5);
-        safeSet(v.rumbleLp.frequency, rumbleHz, now, 0.05);
-        safeSet(v.rumbleGain.gain, rumbleAmt, now, 0.04);
-
-        // Rhythmic kerb rumble strip thump synced to rib spacing (0.85m)
-        const kerbAmt = kerbWheels > 0 && (car.v || 0) > 4
-          ? clamp((car.v / 45) * (0.14 + kerbWheels * 0.06), 0, 0.36)
-          : 0;
-        const ribHz = clamp((car.v || 0) / 0.85, 14, 110);
-        safeSet(v.kerbOsc.frequency, ribHz, now, 0.025);
-        safeSet(v.kerbLp.frequency, 150 + ribHz * 1.8, now, 0.03);
-        safeSet(v.kerbGain.gain, kerbAmt, now, 0.02);
+        const road = roadNoise(car);
+        safeSet(v.rumbleLp.frequency, road.frequency, now, 0.05);
+        safeSet(v.rumbleLp.Q, road.resonance, now, 0.04);
+        safeSet(v.rumbleGain.gain, road.gain, now, 0.04);
+        safeSet(v.kerbOsc.frequency, road.beatHz, now, 0.025);
+        safeSet(v.kerbLp.frequency, 150 + road.beatHz * 1.8, now, 0.03);
+        safeSet(v.kerbGain.gain, road.beatGain, now, 0.02);
 
         // Speed-of-sound DelayNode Doppler & occlusion (60 Hz delay tracking with silent snap on camera cuts)
         const carZ = Math.max(0.35, (car.z || 0) + 0.5);
