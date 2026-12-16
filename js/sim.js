@@ -323,9 +323,25 @@ export function step(R, dt, rng) {
   let rem = dt;
   while (rem > 1e-9 && R.state === 'racing') { const h = Math.min(.01, rem); rem -= h; sub(R, h, rng, ev); }
   for (const c of R.cars) { c._syncP = c.p; c._syncD = c.d; c._syncV = c.v; }
+  if (R.state === 'racing' && R.leaderDone) closeChequer(R, ev);
   return ev;
 }
 
+
+// Chequered-flag time limit, like real race rules: once the winner is home, a car that has not
+// taken the flag within two lap times (stuck in the pits, beached, wedged in a deadlock) is
+// classified where it stands. A last line of defence so no race can ever run forever.
+function closeChequer(R, ev) {
+  if (R.t - R.flagT < Math.max(120, R.base * 2)) return;
+  const rest = R.cars.filter(c => !c.done && !c.out).sort((a, b) => b.p - a.p);
+  for (const c of rest) {
+    c.done = true; c.ghost = true; c.finT = R.t; c.laps = Math.floor(c.p); c.pitReq = false; c.boost = '';
+    R.order.push(c);
+    ev.push({ type: 'finish', c });
+  }
+  R.order.sort((a, b) => b.laps - a.laps || a.finT - b.finT);
+  checkEnd(R, ev);
+}
 
 function sub(R, h, rng, ev) {
   const G = R.G, lim = G.hw - R.W * 0.5 - (R.street ? 0.20 : 0.14);
@@ -1822,7 +1838,7 @@ function cross(R, c, ev, rng) {
     c.tgt = -Math.sign(lineAt(R.G, c.s) || 1) * R.G.hw * .7; c.v *= .6;
     R.order.push(c);
     R.order.sort((a, b) => b.laps - a.laps || a.finT - b.finT);
-    if (!R.leaderDone) { R.leaderDone = true; ev.push({ type: 'flag', c }); }
+    if (!R.leaderDone) { R.leaderDone = true; R.flagT = R.t; ev.push({ type: 'flag', c }); }
     ev.push({ type: 'finish', c });
     checkEnd(R, ev);
     return;

@@ -212,6 +212,9 @@ function pitTrafficCap(R, c, sRel, tgtV) {
       continue;
     }
 
+    // A box-lane car just ahead is yielding to us (rule above, from its side): keep rolling past it
+    // while there is physical room, or both cars wait for each other forever.
+    if (cInFast && !oInFast && ds < R.L * 1.2 && dd >= R.W * 1.02) continue;
     // Fast-lane car ignores a car still deep in a box lane ahead unless their paths overlap
     if (cInFast && !oInFast && dd >= R.W * 1.18 && Math.abs(cTgtD - oTgtD) >= R.W * 1.08) continue;
 
